@@ -36,7 +36,9 @@ pub struct Config {
     /// Exact host names. An empty list refuses every request.
     pub allowed_hosts: Vec<String>,
     /// A PEM bundle of root certificates, typically the gateway host's system bundle. It is the
-    /// only source of trust, and it is read once.
+    /// only source of trust, and it is read once. Every certificate in it is a trust anchor for any
+    /// allowlisted host, a non-CA or server certificate included. An expired root stays trusted.
+    /// The file holds certificates only, so nothing in it can distrust or revoke one.
     pub root_certificates: PathBuf,
     /// Covers name resolution, the TCP connection and the TLS handshake.
     pub connect_timeout: Duration,
