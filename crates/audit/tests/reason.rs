@@ -1,26 +1,11 @@
-use geekofio_audit::{AuditError, ReasonCode};
+#[path = "common/reasons.rs"]
+mod reasons;
 
-// A new variant fails to build until it has a place in this walk.
-fn after(code: ReasonCode) -> Option<ReasonCode> {
-    use ReasonCode::*;
-    match code {
-        LeaseLapsed => Some(EmptyChain),
-        EmptyChain => Some(InvalidRequest),
-        InvalidRequest => Some(InvalidEntities),
-        InvalidEntities => Some(MissingEntity),
-        MissingEntity => Some(UnreadableValue),
-        UnreadableValue => Some(EvaluationError),
-        EvaluationError => Some(NotPermitted),
-        NotPermitted => None,
-    }
-}
+use geekofio_audit::{AuditError, ReasonCode};
 
 #[test]
 fn every_reason_code_reads_back_from_its_string() {
-    let codes: Vec<_> =
-        std::iter::successors(Some(ReasonCode::LeaseLapsed), |code| after(*code)).collect();
-    assert_eq!(codes.len(), 8);
-    for code in codes {
+    for &code in reasons::ALL {
         assert_eq!(code.as_str().parse(), Ok(code));
     }
 }
