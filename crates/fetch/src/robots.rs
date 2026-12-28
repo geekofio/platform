@@ -73,7 +73,9 @@ fn normalise(path: &str) -> String {
             None => byte,
         };
         let unreserved = octet.is_ascii_alphanumeric() || b"-._~".contains(&octet);
-        let literal = escaped.is_none() && octet.is_ascii_graphic();
+        // The URL parser encodes these in a path or a query, so both sides must.
+        let literal =
+            escaped.is_none() && octet.is_ascii_graphic() && !b"\"'<>^`{}".contains(&octet);
         if unreserved || literal {
             out.push(char::from(octet));
         } else {
@@ -144,6 +146,20 @@ mod tests {
             let robots = format!("User-agent: *\nDisallow: {pattern}");
             assert!(!allows(&robots, matching), "{pattern} {matching}");
             assert!(allows(&robots, not), "{pattern} {not}");
+        }
+    }
+
+    #[test]
+    fn a_rule_matches_what_the_url_parser_sends() {
+        // `#` starts a comment, `\` is read as `/`, and the others are pattern or URL syntax.
+        let bytes = (b'!'..=b'~').filter(|byte| !b"#$%*?\\".contains(byte));
+        for c in bytes.map(char::from).chain([' ', 'é']) {
+            let url = url::Url::parse(&format!("https://a.test/x{c}y?q={c}z")).unwrap();
+            let sent = &url[url::Position::BeforePath..url::Position::AfterQuery];
+            for pattern in [format!("/x{c}y"), format!("/*?q={c}z")] {
+                let robots = format!("User-agent: *\nDisallow: {pattern}");
+                assert!(!allows(&robots, sent), "{pattern} {sent}");
+            }
         }
     }
 
