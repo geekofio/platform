@@ -14,6 +14,8 @@
     )
 )]
 
+// Checks `debug_assertions`, not the profile: a debug build with the feature carries the hooks,
+// and release-mode tests of this crate are unsupported.
 #[cfg(all(feature = "insecure-test-hooks", not(debug_assertions)))]
 compile_error!("insecure-test-hooks must not be built into a release");
 
