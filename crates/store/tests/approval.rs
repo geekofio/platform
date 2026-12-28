@@ -11,7 +11,7 @@ use common::{DAY, migrate, near, session};
 use geekofio_gateway::cedar_policy::Entities;
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::StoreError;
-use geekofio_store::approval::{self, Claim, Proposal, RequestId};
+use geekofio_store::approval::{self, Claim, MAX_WAIT, Proposal, RequestId};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -311,13 +311,19 @@ async fn a_wait_that_is_over_at_once_or_does_not_fit_is_refused(pool: PgPool) {
     let zero = approval::request(&pool, &action.proposal(), Duration::ZERO).await;
     assert!(matches!(zero, Err(StoreError::Database(_))), "{zero:?}");
     let huge = approval::request(&pool, &action.proposal(), Duration::MAX).await;
-    assert!(matches!(huge, Err(StoreError::Period)), "{huge:?}");
+    assert!(matches!(huge, Err(StoreError::Wait)), "{huge:?}");
+    let longer = MAX_WAIT + Duration::from_micros(1);
+    let longer = approval::request(&pool, &action.proposal(), longer).await;
+    assert!(matches!(longer, Err(StoreError::Wait)), "{longer:?}");
+    assert!(approval::pending(&pool).await.unwrap().is_empty());
+    approval::request(&pool, &action.proposal(), MAX_WAIT)
+        .await
+        .unwrap();
 
     let mut nobody = publish();
     nobody.chain.clear();
     let empty = approval::request(&pool, &nobody.proposal(), DAY).await;
     assert!(matches!(empty, Err(StoreError::Database(_))), "{empty:?}");
 
-    assert!(approval::pending(&pool).await.unwrap().is_empty());
     assert_happy_path(&pool).await;
 }

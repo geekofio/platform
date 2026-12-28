@@ -11,6 +11,8 @@ pub enum StoreError {
     Period,
     #[error("a stored time is outside the range this clock can hold")]
     Time,
+    #[error("a request cannot wait longer than 30 days")]
+    Wait,
     #[error("the context value `{0}` cannot be read")]
     Context(String),
     #[error("a stored request no longer matches its digest")]

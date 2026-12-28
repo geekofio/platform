@@ -15,6 +15,10 @@ create table geekofio.approval_request (
     constraint approval_request_expires_at_finite check (pg_catalog.isfinite(expires_at)),
     constraint approval_request_expires_after_request
         check (expires_at operator(pg_catalog.>) requested_at),
+    -- Hours, so that the limit does not move with the session's time zone.
+    constraint approval_request_expires_within_30_days check (
+        expires_at operator(pg_catalog.<=)
+            (requested_at operator(pg_catalog.+) '720 hours'::pg_catalog.interval)),
     -- A null or nested chain would make the whole pending list unreadable.
     constraint approval_request_chain_flat_and_whole check (
         pg_catalog.cardinality(chain) operator(pg_catalog.>) 0

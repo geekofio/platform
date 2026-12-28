@@ -33,6 +33,9 @@ impl Proposal<'_> {
     }
 }
 
+/// The longest a request can wait, 30 days.
+pub const MAX_WAIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestId(pub i64);
 
@@ -118,12 +121,16 @@ const EXPIRED: &str = "
      where r.id operator(pg_catalog.=) $1
 ";
 
-/// Files a request that the steward has `wait` to decide and the gateway to claim.
+/// Files a request that the steward has `wait` to decide and the gateway to claim. `wait`
+/// is at most `MAX_WAIT`.
 pub async fn request(
     pool: &PgPool,
     proposal: &Proposal<'_>,
     wait: Duration,
 ) -> Result<RequestId, StoreError> {
+    if wait > MAX_WAIT {
+        return Err(StoreError::Wait);
+    }
     let request = proposal.render()?;
     let digest = request.digest();
     let id = sqlx::query_scalar(REQUEST)

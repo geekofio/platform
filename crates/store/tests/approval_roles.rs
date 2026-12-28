@@ -199,6 +199,18 @@ async fn a_request_must_be_well_formed(pool: PgPool) {
             "approval_request_expires_after_request",
         ),
         (
+            "'294276-12-31'",
+            "'{a}'",
+            digest,
+            "approval_request_expires_within_30_days",
+        ),
+        (
+            "now() + interval '720 hours 1 microsecond'",
+            "'{a}'",
+            digest,
+            "approval_request_expires_within_30_days",
+        ),
+        (
             soon,
             "'{}'",
             digest,

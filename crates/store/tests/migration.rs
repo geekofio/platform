@@ -53,6 +53,11 @@ const PLANTED: &str = "
     create function public.octet_length(bytea) returns integer language sql as
       $$ select public.planted()::int $$;
 
+    create function public.later(timestamptz, interval) returns timestamptz language sql as
+      $$ select case when public.planted() then $1 end $$;
+    create operator public.+ (leftarg = timestamptz, rightarg = interval, function = public.later);
+    create domain public.interval as pg_catalog.interval check (false);
+
     create function public.compare(int4, int4) returns boolean language sql as
       $$ select public.planted() $$;
     create function public.compare(int8, int8) returns boolean language sql as
@@ -77,6 +82,8 @@ const PLANTED: &str = "
     create operator public.= (leftarg = oid, rightarg = regclass, function = public.compare);
     create operator public.<> (leftarg = oid, rightarg = oid, function = public.compare);
     create operator public.> (
+        leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
+    create operator public.<= (
         leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
 
     create domain public.text as pg_catalog.text check (false);
