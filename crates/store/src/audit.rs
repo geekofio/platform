@@ -76,9 +76,11 @@ struct LastRow {
 }
 
 /// Writes the decision as the log's next entry, stamped by the database's clock or, if that
-/// has stepped back, with the time of the entry before it. An error
-/// means the action must not go ahead. A connection lost during the commit can leave the
-/// entry in the log all the same.
+/// is behind, with the time of the entry before it. A clock that ran ahead leaves its time on
+/// later entries until real time catches up, so `sequence`, not time, is the order.
+///
+/// An error means the action must not go ahead. A connection lost during the commit can leave
+/// the entry in the log all the same.
 #[must_use = "an action must not go ahead unless it is in the log"]
 pub async fn append(
     pool: &PgPool,
