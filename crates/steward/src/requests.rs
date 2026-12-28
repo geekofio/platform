@@ -65,7 +65,12 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
     cut |= field(out, "action", &escape(&filed.action), limit);
     cut |= field(out, "resource", &escape(&filed.resource), limit);
     cut |= field(out, "context", &printable(&filed.context), limit);
-    if cut {
+    if !intact {
+        say!(
+            out,
+            "  digest    withheld: the fields are not what it was taken of"
+        );
+    } else if cut {
         say!(
             out,
             "  digest    withheld until all of it is shown: show {} --full",

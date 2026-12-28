@@ -172,6 +172,11 @@ async fn a_damaged_row_is_shown_and_not_decided(pool: PgPool) {
         "{out}"
     );
     assert!(out.contains("  ALTERED: these fields are not"), "{out}");
+    assert!(
+        out.contains("  digest    withheld: the fields are not"),
+        "{out}"
+    );
+    assert!(!out.contains(&"0".repeat(64)), "{out}");
     let heading = format!("request {unreadable}  UNREADABLE\n");
     assert!(out.contains(&heading), "{out}");
     assert!(out.contains("  error     | "), "{out}");

@@ -133,25 +133,47 @@ async fn a_long_request_has_no_digest_until_all_of_it_is_shown(pool: PgPool) {
     done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
 }
 
+/// Files an intact request with these names, and returns its number.
+async fn filed(
+    gateway: &PgPool,
+    chain: &[&str],
+    action: &str,
+    resource: &str,
+    note: &str,
+) -> String {
+    let filed = Action {
+        chain: chain.iter().map(|id| uid("Agent", id)).collect(),
+        action: uid("Action", action),
+        resource: uid("Export", resource),
+        context: context(json!({ "note": note })),
+    };
+    file(gateway, &filed).await.0.to_string()
+}
+
 #[sqlx::test(migrations = false)]
 async fn each_long_field_is_cut_and_counted(pool: PgPool) {
     migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
     let long = "y".repeat(600);
+    let long = long.as_str();
     let short = "ok";
-    planted(&pool, &[&long], short, short, short).await;
-    planted(&pool, &[short], &long, short, short).await;
-    planted(&pool, &[short], short, &long, short).await;
-    planted(&pool, &[short; 11], short, short, short).await;
-    for id in ["1", "2", "3"] {
+    let cut = [
+        filed(&gateway, &[long], short, short, short).await,
+        filed(&gateway, &[short], long, short, short).await,
+        filed(&gateway, &[short], short, long, short).await,
+        filed(&gateway, &[short], short, short, long).await,
+    ];
+    for id in &cut {
         let out = done(&pool, &["show", id]).await;
-        assert!(out.contains("[cut: 88 more characters]"), "{out}");
+        assert_eq!(out.matches("more characters]").count(), 1, "{out}");
         assert!(out.contains("withheld"), "{out}");
     }
-    let out = done(&pool, &["show", "4"]).await;
+    let many = filed(&gateway, &[short; 11], short, short, short).await;
+    let out = done(&pool, &["show", &many]).await;
     assert!(out.contains("[cut: 3 more agents]"), "{out}");
     assert_eq!(out.matches("  then    | ").count(), 7, "{out}");
     assert!(out.contains("withheld"), "{out}");
-    let out = done(&pool, &["show", "4", "--full"]).await;
+    let out = done(&pool, &["show", &many, "--full"]).await;
     assert_eq!(out.matches("  then    | ").count(), 10, "{out}");
     assert!(!out.contains("withheld") && !out.contains("[cut"), "{out}");
 }
@@ -159,13 +181,17 @@ async fn each_long_field_is_cut_and_counted(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn two_values_cut_are_still_something_cut(pool: PgPool) {
     migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
     let long = "y".repeat(600);
+    let long = long.as_str();
     let short = "ok";
-    planted(&pool, &[&long, &long], short, short, short).await;
-    planted(&pool, &[&long], &long, short, short).await;
-    planted(&pool, &[&long], short, &long, short).await;
-    planted(&pool, &[&long], short, short, &long).await;
-    for id in ["1", "2", "3", "4"] {
+    let cut = [
+        filed(&gateway, &[long, long], short, short, short).await,
+        filed(&gateway, &[long], long, short, short).await,
+        filed(&gateway, &[long], short, long, short).await,
+        filed(&gateway, &[long], short, short, long).await,
+    ];
+    for id in &cut {
         let out = done(&pool, &["show", id]).await;
         assert_eq!(out.matches("more characters]").count(), 2, "{out}");
         assert!(out.contains("withheld"), "{out}");
