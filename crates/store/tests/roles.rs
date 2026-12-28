@@ -7,6 +7,7 @@ use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
 use sqlx::PgPool;
+use sqlx::migrate::MigrateError;
 
 const AS_GATEWAY: &str = "set role geekofio_gateway";
 const AS_STEWARD: &str = "set role geekofio_steward";
@@ -29,10 +30,10 @@ async fn the_gateway_can_only_read(pool: PgPool) {
 
     assert_eq!(decide(&lease::read(&gateway).await), Decision::Allow);
     for sql in [
-        "insert into steward_check_in (expires_at) values (now() + interval '1 day')",
-        "update steward_check_in set expires_at = now() + interval '1 day'",
-        "delete from steward_check_in",
-        "truncate steward_check_in",
+        "insert into geekofio.steward_check_in (expires_at) values (now() + interval '1 day')",
+        "update geekofio.steward_check_in set expires_at = now() + interval '1 day'",
+        "delete from geekofio.steward_check_in",
+        "truncate geekofio.steward_check_in",
     ] {
         assert_denied(&gateway, sql).await;
     }
@@ -51,11 +52,11 @@ async fn the_steward_can_only_read_and_add_an_expiry(pool: PgPool) {
     check_in(&steward, DAY).await;
     assert_eq!(decide(&lease::read(&steward).await), Decision::Allow);
     for sql in [
-        "insert into steward_check_in (checked_in_at, expires_at)
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at)
          values (now() + interval '1 year', now() + interval '2 years')",
-        "update steward_check_in set expires_at = now() + interval '1 day'",
-        "delete from steward_check_in",
-        "truncate steward_check_in",
+        "update geekofio.steward_check_in set expires_at = now() + interval '1 day'",
+        "delete from geekofio.steward_check_in",
+        "truncate geekofio.steward_check_in",
     ] {
         assert_denied(&steward, sql).await;
     }
@@ -80,6 +81,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         &pool,
         "do $$ begin create role geekofio_gateway nologin;
          exception when duplicate_object or unique_violation then null; end $$;
+         alter default privileges grant all on schemas to public, geekofio_gateway, pg_monitor;
          alter default privileges grant all on tables to public, geekofio_gateway, pg_monitor;
          alter default privileges grant all on sequences to public, geekofio_gateway, pg_monitor",
     )
@@ -88,16 +90,19 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
 
     let grants: Vec<(String, String, String)> = sqlx::query_as(
         "with acls as (
-            select relname || '.*' as target, (aclexplode(relacl)).*, relowner
-              from pg_class where relname like 'steward\\_check\\_in%'
+            select 'schema ' || nspname as target, (aclexplode(nspacl)).*, nspowner as owner
+              from pg_namespace where nspname = 'geekofio'
+            union all
+            select relname || '.*', (aclexplode(relacl)).*, relowner
+              from pg_class where relnamespace = 'geekofio'::regnamespace
             union all
             select relname || '.' || attname, (aclexplode(attacl)).*, relowner
               from pg_attribute join pg_class on pg_class.oid = attrelid
-             where relname = 'steward_check_in'
+             where relnamespace = 'geekofio'::regnamespace
          )
          select coalesce(rolname, 'public')::text, privilege_type, target::text
            from acls left join pg_roles on pg_roles.oid = grantee
-          where grantee <> relowner
+          where grantee <> owner
           order by 1, 2, 3",
     )
     .fetch_all(&pool)
@@ -111,19 +116,21 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         grants,
         [
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
+            grant("geekofio_gateway", "USAGE", "schema geekofio"),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
+            grant("geekofio_steward", "USAGE", "schema geekofio"),
         ]
     );
 
     for role in [AS_GATEWAY, "set role pg_monitor"] {
         let session = session(&pool, role).await;
         for sql in [
-            "insert into steward_check_in (expires_at) values (now() + interval '1 day')",
-            "update steward_check_in set expires_at = now() + interval '1 day'",
-            "delete from steward_check_in",
-            "truncate steward_check_in",
-            "select setval('steward_check_in_id_seq', 1)",
+            "insert into geekofio.steward_check_in (expires_at) values (now() + interval '1 day')",
+            "update geekofio.steward_check_in set expires_at = now() + interval '1 day'",
+            "delete from geekofio.steward_check_in",
+            "truncate geekofio.steward_check_in",
+            "select setval('geekofio.steward_check_in_id_seq', 1)",
         ] {
             assert_denied(&session, sql).await;
         }
@@ -158,7 +165,7 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
 async fn migrate_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error> {
     let mut transaction = pool.begin().await?;
     for sql in [
-        "drop table public.steward_check_in",
+        "drop schema geekofio cascade",
         change,
         include_str!("../migrations/0001_lease.sql"),
     ] {
@@ -208,9 +215,63 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
         ));
     }
 
+    changes.push((
+        format!(
+            "grant create on database \"{database}\" to geekofio_gateway;
+             set local role geekofio_gateway"
+        ),
+        "role geekofio_gateway must not own the lease".to_owned(),
+    ));
+
     for (change, refusal) in changes {
         let error = migrate_over(&pool, &change).await.expect_err(&change);
         let message = error.as_database_error().map(|e| e.message());
         assert_eq!(message, Some(refusal.as_str()), "{change}: {error}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_roles_cannot_create_drop_or_replace_anything_in_the_schema(pool: PgPool) {
+    migrate(&pool).await;
+
+    for role in [AS_GATEWAY, AS_STEWARD] {
+        let session = session(&pool, role).await;
+        for sql in [
+            "create table geekofio.other (id int)",
+            "create view geekofio.other as select 1",
+            "create function geekofio.other() returns int language sql as 'select 1'",
+            "alter table geekofio.steward_check_in rename to other",
+            "drop table geekofio.steward_check_in",
+            "drop sequence geekofio.steward_check_in_id_seq cascade",
+            "drop schema geekofio cascade",
+            "alter schema geekofio rename to other",
+        ] {
+            assert_denied(&session, sql).await;
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
+    run(&pool, "create schema geekofio").await;
+
+    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+
+    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
+        panic!("{error}");
+    };
+    // duplicate_schema
+    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_roles_reach_the_lease_without_the_public_schema(pool: PgPool) {
+    run(&pool, "revoke all on schema public from public").await;
+    migrate(&pool).await;
+
+    check_in(&session(&pool, AS_STEWARD).await, DAY).await;
+    let reading = lease::read(&session(&pool, AS_GATEWAY).await).await;
+
+    assert!(reading.error.is_none(), "{:?}", reading.error);
+    assert_eq!(decide(&reading), Decision::Allow);
 }

@@ -41,7 +41,7 @@ pub async fn check_in(pool: &PgPool, period: Duration) -> Result<(), StoreError>
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
 const CHECK_IN: &str = "
-    insert into public.steward_check_in (expires_at)
+    insert into geekofio.steward_check_in (expires_at)
     values (pg_catalog.now() operator(pg_catalog.+) $1)
 ";
 
@@ -54,7 +54,7 @@ const READ: &str = "
             operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
         (select (pg_catalog.extract('epoch', expires_at)
                     operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
-           from public.steward_check_in
+           from geekofio.steward_check_in
           order by id desc
           limit 1)
 ";

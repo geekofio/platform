@@ -35,10 +35,16 @@ begin
             raise exception 'role % is a member of another role', role.rolname;
         end if;
     end loop;
+    -- Whoever runs this owns the lease.
+    if current_user = 'geekofio_gateway' then
+        raise exception 'role geekofio_gateway must not own the lease';
+    end if;
 end
 $$;
 
-create table public.steward_check_in (
+create schema geekofio;
+
+create table geekofio.steward_check_in (
     id bigint generated always as identity primary key,
     checked_in_at timestamptz not null default now(),
     expires_at timestamptz not null,
@@ -46,26 +52,35 @@ create table public.steward_check_in (
     constraint steward_check_in_expires_after_check_in check (expires_at > checked_in_at)
 );
 
--- Default privileges can hand a new table or sequence to any role, so take back every grant.
+-- Default privileges can hand a new schema, table or sequence to any role, so take back
+-- every grant.
 do $$
 declare
-    relation regclass;
+    target text;
     grantee text;
 begin
-    for relation, grantee in
-        select distinct c.oid::regclass, coalesce(quote_ident(r.rolname), 'public')
-          from pg_class c
-         cross join lateral aclexplode(c.relacl) a
+    for target, grantee in
+        select granted.target, coalesce(quote_ident(r.rolname), 'public')
+          from (
+              select 'schema geekofio' as target, nspacl as acl, nspowner as owner
+                from pg_namespace
+               where nspname = 'geekofio'
+              union all
+              select c.oid::regclass::text, c.relacl, c.relowner
+                from pg_class c
+               where c.oid in (
+                         'geekofio.steward_check_in'::regclass,
+                         'geekofio.steward_check_in_id_seq'::regclass)
+          ) granted
+         cross join lateral aclexplode(granted.acl) a
           left join pg_roles r on r.oid = a.grantee
-         where c.oid in (
-                   'public.steward_check_in'::regclass,
-                   'public.steward_check_in_id_seq'::regclass)
-           and a.grantee <> c.relowner
+         where a.grantee <> granted.owner
     loop
-        execute format('revoke all on %s from %s', relation, grantee);
+        execute format('revoke all on %s from %s', target, grantee);
     end loop;
 end
 $$;
-revoke all on public.steward_check_in from geekofio_gateway, geekofio_steward;
-grant select on public.steward_check_in to geekofio_gateway;
-grant select, insert (expires_at) on public.steward_check_in to geekofio_steward;
+
+grant usage on schema geekofio to geekofio_gateway, geekofio_steward;
+grant select on geekofio.steward_check_in to geekofio_gateway;
+grant select, insert (expires_at) on geekofio.steward_check_in to geekofio_steward;

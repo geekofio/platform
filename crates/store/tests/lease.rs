@@ -48,7 +48,7 @@ async fn a_check_in_is_stamped_and_expired_by_the_database(pool: PgPool) {
     let (age, period): (f64, f64) = sqlx::query_as(
         "select extract(epoch from now() - checked_in_at)::float8,
                 extract(epoch from expires_at - checked_in_at)::float8
-           from steward_check_in",
+           from geekofio.steward_check_in",
     )
     .fetch_one(&pool)
     .await
@@ -71,7 +71,7 @@ async fn an_expired_check_in_denies_despite_an_earlier_current_one(pool: PgPool)
     migrate(&pool).await;
     run(
         &pool,
-        "insert into steward_check_in (checked_in_at, expires_at) values
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at) values
             (now() - interval '2 days', now() + interval '5 days'),
             (now() - interval '1 day', now() - interval '1 second')",
     )
@@ -99,7 +99,7 @@ async fn a_later_insert_wins_over_a_later_check_in_time(pool: PgPool) {
     migrate(&pool).await;
     run(
         &pool,
-        "insert into steward_check_in (checked_in_at, expires_at) values
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at) values
             (now() - interval '1 day', now() + interval '5 days'),
             (now() - interval '2 days', now() - interval '1 second')",
     )
@@ -123,7 +123,7 @@ async fn a_temporary_table_cannot_stand_in_for_the_lease(pool: PgPool) {
     migrate(&pool).await;
     run(
         &pool,
-        "insert into steward_check_in (checked_in_at, expires_at)
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at)
          values (now() - interval '1 day', now() - interval '1 second')",
     )
     .await;
@@ -220,7 +220,7 @@ async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
     assert_eq!(decide(&lease::read(&reader).await), Decision::Allow);
 
     let mut lock = pool.begin().await.unwrap();
-    sqlx::query("lock table steward_check_in in access exclusive mode")
+    sqlx::query("lock table geekofio.steward_check_in in access exclusive mode")
         .execute(&mut *lock)
         .await
         .unwrap();
@@ -243,19 +243,19 @@ async fn a_check_in_that_would_never_lapse_or_is_already_over_is_refused(pool: P
 
     for (sql, constraint) in [
         (
-            "insert into steward_check_in (expires_at) values ('infinity')",
+            "insert into geekofio.steward_check_in (expires_at) values ('infinity')",
             "steward_check_in_expires_at_finite",
         ),
         (
-            "insert into steward_check_in (expires_at) values (now())",
+            "insert into geekofio.steward_check_in (expires_at) values (now())",
             "steward_check_in_expires_after_check_in",
         ),
         (
-            "insert into steward_check_in (expires_at) values (now() - interval '1 second')",
+            "insert into geekofio.steward_check_in (expires_at) values (now() - interval '1 second')",
             "steward_check_in_expires_after_check_in",
         ),
         (
-            "insert into steward_check_in (expires_at) values ('-infinity')",
+            "insert into geekofio.steward_check_in (expires_at) values ('-infinity')",
             "steward_check_in_expires",
         ),
     ] {
@@ -286,8 +286,8 @@ async fn an_infinite_expiry_that_gets_past_the_constraint_denies(pool: PgPool) {
     migrate(&pool).await;
     run(
         &pool,
-        "alter table steward_check_in drop constraint steward_check_in_expires_at_finite;
-         insert into steward_check_in (expires_at) values ('infinity')",
+        "alter table geekofio.steward_check_in drop constraint steward_check_in_expires_at_finite;
+         insert into geekofio.steward_check_in (expires_at) values ('infinity')",
     )
     .await;
 
@@ -302,7 +302,7 @@ async fn an_expiry_the_clock_cannot_hold_denies(pool: PgPool) {
     migrate(&pool).await;
     run(
         &pool,
-        "insert into steward_check_in (checked_in_at, expires_at)
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at)
          values ('1900-01-01', '1950-01-01')",
     )
     .await;
@@ -325,7 +325,7 @@ async fn a_dropped_table_denies_after_a_current_lease(pool: PgPool) {
     check_in(&pool, DAY).await;
     assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
 
-    run(&pool, "drop table steward_check_in").await;
+    run(&pool, "drop table geekofio.steward_check_in").await;
     let reading = lease::read(&pool).await;
     assert_eq!(reading_code(&reading).as_deref(), Some(UNDEFINED_TABLE));
     assert_refuses(&reading);
