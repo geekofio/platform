@@ -40,9 +40,38 @@ const BOUND: &str = "
            operator(pg_catalog.=) 'public'
 ";
 
+/// What `public` holds, by catalog.
+const IN_PUBLIC: &str = "
+    select (pg_catalog.pg_identify_object(held.catalog, held.id, 0)).type
+               operator(pg_catalog.||) ' '
+               operator(pg_catalog.||)
+               (pg_catalog.pg_identify_object(held.catalog, held.id, 0)).identity
+      from (
+          select 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid as catalog,
+                 oid as id, relnamespace as space
+            from pg_catalog.pg_class
+           union all
+          select 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid, oid, pronamespace
+            from pg_catalog.pg_proc
+           union all
+          select 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, oid, typnamespace
+            from pg_catalog.pg_type
+           union all
+          select 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid, oid, oprnamespace
+            from pg_catalog.pg_operator
+      ) held
+     where held.space operator(pg_catalog.=)
+               'public'::pg_catalog.regnamespace::pg_catalog.oid
+     order by 1
+";
+
+async fn in_public(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(IN_PUBLIC).fetch_all(pool).await.unwrap()
+}
+
 /// Runs every file in the migrations directory as it is written, in order. `migrate` pins the
 /// search path, which would hide an unqualified name.
-async fn run_every_migration(pool: &PgPool) {
+fn migration_files() -> Vec<(i64, std::path::PathBuf)> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
     let mut files: Vec<(i64, std::path::PathBuf)> = fs::read_dir(directory)
         .unwrap()
@@ -57,8 +86,11 @@ async fn run_every_migration(pool: &PgPool) {
     files.sort();
     let shipped: Vec<i64> = sqlx::migrate!().iter().map(|one| one.version).collect();
     assert_eq!(files.iter().map(|file| file.0).collect::<Vec<_>>(), shipped);
+    files
+}
 
-    for (_, path) in files {
+async fn run_every_migration(pool: &PgPool) {
+    for (_, path) in migration_files() {
         let sql = fs::read_to_string(&path).unwrap();
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(pool)
@@ -82,9 +114,11 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     run(&pool, OPEN_DEFAULTS).await;
     run(&pool, PLANTED).await;
     let owner = session(&pool, SHADOWED).await;
+    let planted = in_public(&pool).await;
 
     run_every_migration(&owner).await;
     assert!(!called(&pool).await, "a migration called a planted name");
+    assert_eq!(in_public(&pool).await, planted);
 
     let gateway = shadowed(&pool, "set role geekofio_gateway").await;
     let steward = shadowed(&pool, "set role geekofio_steward").await;
@@ -112,6 +146,29 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     assert_eq!(
         common::audit::database_code(&try_append(&stranger).await),
         "42501"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migration_that_leaves_an_object_in_public_is_seen(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let owner = session(&pool, SHADOWED).await;
+    let planted = in_public(&pool).await;
+
+    run(&owner, "create table widget (id pg_catalog.int4)").await;
+
+    let left: Vec<String> = in_public(&pool)
+        .await
+        .into_iter()
+        .filter(|object| !planted.contains(object))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            "table public.widget",
+            "type public.widget",
+            "type public.widget[]"
+        ]
     );
 }
 
