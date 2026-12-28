@@ -246,3 +246,14 @@ fn missing_context_entity_denies() {
     .unwrap();
     assert_eq!(case.decide(&reference_engine()), missing(agent("dave")));
 }
+
+#[test]
+fn missing_child_denies() {
+    let engine = engine(PERMIT_ALL, PERMIT_ALL);
+    let mut case = Case::new(&["root", "child"]);
+    case.entities = store([
+        entity(agent("root"), &[]),
+        entity(case.resource.clone(), &[]),
+    ]);
+    assert_eq!(case.decide(&engine), missing(agent("child")));
+}

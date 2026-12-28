@@ -304,3 +304,25 @@ fn invalid_request_later_in_the_chain_outranks_everything_before_it() {
         }
     }
 }
+
+#[test]
+fn evaluation_error_on_the_root_alone_denies_in_either_set() {
+    let failing_for_root = r#"
+        permit(principal, action, resource);
+        forbid(principal == Agent::"root", action, resource)
+        when { context.size + 9223372036854775807 > 0 };
+    "#;
+    for (failing, permitted, autonomous) in [
+        (PolicySetName::Permitted, failing_for_root, PERMIT_ALL),
+        (PolicySetName::Autonomous, PERMIT_ALL, failing_for_root),
+    ] {
+        let engine = Engine::new(OVERFLOW_SCHEMA, permitted, autonomous).unwrap();
+        match overflow_case(&["root", "child"]).decide(&engine) {
+            Decision::Deny(DenyReason::EvaluationError { set, principal, .. }) => {
+                assert_eq!(set, failing);
+                assert_eq!(principal, agent("root"));
+            }
+            other => panic!("expected an evaluation error, got {other:?}"),
+        }
+    }
+}
