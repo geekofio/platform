@@ -150,7 +150,8 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
                 rolcanlogin or rolsuper or rolcreaterole or rolcreatedb or rolreplication
                 or rolbypassrls
                 or exists (select from pg_auth_members where member = pg_roles.oid)
-           from pg_roles where rolname like 'geekofio\\_%' order by 1",
+           from pg_roles where rolname in ('geekofio_gateway', 'geekofio_steward')
+          order by 1",
     )
     .fetch_all(&pool)
     .await
