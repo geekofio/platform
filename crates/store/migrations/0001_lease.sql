@@ -15,6 +15,29 @@ begin
 end
 $$;
 
+-- A role that already exists is adopted, so refuse one that can do more than these grants.
+do $$
+declare
+    role record;
+begin
+    for role in
+        select * from pg_roles where rolname in ('geekofio_gateway', 'geekofio_steward')
+    loop
+        if role.rolsuper or role.rolcreaterole or role.rolcreatedb or role.rolreplication
+            or role.rolbypassrls or role.rolcanlogin
+        then
+            raise exception 'role % has attributes it must not have', role.rolname;
+        end if;
+        if role.rolname = 'geekofio_gateway' and exists (
+            select from pg_roles other
+             where other.oid <> role.oid and pg_has_role(role.oid, other.oid, 'member'))
+        then
+            raise exception 'role % is a member of another role', role.rolname;
+        end if;
+    end loop;
+end
+$$;
+
 create table public.steward_check_in (
     id bigint generated always as identity primary key,
     checked_in_at timestamptz not null default now(),

@@ -128,7 +128,8 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
 
     let roles: Vec<(String, bool)> = sqlx::query_as(
         "select rolname::text,
-                rolcanlogin or rolsuper or rolcreaterole or rolcreatedb or rolbypassrls
+                rolcanlogin or rolsuper or rolcreaterole or rolcreatedb or rolreplication
+                or rolbypassrls
                 or exists (select from pg_auth_members where member = pg_roles.oid)
            from pg_roles where rolname like 'geekofio\\_%' order by 1",
     )
@@ -143,4 +144,65 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
             ("geekofio_steward".to_owned(), false),
         ]
     );
+}
+
+/// Runs the migration again over roles changed by `change`, and rolls all of it back.
+async fn migrate_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    for sql in [
+        "drop table public.steward_check_in",
+        change,
+        include_str!("../migrations/0001_lease.sql"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.rollback().await
+}
+
+// Roles are shared by every database on the cluster. Each change stays inside a transaction
+// that never commits, so no other test sees it, and one test makes them one at a time.
+#[sqlx::test(migrations = false)]
+async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
+    migrate(&pool).await;
+    migrate_over(&pool, "select 1").await.unwrap();
+
+    let database = pool.connect_options().get_database().unwrap().to_owned();
+    let mut changes = Vec::new();
+    for role in ["geekofio_gateway", "geekofio_steward"] {
+        for attribute in [
+            "superuser",
+            "createrole",
+            "createdb",
+            "replication",
+            "bypassrls",
+            "login",
+        ] {
+            changes.push((
+                format!("alter role {role} {attribute}"),
+                format!("role {role} has attributes it must not have"),
+            ));
+        }
+    }
+    for change in [
+        "grant pg_write_all_data to geekofio_gateway".to_owned(),
+        "grant geekofio_steward to geekofio_gateway".to_owned(),
+        "create role passed_through; grant pg_write_all_data to passed_through;
+         grant passed_through to geekofio_gateway"
+            .to_owned(),
+        // Owning the database makes a role a member of `pg_database_owner`.
+        format!("alter database \"{database}\" owner to geekofio_gateway"),
+    ] {
+        changes.push((
+            change,
+            "role geekofio_gateway is a member of another role".to_owned(),
+        ));
+    }
+
+    for (change, refusal) in changes {
+        let error = migrate_over(&pool, &change).await.expect_err(&change);
+        let message = error.as_database_error().map(|e| e.message());
+        assert_eq!(message, Some(refusal.as_str()), "{change}: {error}");
+    }
 }
