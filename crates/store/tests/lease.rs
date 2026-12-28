@@ -168,7 +168,7 @@ async fn now_comes_from_the_database_clock(pool: PgPool) {
     assert_eq!(decide(&reading), LAPSED);
 }
 
-/// Stands in for every name the store's two statements use, each giving a wrong answer.
+/// Wrong-answer `int8`, functions and operators in `public`.
 const PLANTED: &str = "
     create domain public.int8 as pg_catalog.int8 check (value < 0);
     create function public.clock_timestamp() returns timestamptz

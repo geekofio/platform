@@ -15,7 +15,7 @@ begin
 end
 $$;
 
--- A role that already exists is adopted, so refuse one that can do more than these grants.
+-- Existing roles are adopted. Refuse dangerous attributes, or a gateway with any membership.
 do $$
 declare
     role record;
