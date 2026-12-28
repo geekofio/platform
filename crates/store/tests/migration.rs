@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::approval::assert_happy_path;
 use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
@@ -144,6 +145,8 @@ async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
     migrate(&pool).await;
 
     assert_lease_works(&pool).await;
+    // A constraint runs what it was bound to only when a row goes in.
+    assert_happy_path(&pool).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -157,6 +160,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     run(&shadowed, APPROVAL).await;
 
     assert_lease_works(&shadowed).await;
+    assert_happy_path(&shadowed).await;
 }
 
 #[sqlx::test(migrations = false)]
