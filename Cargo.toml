@@ -1,3 +1,9 @@
 [workspace]
-members = ["crates/audit", "crates/gateway", "crates/store"]
+members = [
+    "crates/audit",
+    "crates/fetch",
+    "crates/fetch/default-policy",
+    "crates/gateway",
+    "crates/store",
+]
 resolver = "3"

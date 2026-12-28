@@ -1,0 +1,11 @@
+# Its own package so that `cargo test -p` builds geekofio-fetch without its test feature.
+[package]
+name = "geekofio-fetch-default-policy"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dev-dependencies]
+geekofio-fetch = { path = "..", version = "0.1.0" }
+tokio = { version = "1", features = ["macros", "rt"] }
