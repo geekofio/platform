@@ -1,5 +1,6 @@
 //! The bytes an entry's hash covers. Integers are big-endian `u64` or `i64`. Every
 //! string and collection leads with its length, and every choice leads with a tag.
+//! The chain, action, resource and context are encoded as `encode_request` writes them.
 
 use std::collections::BTreeMap;
 
@@ -23,15 +24,10 @@ pub(crate) fn hash(entry: &Entry) -> [u8; 32] {
         hash: _,
     } = entry;
 
-    let mut out = Encoder(Sha256::new());
-    out.0.update(DOMAIN);
+    let mut out = Encoder(DOMAIN.to_vec());
     out.number(*sequence);
     out.number(*time_micros);
-    out.length(chain.len());
-    chain.iter().for_each(|agent| out.text(agent));
-    out.text(action);
-    out.text(resource);
-    out.record(context);
+    out.request(chain, action, resource, context);
     match outcome {
         Outcome::Allow => out.tag(0),
         Outcome::NeedsApproval => out.tag(1),
@@ -41,19 +37,52 @@ pub(crate) fn hash(entry: &Entry) -> [u8; 32] {
             out.text(detail);
         }
     }
-    out.0.update(previous_hash);
-    out.0.finalize().into()
+    out.bytes(previous_hash);
+    Sha256::digest(&out.0).into()
 }
 
-struct Encoder(Sha256);
+/// `domain`, then the chain, action, resource and context as an entry's hash covers them.
+/// Only `domain` differs between two uses, so end it with a NUL and give each use its own.
+#[must_use]
+pub fn encode_request(
+    domain: &[u8],
+    chain: &[String],
+    action: &str,
+    resource: &str,
+    context: &BTreeMap<String, ContextValue>,
+) -> Vec<u8> {
+    let mut out = Encoder(domain.to_vec());
+    out.request(chain, action, resource, context);
+    out.0
+}
+
+struct Encoder(Vec<u8>);
 
 impl Encoder {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
     fn tag(&mut self, tag: u8) {
-        self.0.update([tag]);
+        self.0.push(tag);
     }
 
     fn number(&mut self, number: u64) {
-        self.0.update(number.to_be_bytes());
+        self.bytes(&number.to_be_bytes());
+    }
+
+    fn request(
+        &mut self,
+        chain: &[String],
+        action: &str,
+        resource: &str,
+        context: &BTreeMap<String, ContextValue>,
+    ) {
+        self.length(chain.len());
+        chain.iter().for_each(|agent| self.text(agent));
+        self.text(action);
+        self.text(resource);
+        self.record(context);
     }
 
     fn length(&mut self, length: usize) {
@@ -63,7 +92,7 @@ impl Encoder {
 
     fn text(&mut self, text: &str) {
         self.length(text.len());
-        self.0.update(text.as_bytes());
+        self.bytes(text.as_bytes());
     }
 
     fn record(&mut self, record: &BTreeMap<String, ContextValue>) {
@@ -82,7 +111,7 @@ impl Encoder {
             }
             ContextValue::Long(value) => {
                 self.tag(1);
-                self.0.update(value.to_be_bytes());
+                self.bytes(&value.to_be_bytes());
             }
             ContextValue::String(value) => {
                 self.tag(2);

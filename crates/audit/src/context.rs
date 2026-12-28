@@ -38,9 +38,8 @@ impl From<&EvalResult> for ContextValue {
     }
 }
 
-pub(crate) fn record_context(
-    context: &Context,
-) -> Result<BTreeMap<String, ContextValue>, AuditError> {
+/// A request's context as the log records it.
+pub fn record_context(context: &Context) -> Result<BTreeMap<String, ContextValue>, AuditError> {
     context
         .clone()
         .into_iter()
