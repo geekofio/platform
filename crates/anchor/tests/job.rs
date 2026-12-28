@@ -325,29 +325,6 @@ async fn a_damaged_store_stops_the_run(pool: PgPool) {
     assert_eq!(done, Outcome::Anchored(fixture.at(8)));
 }
 
-#[sqlx::test(migrations = false)]
-async fn of_two_runs_at_once_one_is_refused(pool: PgPool) {
-    let mut fixture = Fixture::new(pool).await;
-    fixture.grow(4).await;
-    let other = session(&fixture.owner, READER).await;
-    for (round, mode) in [(4, Mode::FirstRun), (7, Mode::Ordinary)] {
-        fixture.grow(round).await;
-        let (one, two) = tokio::join!(fixture.run(mode), anchor_once(&other, &fixture.store, mode));
-        let (done, refused) = match (one, two.map(|report| report.outcome)) {
-            (Ok(done), Err(refused)) | (Err(refused), Ok(done)) => (done, refused),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(done, Outcome::Anchored(fixture.at(round)));
-        assert!(
-            matches!(refused, AnchorError::Storage(StorageError::Busy { .. })),
-            "{refused:?}"
-        );
-    }
-    assert_eq!(fixture.scratch.names().len(), 3);
-    let after = fixture.run(Mode::Ordinary).await.unwrap();
-    assert_eq!(after, Outcome::Unchanged(fixture.at(7)));
-}
-
 /// A directory that notes what it is asked to add, and can be told to fail.
 struct Watched<'a> {
     inner: &'a Directory,
@@ -413,11 +390,9 @@ async fn an_unchanged_head_is_reported_only_once_it_is_durable(pool: PgPool) {
     );
 }
 
-/// The run stops in the middle of its check until the log has grown.
-#[sqlx::test(migrations = false)]
-async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
-    let mut fixture = Fixture::new(pool).await;
-    fixture.grow(3).await;
+/// Makes every later run stop at entry 1 of its check while the returned session holds
+/// advisory lock 42.
+async fn gate(fixture: &Fixture) -> PgPool {
     run(
         &fixture.owner,
         "create function public.wait_at(at bigint) returns boolean language plpgsql volatile
@@ -433,10 +408,18 @@ async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
              using (public.wait_at(sequence))",
     )
     .await;
-    let holder = session(&fixture.owner, "select 1").await;
-    run(&holder, "select pg_advisory_lock(42)").await;
+    session(&fixture.owner, "select 1").await
+}
 
-    let meanwhile = async {
+/// One run, held in the middle of its check while `meanwhile` happens.
+async fn run_paused(
+    fixture: &Fixture,
+    holder: &PgPool,
+    mode: Mode,
+    meanwhile: impl Future<Output = ()>,
+) -> Result<Outcome, AnchorError> {
+    run(holder, "select pg_advisory_lock(42)").await;
+    let during = async {
         let waiting = async {
             while !sqlx::query_scalar::<_, bool>(
                 "select exists(select 1 from pg_locks
@@ -454,11 +437,53 @@ async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
         tokio::time::timeout(Duration::from_secs(30), waiting)
             .await
             .unwrap();
-        // The owner is not subject to the policy, so this goes through.
-        append(&fixture.owner).await;
-        run(&holder, "select pg_advisory_unlock(42)").await;
+        meanwhile.await;
+        run(holder, "select pg_advisory_unlock(42)").await;
     };
-    let (done, ()) = tokio::join!(fixture.run(Mode::FirstRun), meanwhile);
+    let (done, ()) = tokio::join!(fixture.run(mode), during);
+    done
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_run_that_overlaps_another_is_refused(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    fixture.grow(4).await;
+    let holder = gate(&fixture).await;
+    let other = session(&fixture.owner, READER).await;
+    for (count, mode) in [(4, Mode::FirstRun), (7, Mode::Ordinary)] {
+        fixture.grow(count).await;
+        let second = async {
+            // A run that got past the lock would stop at the gate, and never return.
+            let run = anchor_once(&other, &fixture.store, mode);
+            let refused = tokio::time::timeout(Duration::from_secs(30), run)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    refused,
+                    Err(AnchorError::Storage(StorageError::Busy { .. }))
+                ),
+                "{refused:?}"
+            );
+        };
+        let first = run_paused(&fixture, &holder, mode, second).await;
+        assert_eq!(first.unwrap(), Outcome::Anchored(fixture.at(count)));
+    }
+    assert_eq!(fixture.scratch.names().len(), 3);
+}
+
+/// The run stops in the middle of its check until the log has grown.
+#[sqlx::test(migrations = false)]
+async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    fixture.grow(3).await;
+    let holder = gate(&fixture).await;
+
+    // The owner is not subject to the policy, so this goes through.
+    let grow = async {
+        append(&fixture.owner).await;
+    };
+    let done = run_paused(&fixture, &holder, Mode::FirstRun, grow).await;
 
     assert_eq!(done.unwrap(), Outcome::Anchored(fixture.at(3)));
     assert_eq!(count(&fixture.owner).await, 4);
