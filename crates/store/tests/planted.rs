@@ -40,24 +40,33 @@ const BOUND: &str = "
            operator(pg_catalog.=) 'public'
 ";
 
-/// What `public` holds, by catalog.
+/// What `public` holds, by catalog. A row's `xmin` changes when the object is replaced, and its
+/// access list when it is granted or revoked.
 const IN_PUBLIC: &str = "
     select (pg_catalog.pg_identify_object(held.catalog, held.id, 0)).type
                operator(pg_catalog.||) ' '
                operator(pg_catalog.||)
                (pg_catalog.pg_identify_object(held.catalog, held.id, 0)).identity
+               operator(pg_catalog.||) ' @ '
+               operator(pg_catalog.||) held.version
+               operator(pg_catalog.||) ' '
+               operator(pg_catalog.||) coalesce(held.acl, '')
       from (
           select 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid as catalog,
-                 oid as id, relnamespace as space
+                 oid as id, relnamespace as space, xmin::pg_catalog.text as version,
+                 relacl::pg_catalog.text as acl
             from pg_catalog.pg_class
            union all
-          select 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid, oid, pronamespace
+          select 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid, oid, pronamespace, xmin::pg_catalog.text,
+                 proacl::pg_catalog.text
             from pg_catalog.pg_proc
            union all
-          select 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, oid, typnamespace
+          select 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, oid, typnamespace, xmin::pg_catalog.text,
+                 typacl::pg_catalog.text
             from pg_catalog.pg_type
            union all
-          select 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid, oid, oprnamespace
+          select 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid, oid, oprnamespace, xmin::pg_catalog.text,
+                 null::pg_catalog.text
             from pg_catalog.pg_operator
       ) held
      where held.space operator(pg_catalog.=)
@@ -67,6 +76,17 @@ const IN_PUBLIC: &str = "
 
 async fn in_public(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(IN_PUBLIC).fetch_all(pool).await.unwrap()
+}
+
+/// The names of the objects that `change` makes, replaces or grants on.
+async fn changed_in_public(owner: &PgPool, pool: &PgPool, change: &'static str) -> Vec<String> {
+    let before = in_public(pool).await;
+    run(owner, change).await;
+    let after = in_public(pool).await;
+    let new = after.iter().filter(|object| !before.contains(object));
+    new.filter_map(|object| object.split(" @ ").next())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether a migration names the trigger type without its schema.
@@ -183,26 +203,35 @@ async fn planted_names_do_not_reach_migrate(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_migration_that_leaves_an_object_in_public_is_seen(pool: PgPool) {
+async fn a_migration_that_changes_public_is_seen(pool: PgPool) {
     run(&pool, PLANTED).await;
     let owner = session(&pool, SHADOWED).await;
-    let planted = in_public(&pool).await;
 
-    run(&owner, "create table widget (id pg_catalog.int4)").await;
-
-    let left: Vec<String> = in_public(&pool)
-        .await
-        .into_iter()
-        .filter(|object| !planted.contains(object))
-        .collect();
-    assert_eq!(
-        left,
-        [
-            "table public.widget",
-            "type public.widget",
-            "type public.widget[]"
-        ]
-    );
+    for (change, seen) in [
+        (
+            "create table widget (id pg_catalog.int4)",
+            &[
+                "table public.widget",
+                "type public.widget",
+                "type public.widget[]",
+            ][..],
+        ),
+        (
+            "create or replace function now() returns pg_catalog.timestamptz language sql as
+               $$ select pg_catalog.now() $$",
+            &["function public.now()"],
+        ),
+        (
+            "grant select on public.pg_class to pg_monitor",
+            &["table public.pg_class"],
+        ),
+    ] {
+        assert_eq!(
+            changed_in_public(&owner, &pool, change).await,
+            seen,
+            "{change}"
+        );
+    }
 }
 
 // 0003 and 0004 are applied, so their text is fixed.
