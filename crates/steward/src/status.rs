@@ -5,11 +5,12 @@ use geekofio_store::lease;
 use sqlx::PgPool;
 
 use crate::failure::Failure;
+use crate::report::Report;
 use crate::text::say;
 use crate::{agents, log};
 
 /// Prints every part it can, and fails with the first that it cannot.
-pub(crate) async fn show(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+pub(crate) async fn show(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
     let mut failed = Ok(());
     let lease = crate::lease::describe(&lease::read(pool).await).map(|(line, _)| line);
     part(out, &mut failed, "lease", lease);
@@ -41,7 +42,7 @@ pub(crate) async fn show(pool: &PgPool, out: &mut String) -> Result<(), Failure>
 }
 
 fn part(
-    out: &mut String,
+    out: &mut Report,
     failed: &mut Result<(), Failure>,
     name: &str,
     value: Result<String, Failure>,

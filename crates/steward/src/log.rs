@@ -5,6 +5,7 @@ use geekofio_store::audit;
 use sqlx::PgPool;
 
 use crate::failure::Failure;
+use crate::report::Report;
 use crate::text::say;
 
 /// Checks the whole log, and that it begins with `kept` if one is given.
@@ -19,7 +20,7 @@ pub(crate) async fn check(pool: &PgPool, kept: Option<Head>) -> Result<Head, Fai
 pub(crate) async fn verify(
     pool: &PgPool,
     kept: Option<Head>,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
     let head = check(pool, kept).await?;
     say!(out, "the log verifies: {} entries", head.count);
@@ -32,6 +33,6 @@ pub(crate) async fn verify(
         );
     }
     say!(out, "keep this line somewhere else:");
-    out.push_str(&head.to_line());
+    out.text.push_str(&head.to_line());
     Ok(())
 }

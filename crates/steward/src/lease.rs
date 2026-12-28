@@ -7,6 +7,7 @@ use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
 use crate::failure::{Failure, confirmed, unsure};
+use crate::report::Report;
 use crate::text::{say, span, utc};
 
 /// The shortest period the database can express, which has passed by the time it commits.
@@ -56,7 +57,7 @@ pub(crate) async fn check_in(
     pool: &PgPool,
     period: Duration,
     yes: bool,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
     let before = lease::read(pool).await;
     let (now, current) = describe(&before)?;
@@ -81,7 +82,7 @@ pub(crate) async fn check_in(
     Ok(())
 }
 
-pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut String) -> Result<(), Failure> {
+pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report) -> Result<(), Failure> {
     // A lease that cannot be read is no reason to hold back a stop.
     match describe(&lease::read(pool).await) {
         Ok((now, _)) => say!(out, "lease: {now}"),

@@ -10,7 +10,8 @@ use sqlx::PgPool;
 
 use crate::cli::{Funding, NewRoot};
 use crate::failure::{Failure, confirmed, unsure};
-use crate::text::{SHOWN, escape, field, money, say, utc};
+use crate::report::Report;
+use crate::text::{SHOWN, escape, money, say, utc};
 
 const AGENTS: &str = "
     select a.id, a.parent_id, a.uid, a.orchestrator,
@@ -84,7 +85,7 @@ async fn balance(pool: &PgPool, uid: &str) -> Result<Option<i64>, Failure> {
 
 async fn line(
     pool: &PgPool,
-    out: &mut String,
+    out: &mut Report,
     agent: &Agent,
     status: Status,
 ) -> Result<(), Failure> {
@@ -105,12 +106,12 @@ async fn line(
         status.word(),
         until.map_or_else(|| "?".to_owned(), utc)
     );
-    field(out, "", &escape(&agent.uid), Some(SHOWN));
+    out.field("", &escape(&agent.uid), Some(SHOWN));
     Ok(())
 }
 
 /// The roots, oldest first.
-pub(crate) async fn roots(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+pub(crate) async fn roots(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
     for agent in all(pool).await?.iter().rev() {
         if agent.parent_id.is_none() {
             line(pool, out, agent, agent.own_status()).await?;
@@ -119,7 +120,7 @@ pub(crate) async fn roots(pool: &PgPool, out: &mut String) -> Result<(), Failure
     Ok(())
 }
 
-pub(crate) async fn list(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+pub(crate) async fn list(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
     // Youngest first, so that popping a stack visits the oldest first.
     let mut below: HashMap<Option<i64>, Vec<Agent>> = HashMap::new();
     for agent in all(pool).await? {
@@ -157,7 +158,7 @@ fn uid(name: &str) -> Result<EntityUid, Failure> {
 pub(crate) async fn create_root(
     pool: &PgPool,
     new: &NewRoot,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
     let agent = uid(&new.name)?;
     let kind = if new.orchestrator {
@@ -182,7 +183,7 @@ pub(crate) async fn create_root(
 pub(crate) async fn fund(
     pool: &PgPool,
     funding: &Funding,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
     let agent = uid(&funding.agent)?.to_string();
     let amount = Cents::new(funding.amount)?;

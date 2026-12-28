@@ -21,6 +21,7 @@ mod failure;
 mod lease;
 mod log;
 mod parse;
+mod report;
 mod requests;
 mod status;
 mod text;
@@ -33,6 +34,7 @@ use sqlx::PgPool;
 
 use cli::{AgentsCommand, AuditCommand, Cli, Command};
 use failure::Failure;
+use report::Report;
 
 pub use connect::URL_VARIABLE;
 
@@ -50,24 +52,41 @@ pub struct Output {
     pub err: String,
 }
 
+/// How a run goes about it. Tests vary what the program takes as it finds it.
+#[derive(Debug, Clone, Copy)]
+pub struct Setup {
+    /// Runs on each connection ahead of the role check.
+    #[doc(hidden)]
+    pub assume: &'static str,
+    /// The terminal's width, or none when the output is not a terminal.
+    pub columns: Option<u16>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            assume: connect::ASSUME,
+            columns: None,
+        }
+    }
+}
+
 /// Runs one command. `args` starts with the program's name, `url` is the value of
 /// [`URL_VARIABLE`].
 pub async fn run(args: Vec<OsString>, url: Option<OsString>) -> Output {
-    run_as(connect::ASSUME, args, url).await
+    run_with(Setup::default(), args, url).await
 }
 
-/// [`run`] with another statement in place of `set role`, for tests of the role check that
-/// follows it.
-#[doc(hidden)]
-pub async fn run_as(assume: &'static str, args: Vec<OsString>, url: Option<OsString>) -> Output {
+/// [`run`] with another [`Setup`].
+pub async fn run_with(setup: Setup, args: Vec<OsString>, url: Option<OsString>) -> Output {
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => return usage(&args, &error),
     };
-    let mut out = String::new();
+    let mut out = Report::new(setup.columns);
     let done = async {
         let url = connect::url(cli.url_file.as_deref(), url)?;
-        let pool = connect::open(&url, assume).await?;
+        let pool = connect::open(&url, setup.assume).await?;
         let done = dispatch(&pool, cli.command, &mut out).await;
         pool.close().await;
         done
@@ -77,7 +96,11 @@ pub async fn run_as(assume: &'static str, args: Vec<OsString>, url: Option<OsStr
         Ok(()) => (DONE, String::new()),
         Err(failure) => failure.report(),
     };
-    Output { code, out, err }
+    Output {
+        code,
+        out: out.text,
+        err,
+    }
 }
 
 fn usage(args: &[OsString], error: &clap::Error) -> Output {
@@ -103,7 +126,7 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
     Output { code, out, err }
 }
 
-async fn dispatch(pool: &PgPool, command: Command, out: &mut String) -> Result<(), Failure> {
+async fn dispatch(pool: &PgPool, command: Command, out: &mut Report) -> Result<(), Failure> {
     match command {
         Command::Status => status::show(pool, out).await,
         Command::CheckIn { period, yes } => lease::check_in(pool, period, yes, out).await,

@@ -5,7 +5,7 @@ pub mod store;
 
 use std::ffi::OsString;
 
-use geekofio_steward::{DONE, Output, REFUSED, UNTRUSTED, run_as};
+use geekofio_steward::{DONE, Output, REFUSED, Setup, UNTRUSTED, run_with};
 use sqlx::{AssertSqlSafe, PgPool};
 pub use store::{check_in, migrate, run, session};
 
@@ -35,7 +35,11 @@ pub fn args(line: &[&str]) -> Vec<OsString> {
 }
 
 pub async fn tool_with(assume: &'static str, url: &str, line: &[&str]) -> Output {
-    run_as(assume, args(line), Some(url.into())).await
+    let setup = Setup {
+        assume,
+        ..Setup::default()
+    };
+    run_with(setup, args(line), Some(url.into())).await
 }
 
 pub async fn tool(pool: &PgPool, line: &[&str]) -> Output {

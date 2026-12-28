@@ -9,7 +9,8 @@ use sqlx::PgPool;
 
 use crate::cli::Decision;
 use crate::failure::{Failure, confirmed, unsure};
-use crate::text::{SHOWN, WIDTH, escape, field, printable, say, utc};
+use crate::report::Report;
+use crate::text::{SHOWN, escape, printable, say, utc};
 
 // Why a request is not in the pending list.
 const STATE: &str = "
@@ -26,14 +27,14 @@ fn hex(digest: &[u8; 32]) -> String {
     })
 }
 
-fn request(out: &mut String, entry: &Pending, full: bool) {
+fn request(out: &mut Report, entry: &Pending, full: bool) {
     let limit = (!full).then_some(SHOWN);
     let (filed, intact) = match entry {
         Pending::Intact(filed) => (filed, true),
         Pending::Altered(filed) => (filed, false),
         Pending::Unreadable(id, error) => {
             say!(out, "request {}  UNREADABLE", id.0);
-            field(out, "error", &escape(&error.to_string()), limit);
+            out.field("error", &escape(&error.to_string()), limit);
             say!(
                 out,
                 "  It cannot be approved, and no decision can be recorded. It will expire."
@@ -46,7 +47,7 @@ fn request(out: &mut String, entry: &Pending, full: bool) {
     body(out, filed, limit, intact);
 }
 
-fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
+fn body(out: &mut Report, filed: &Filed, limit: Option<usize>, intact: bool) {
     say!(out, "  filed     {}", utc(filed.requested_at));
     say!(out, "  expires   {}", utc(filed.expires_at));
     let mut cut = false;
@@ -54,7 +55,7 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
     let shown = limit.map_or(filed.chain.len(), |_| MAX_CHAIN);
     let mut label = "chain";
     for agent in filed.chain.iter().take(shown) {
-        cut |= field(out, label, &escape(agent), limit);
+        cut |= out.field(label, &escape(agent), limit);
         label = "  then";
     }
     let left_out = filed.chain.len().saturating_sub(shown);
@@ -62,9 +63,9 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
         say!(out, "            [cut: {left_out} more agents]");
         cut = true;
     }
-    cut |= field(out, "action", &escape(&filed.action), limit);
-    cut |= field(out, "resource", &escape(&filed.resource), limit);
-    cut |= field(out, "context", &printable(&filed.context), limit);
+    cut |= out.field("action", &escape(&filed.action), limit);
+    cut |= out.field("resource", &escape(&filed.resource), limit);
+    cut |= out.field("context", &printable(&filed.context), limit);
     again(out, filed);
     if !intact {
         say!(
@@ -90,16 +91,16 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
 }
 
 /// What the digest under this decides. A long context scrolls the fields above off the screen.
-fn again(out: &mut String, filed: &Filed) {
+fn again(out: &mut Report, filed: &Filed) {
     // Three lines a value, so that these always fit on one screen.
-    let limit = Some(3 * WIDTH);
+    let limit = Some(3 * out.width());
     let acting = filed.chain.last().map_or("", String::as_str);
     say!(out, "  again, above the digest:");
     say!(out, "  request   {}", filed.id.0);
-    field(out, "acting", &escape(acting), limit);
-    field(out, "action", &escape(&filed.action), limit);
-    field(out, "resource", &escape(&filed.resource), limit);
-    let lines = printable(&filed.context).len().div_ceil(WIDTH);
+    out.field("acting", &escape(acting), limit);
+    out.field("action", &escape(&filed.action), limit);
+    out.field("resource", &escape(&filed.resource), limit);
+    let lines = printable(&filed.context).len().div_ceil(out.width());
     say!(out, "  context   {lines} lines in all");
 }
 
@@ -129,7 +130,8 @@ async fn waiting(pool: &PgPool, id: i64) -> Result<Pending, Failure> {
     }))
 }
 
-pub(crate) async fn list(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+pub(crate) async fn list(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
+    out.can_show_a_request()?;
     let entries = approval::pending(pool).await?;
     say!(out, "{} waiting", entries.len());
     for entry in &entries {
@@ -143,8 +145,9 @@ pub(crate) async fn show(
     pool: &PgPool,
     id: i64,
     full: bool,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
+    out.can_show_a_request()?;
     request(out, &waiting(pool, id).await?, full);
     Ok(())
 }
@@ -153,8 +156,9 @@ pub(crate) async fn decide(
     pool: &PgPool,
     decision: &Decision,
     approved: bool,
-    out: &mut String,
+    out: &mut Report,
 ) -> Result<(), Failure> {
+    out.can_show_a_request()?;
     let id = decision.id;
     let entry = waiting(pool, id).await?;
     let filed = match &entry {

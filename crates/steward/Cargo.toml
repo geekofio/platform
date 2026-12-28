@@ -16,6 +16,7 @@ clap = { version = "4", default-features = false, features = [
 geekofio-audit = { path = "../audit", version = "0.1.0" }
 geekofio-gateway = { path = "../gateway", version = "0.1.0" }
 geekofio-store = { path = "../store", version = "0.1.0" }
+rustix = { version = "1", features = ["termios"] }
 sqlx = { version = "0.9.1", default-features = false, features = [
     "macros",
     "postgres",
@@ -26,6 +27,7 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios"] }
 serde_json = "1"
 sqlx = { version = "0.9.1", default-features = false, features = [
     "macros",
