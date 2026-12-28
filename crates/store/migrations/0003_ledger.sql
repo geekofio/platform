@@ -85,10 +85,13 @@ begin
         when new.kind operator(pg_catalog.=) 'fund' then
             source.kind operator(pg_catalog.=) 'funding'
             and target.kind operator(pg_catalog.=) 'agent' and target.parent_id is null
+        -- A replica session skips foreign keys, so the parent's kind is checked here too.
         when new.kind operator(pg_catalog.=) 'delegate' then
-            target.parent_id operator(pg_catalog.=) source.id
+            source.kind operator(pg_catalog.=) 'agent'
+            and target.parent_id operator(pg_catalog.=) source.id
         when new.kind operator(pg_catalog.=) 'return' then
-            source.parent_id operator(pg_catalog.=) target.id
+            target.kind operator(pg_catalog.=) 'agent'
+            and source.parent_id operator(pg_catalog.=) target.id
         when new.kind operator(pg_catalog.=) 'cost' then
             source.kind operator(pg_catalog.=) 'agent'
             and target.kind operator(pg_catalog.=) 'cost'

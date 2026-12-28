@@ -303,5 +303,23 @@ async fn the_triggers_fire_for_a_replica_session(pool: PgPool) {
     let over = insert("cost", "root", "cost", "101");
     refused(&replica, over, CHECK_VIOLATION, Some(OVERDRAW)).await;
     ok(&replica, insert("cost", "root", "cost", "1")).await;
+
+    // Foreign keys are off here, so the gateway can open an account under `funding`.
+    let gateway = session(
+        &books.owner,
+        "set session_replication_role = replica; set role geekofio_gateway",
+    )
+    .await;
+    let under_funding = format!(
+        "insert into geekofio.ledger_account (agent_uid, parent_id) values ('x', {})",
+        id("funding")
+    );
+    ok(&gateway, under_funding).await;
+    for (kind, from, to) in [("delegate", "funding", "x"), ("return", "x", "funding")] {
+        let sql = insert(kind, from, to, "1");
+        refused(&gateway, sql, CHECK_VIOLATION, Some(ROUTE)).await;
+    }
+    ok(&gateway, insert("delegate", "root", "a", "1")).await;
+    ok(&gateway, insert("return", "a", "root", "1")).await;
     assert_balanced(&books.owner).await;
 }
