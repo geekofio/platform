@@ -242,6 +242,11 @@ async fn a_cost_and_a_cap_give_up_on_a_lock_that_is_held(pool: PgPool) {
 
     let spending = ledger::spending(&books.gateway).await.unwrap();
     assert_eq!((spending.cap, spending.spent), (100, 1));
+    ledger::record_cost(&spender, "other", cents(1), "")
+        .await
+        .unwrap();
+    ledger::set_cap(&steward, cents(1)).await.unwrap();
+    // A rollback undoes a plain `set` too, so only a commit shows whether the setting stayed.
     for pool in [&spender, &steward] {
         let left: String = sqlx::query_scalar("show lock_timeout")
             .fetch_one(pool)
@@ -249,8 +254,4 @@ async fn a_cost_and_a_cap_give_up_on_a_lock_that_is_held(pool: PgPool) {
             .unwrap();
         assert_eq!(left, "0");
     }
-    ledger::record_cost(&spender, "other", cents(1), "")
-        .await
-        .unwrap();
-    ledger::set_cap(&steward, cents(1)).await.unwrap();
 }
