@@ -175,6 +175,13 @@ async fn what_the_digest_decides_is_repeated_beside_it(pool: PgPool) {
     let long = long.as_str();
     let wide = filed(&gateway, &["root", long], long, long, &note).await;
 
+    // Three lines of it are repeated whole.
+    let three = "r".repeat(150);
+    let tall = filed(&gateway, &["root"], "publish", &three, &note).await;
+    let end = tail(&done(&pool, &["show", &tall, "--full"]).await);
+    let repeated = joined(&end, "resource");
+    assert_eq!(repeated, format!(r#"Geekofio::Export::"{three}""#));
+
     let context = format!(r#"{{"note": "{note}"}}"#).len().div_ceil(64);
     let out = done(&pool, &["show", &huge, "--full"]).await;
     assert!(out.lines().count() > 900, "{}", out.lines().count());
