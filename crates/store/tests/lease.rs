@@ -141,6 +141,9 @@ async fn now_comes_from_the_database_clock(pool: PgPool) {
 async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, Duration::from_secs(1)).await;
+    // Preparing a statement also waits for the lock, so prepare it before the lock is taken.
+    let reader = session(&pool, "select 1").await;
+    assert_eq!(decide(&lease::read(&reader).await), Decision::Allow);
 
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("lock table steward_check_in in access exclusive mode")
@@ -154,7 +157,7 @@ async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
             .unwrap();
         lock.commit().await.unwrap();
     };
-    let (reading, ()) = tokio::join!(lease::read(&pool), release);
+    let (reading, ()) = tokio::join!(lease::read(&reader), release);
 
     assert!(reading.error.is_none(), "{:?}", reading.error);
     assert_eq!(decide(&reading), LAPSED);
