@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -12,6 +14,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # No debuginfo makes each build faster to link and the cache smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -41,19 +47,23 @@ jobs:
           git -C charter describe --tags --exact-match || { echo "charter is not at a release tag"; exit 1; }
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deps
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
 
-  # A pull request mutates the lines it changes. A push to main mutates all of the two
-  # crates without I/O, the store being too slow to mutate in full.
+  # A pull request mutates the lines it changes, in shards. Otherwise one job mutates all of
+  # the two crates without I/O, the store being too slow to mutate in full.
   mutants:
-    # Private repositories pay for runner minutes.
-    if: github.event.repository.private == false
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 240 || 35 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0, 1, 2, 3]' || '[0]') }}
     services:
       postgres:
         image: postgres:19
@@ -76,16 +86,27 @@ jobs:
           # The merge commit's first parent is the base branch.
           fetch-depth: 2
       - run: rustup toolchain install
-      - run: cargo install cargo-mutants --version 27.1.0 --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deps
+          save-if: "false"
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
+      # Building in place is what lets the mutants reuse the cached dependencies.
       - id: mutants
+        env:
+          SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: |
+          args=(--in-place --test-tool nextest --cargo-arg=--locked)
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
-            cargo mutants --workspace --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked
+            cargo mutants "${args[@]}" --workspace --in-diff "$RUNNER_TEMP/pr.diff" \
+              --shard "$SHARD" --sharding round-robin
           else
-            cargo mutants --package geekofio-gateway --package geekofio-audit --cargo-arg=--locked
+            cargo mutants "${args[@]}" --package geekofio-gateway --package geekofio-audit
           fi
-      # A diff with nothing to mutate writes no mutants.out, which counts as zeros.
+      # A run with nothing to mutate writes no mutants.out, which counts as zeros.
       - name: put the mutant counts in the job summary
         if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
         run: |
