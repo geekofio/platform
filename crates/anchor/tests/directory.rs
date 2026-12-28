@@ -226,6 +226,31 @@ async fn one_run_holds_the_directory_at_a_time() {
 }
 
 #[tokio::test]
+async fn a_lock_on_another_directory_is_refused() {
+    let scratch = Scratch::new();
+    let elsewhere = Scratch::new();
+    let store = Directory::new(scratch.path());
+    let held = Directory::new(elsewhere.path()).lock().await.unwrap();
+
+    let refused = store.list(&held).await;
+    assert!(
+        matches!(refused, Err(StorageError::ForeignLock { .. })),
+        "{refused:?}"
+    );
+    let refused = store.add(&held, &head(9, 1)).await;
+    assert!(
+        matches!(refused, Err(StorageError::ForeignLock { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.names(), [""; 0]);
+    drop(held);
+
+    let held = store.lock().await.unwrap();
+    store.add(&held, &head(9, 1)).await.unwrap();
+    assert_eq!(store.list(&held).await.unwrap(), [head(9, 1)]);
+}
+
+#[tokio::test]
 async fn a_head_renamed_to_the_lock_is_not_passed_over() {
     let scratch = Scratch::new();
     let store = Directory::new(scratch.path());

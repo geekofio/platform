@@ -22,6 +22,8 @@ pub enum StorageError {
     Misnamed { path: PathBuf, count: u64 },
     #[error("{path} already holds something else")]
     Conflict { path: PathBuf },
+    #[error("a lock on {locked} was used on {used}")]
+    ForeignLock { locked: PathBuf, used: PathBuf },
 }
 
 /// Why nothing was anchored.

@@ -59,6 +59,17 @@ impl Directory {
         sync_directory(&self.path)
     }
 
+    /// A lock on another directory excludes no run on this one.
+    fn holds(&self, lock: &DirectoryLock) -> Result<(), StorageError> {
+        if lock.directory != self.path {
+            return Err(StorageError::ForeignLock {
+                locked: lock.directory.clone(),
+                used: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn read(&self) -> Result<Vec<Head>, StorageError> {
         let mut heads = Vec::new();
         for entry in fs::read_dir(&self.path).map_err(at(&self.path))? {
@@ -113,7 +124,10 @@ impl Directory {
 
 /// The hold one run has on a [`Directory`]. Closing the file releases it.
 #[derive(Debug)]
-pub struct DirectoryLock(#[allow(dead_code)] File);
+pub struct DirectoryLock {
+    _file: File,
+    directory: PathBuf,
+}
 
 impl AnchorStore for Directory {
     type Lock = DirectoryLock;
@@ -132,14 +146,19 @@ impl AnchorStore for Directory {
             Err(TryLockError::Error(error)) => return Err(at(&path)(error)),
         }
         self.recover()?;
-        Ok(DirectoryLock(file))
+        Ok(DirectoryLock {
+            directory: self.path.clone(),
+            _file: file,
+        })
     }
 
-    async fn list(&self, _: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
+    async fn list(&self, lock: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
+        self.holds(lock)?;
         self.read()
     }
 
-    async fn add(&self, _: &DirectoryLock, head: &Head) -> Result<(), StorageError> {
+    async fn add(&self, lock: &DirectoryLock, head: &Head) -> Result<(), StorageError> {
+        self.holds(lock)?;
         self.write(head)
     }
 }

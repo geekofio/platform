@@ -4,7 +4,8 @@ use crate::StorageError;
 
 /// Write-once storage for anchored heads. No stored head is ever replaced or removed.
 pub trait AnchorStore: Sync {
-    /// Excludes other runs until dropped. Only its holder can read or add.
+    /// Excludes other runs until dropped. [`AnchorStore::list`] and [`AnchorStore::add`]
+    /// refuse a lock that another store gave out.
     type Lock: Send + Sync;
 
     /// Fails at once with [`StorageError::Busy`] if another run holds the lock.
