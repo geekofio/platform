@@ -27,6 +27,8 @@ mod status;
 mod text;
 
 use std::ffi::OsString;
+use std::io;
+use std::time::Duration;
 
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -34,7 +36,7 @@ use sqlx::PgPool;
 
 use cli::{AgentsCommand, AuditCommand, Cli, Command};
 use failure::Failure;
-use report::Report;
+use report::{Progress, Report};
 
 pub use connect::URL_VARIABLE;
 
@@ -60,6 +62,10 @@ pub struct Setup {
     pub assume: &'static str,
     /// The terminal's width, or none when the output is not a terminal.
     pub columns: Option<u16>,
+    /// The longest the server may spend on one statement.
+    pub statement_timeout: Duration,
+    /// The longest a command may take once connected.
+    pub command_timeout: Duration,
 }
 
 impl Default for Setup {
@@ -67,6 +73,8 @@ impl Default for Setup {
         Self {
             assume: connect::ASSUME,
             columns: None,
+            statement_timeout: Duration::from_secs(10),
+            command_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -79,20 +87,46 @@ pub async fn run(args: Vec<OsString>, url: Option<OsString>) -> Output {
 
 /// [`run`] with another [`Setup`].
 pub async fn run_with(setup: Setup, args: Vec<OsString>, url: Option<OsString>) -> Output {
+    let mut screen = Vec::new();
+    let mut output = run_into(setup, args, url, &mut screen).await;
+    output.out = String::from_utf8_lossy(&screen).into_owned();
+    output
+}
+
+/// [`run_with`], printing to `screen` as it goes and leaving [`Output::out`] empty.
+pub async fn run_into(
+    setup: Setup,
+    args: Vec<OsString>,
+    url: Option<OsString>,
+    screen: &mut dyn io::Write,
+) -> Output {
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
-        Err(error) => return usage(&args, &error),
+        Err(error) => {
+            let output = usage(&args, &error);
+            let _ = screen.write_all(output.out.as_bytes());
+            return Output {
+                out: String::new(),
+                ..output
+            };
+        }
     };
-    let mut out = Report::new(setup.columns);
+    let mut report = Report::new(setup.columns, screen);
     let done = async {
         let url = connect::url(cli.url_file.as_deref(), url)?;
-        let pool = connect::open(&url, setup.assume).await?;
-        let done = dispatch(&pool, cli.command, &mut out).await;
-        pool.close().await;
+        let pool = connect::open(&url, setup).await?;
+        let command = dispatch(&pool, cli.command, &mut report);
+        let done = match tokio::time::timeout(setup.command_timeout, command).await {
+            Ok(done) => done,
+            Err(_) => overdue(&mut report),
+        };
+        // A connection stuck on a statement does not close.
+        let _ = tokio::time::timeout(Duration::from_secs(1), pool.close()).await;
         done
     }
     .await;
-    let mut err = out.notes;
+    report.show();
+    let mut err = report.notes;
     let code = match done {
         Ok(()) => DONE,
         Err(failure) => {
@@ -103,8 +137,21 @@ pub async fn run_with(setup: Setup, args: Vec<OsString>, url: Option<OsString>) 
     };
     Output {
         code,
-        out: out.text,
+        out: String::new(),
         err,
+    }
+}
+
+/// What to say of a command that ran out of time, by how far it had got.
+fn overdue(report: &mut Report<'_>) -> Result<(), Failure> {
+    let why = "the database did not answer in time";
+    match report.progress {
+        Progress::Reading => Err(Failure::Database(format!("{why}: nothing was written"))),
+        Progress::Sending => Err(failure::unsure(Failure::Database(why.to_owned()))),
+        Progress::Written => {
+            report.unconfirmed(Failure::Database(why.to_owned()));
+            Ok(())
+        }
     }
 }
 
@@ -131,7 +178,7 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
     Output { code, out, err }
 }
 
-async fn dispatch(pool: &PgPool, command: Command, out: &mut Report) -> Result<(), Failure> {
+async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Result<(), Failure> {
     match command {
         Command::Status => status::show(pool, out).await,
         Command::CheckIn { period, yes } => lease::check_in(pool, period, yes, out).await,

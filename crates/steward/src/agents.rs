@@ -85,7 +85,7 @@ async fn balance(pool: &PgPool, uid: &str) -> Result<Option<i64>, Failure> {
 
 async fn line(
     pool: &PgPool,
-    out: &mut Report,
+    out: &mut Report<'_>,
     agent: &Agent,
     status: Status,
 ) -> Result<(), Failure> {
@@ -111,7 +111,7 @@ async fn line(
 }
 
 /// The roots, oldest first.
-pub(crate) async fn roots(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
+pub(crate) async fn roots(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
     for agent in all(pool).await?.iter().rev() {
         if agent.parent_id.is_none() {
             line(pool, out, agent, agent.own_status()).await?;
@@ -120,7 +120,7 @@ pub(crate) async fn roots(pool: &PgPool, out: &mut Report) -> Result<(), Failure
     Ok(())
 }
 
-pub(crate) async fn list(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
+pub(crate) async fn list(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
     // Youngest first, so that popping a stack visits the oldest first.
     let mut below: HashMap<Option<i64>, Vec<Agent>> = HashMap::new();
     for agent in all(pool).await? {
@@ -158,7 +158,7 @@ fn uid(name: &str) -> Result<EntityUid, Failure> {
 pub(crate) async fn create_root(
     pool: &PgPool,
     new: &NewRoot,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let agent = uid(&new.name)?;
     let kind = if new.orchestrator {
@@ -173,9 +173,11 @@ pub(crate) async fn create_root(
     );
     say!(out, "an agent's entry never changes");
     confirmed(new.yes)?;
+    out.sending();
     agents::create_root(pool, &agent, new.orchestrator, new.expires)
         .await
         .map_err(unsure)?;
+    out.written();
     say!(out, "created {agent}");
     Ok(())
 }
@@ -183,7 +185,7 @@ pub(crate) async fn create_root(
 pub(crate) async fn fund(
     pool: &PgPool,
     funding: &Funding,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let agent = uid(&funding.agent)?.to_string();
     let amount = Cents::new(funding.amount)?;
@@ -209,9 +211,11 @@ pub(crate) async fn fund(
     say!(out, "fund {agent} with {}", money(amount.get()));
     say!(out, "balance before: {}", money(before));
     confirmed(funding.yes)?;
+    out.sending();
     ledger::fund(pool, &agent, amount, &funding.memo)
         .await
         .map_err(unsure)?;
+    out.written();
     match balance(pool, &agent).await {
         Ok(after) => say!(
             out,

@@ -27,7 +27,7 @@ fn hex(digest: &[u8; 32]) -> String {
     })
 }
 
-fn request(out: &mut Report, entry: &Pending, full: bool) {
+fn request(out: &mut Report<'_>, entry: &Pending, full: bool) {
     let limit = (!full).then_some(SHOWN);
     let (filed, intact) = match entry {
         Pending::Intact(filed) => (filed, true),
@@ -47,7 +47,7 @@ fn request(out: &mut Report, entry: &Pending, full: bool) {
     body(out, filed, limit, intact);
 }
 
-fn body(out: &mut Report, filed: &Filed, limit: Option<usize>, intact: bool) {
+fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool) {
     say!(out, "  filed     {}", utc(filed.requested_at));
     say!(out, "  expires   {}", utc(filed.expires_at));
     let mut cut = false;
@@ -91,7 +91,7 @@ fn body(out: &mut Report, filed: &Filed, limit: Option<usize>, intact: bool) {
 }
 
 /// What the digest under this decides. A long context scrolls the fields above off the screen.
-fn again(out: &mut Report, filed: &Filed) {
+fn again(out: &mut Report<'_>, filed: &Filed) {
     // Three lines a value, so that these always fit on one screen.
     let limit = Some(3 * out.width());
     let acting = filed.chain.last().map_or("", String::as_str);
@@ -130,7 +130,7 @@ async fn waiting(pool: &PgPool, id: i64) -> Result<Pending, Failure> {
     }))
 }
 
-pub(crate) async fn list(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
+pub(crate) async fn list(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
     out.can_show_a_request()?;
     let entries = approval::pending(pool).await?;
     say!(out, "{} waiting", entries.len());
@@ -145,7 +145,7 @@ pub(crate) async fn show(
     pool: &PgPool,
     id: i64,
     full: bool,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     out.can_show_a_request()?;
     request(out, &waiting(pool, id).await?, full);
@@ -156,7 +156,7 @@ pub(crate) async fn decide(
     pool: &PgPool,
     decision: &Decision,
     approved: bool,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     out.can_show_a_request()?;
     let id = decision.id;
@@ -197,6 +197,7 @@ pub(crate) async fn decide(
     request(out, &entry, false);
     say!(out, "{verb} request {id}");
     confirmed(decision.yes)?;
+    out.sending();
     approval::decide(pool, filed.id, approved, &filed.digest)
         .await
         .map_err(|error| match unsure(error) {
@@ -205,6 +206,7 @@ pub(crate) async fn decide(
             )),
             failure => failure,
         })?;
+    out.written();
     say!(out, "{done} request {id}, digest {digest}");
     Ok(())
 }

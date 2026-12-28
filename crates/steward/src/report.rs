@@ -1,6 +1,7 @@
 //! What one run prints.
 
 use std::fmt;
+use std::io;
 
 use crate::failure::Failure;
 use crate::text::say;
@@ -12,28 +13,60 @@ const LABEL: usize = 14;
 /// The narrowest terminal a request is shown on.
 const NARROWEST: u16 = 40;
 
-pub(crate) struct Report {
+/// How far a command has got with its write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Reading,
+    Sending,
+    Written,
+}
+
+pub(crate) struct Report<'a> {
+    /// What is printed and not yet on the screen.
     pub(crate) text: String,
+    screen: &'a mut dyn io::Write,
+    pub(crate) progress: Progress,
     /// What goes to standard error beside a command that did not fail.
     pub(crate) notes: String,
     /// The terminal's width, or none when the output is not a terminal.
     columns: Option<u16>,
 }
 
-impl fmt::Write for Report {
+impl fmt::Write for Report<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.text.push_str(text);
         Ok(())
     }
 }
 
-impl Report {
-    pub(crate) fn new(columns: Option<u16>) -> Self {
+impl<'a> Report<'a> {
+    pub(crate) fn new(columns: Option<u16>, screen: &'a mut dyn io::Write) -> Self {
         Self {
             text: String::new(),
+            screen,
+            progress: Progress::Reading,
             notes: String::new(),
             columns,
         }
+    }
+
+    /// Puts what there is on the screen. A closed pipe changes nothing about what is done.
+    pub(crate) fn show(&mut self) {
+        let text = std::mem::take(&mut self.text);
+        let _ = self.screen.write_all(text.as_bytes());
+        let _ = self.screen.flush();
+    }
+
+    /// Call this ahead of a write, so that one that hangs is on the screen.
+    pub(crate) fn sending(&mut self) {
+        say!(self, "sending");
+        self.show();
+        self.progress = Progress::Sending;
+    }
+
+    /// Call this once the write is committed.
+    pub(crate) fn written(&mut self) {
+        self.progress = Progress::Written;
     }
 
     /// A committed write is not reported as a failure, or a script would run it again.
@@ -92,7 +125,8 @@ mod tests {
     use super::*;
 
     fn shown(value: &str, limit: Option<usize>) -> (bool, String) {
-        let mut report = Report::new(None);
+        let mut screen = Vec::new();
+        let mut report = Report::new(None, &mut screen);
         let cut = report.field("name", value, limit);
         (cut, report.text)
     }
@@ -124,6 +158,10 @@ mod tests {
         );
     }
 
+    fn width_of(columns: Option<u16>) -> usize {
+        Report::new(columns, &mut Vec::new()).width()
+    }
+
     #[test]
     fn a_narrow_terminal_gets_shorter_lines() {
         for (columns, width) in [
@@ -134,10 +172,15 @@ mod tests {
             (Some(40), 26),
             (Some(10), 1),
         ] {
-            assert_eq!(Report::new(columns).width(), width, "{columns:?}");
+            assert_eq!(width_of(columns), width, "{columns:?}");
         }
-        assert!(Report::new(Some(39)).can_show_a_request().is_err());
-        assert!(Report::new(Some(40)).can_show_a_request().is_ok());
-        assert!(Report::new(None).can_show_a_request().is_ok());
+        let shows = |columns| {
+            Report::new(columns, &mut Vec::new())
+                .can_show_a_request()
+                .is_ok()
+        };
+        assert!(!shows(Some(39)));
+        assert!(shows(Some(40)));
+        assert!(shows(None));
     }
 }

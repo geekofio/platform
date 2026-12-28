@@ -57,7 +57,7 @@ pub(crate) async fn check_in(
     pool: &PgPool,
     period: Duration,
     yes: bool,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let before = lease::read(pool).await;
     let (now, current) = describe(&before)?;
@@ -76,7 +76,9 @@ pub(crate) async fn check_in(
         );
     }
     confirmed(yes)?;
+    out.sending();
     lease::check_in(pool, period).await.map_err(unsure)?;
+    out.written();
     match describe(&lease::read(pool).await) {
         Ok((after, _)) => say!(out, "done. lease: {after}"),
         Err(failure) => {
@@ -87,7 +89,7 @@ pub(crate) async fn check_in(
     Ok(())
 }
 
-pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report) -> Result<(), Failure> {
+pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Result<(), Failure> {
     // A lease that cannot be read is no reason to hold back a stop.
     match describe(&lease::read(pool).await) {
         Ok((now, _)) => say!(out, "lease: {now}"),
@@ -95,7 +97,9 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report) -> Result<(
     }
     say!(out, "stop: lapse the lease now");
     confirmed(yes)?;
+    out.sending();
     lease::check_in(pool, AT_ONCE).await.map_err(unsure)?;
+    out.written();
     match describe(&lease::read(pool).await) {
         Ok((after, true)) => {
             return Err(Failure::Refused(format!(

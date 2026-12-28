@@ -10,7 +10,7 @@ use crate::text::say;
 use crate::{agents, log};
 
 /// Prints every part it can, and fails with the first that it cannot.
-pub(crate) async fn show(pool: &PgPool, out: &mut Report) -> Result<(), Failure> {
+pub(crate) async fn show(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
     let mut failed = Ok(());
     let lease = crate::lease::describe(&lease::read(pool).await).map(|(line, _)| line);
     part(out, &mut failed, "lease", lease);
@@ -42,7 +42,7 @@ pub(crate) async fn show(pool: &PgPool, out: &mut Report) -> Result<(), Failure>
 }
 
 fn part(
-    out: &mut Report,
+    out: &mut Report<'_>,
     failed: &mut Result<(), Failure>,
     name: &str,
     value: Result<String, Failure>,

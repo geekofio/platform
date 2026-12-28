@@ -8,6 +8,7 @@ use std::time::Duration;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool};
 
+use crate::Setup;
 use crate::failure::Failure;
 
 /// The environment variable that holds the database URL.
@@ -41,7 +42,7 @@ pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<Str
 
 /// A pool of one connection on which `current_user` is the steward's role. `assume` runs on
 /// each connection ahead of the check.
-pub(crate) async fn open(url: &str, assume: &'static str) -> Result<PgPool, Failure> {
+pub(crate) async fn open(url: &str, setup: Setup) -> Result<PgPool, Failure> {
     let options = PgConnectOptions::from_str(url)
         .map_err(|_| Failure::Usage("the database URL cannot be read".to_owned()))?;
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
@@ -49,14 +50,14 @@ pub(crate) async fn open(url: &str, assume: &'static str) -> Result<PgPool, Fail
         .await
         .map_err(|_| Failure::Database("the database did not answer".to_owned()))?
         .map_err(|error| unreachable_because(&error))?;
-    adopt(&mut first, assume).await?;
+    adopt(&mut first, setup).await?;
     let _ = first.close().await;
     Ok(PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(PATIENCE)
         .after_connect(move |connection, _| {
             Box::pin(async move {
-                adopt(connection, assume)
+                adopt(connection, setup)
                     .await
                     .map_err(|_| sqlx::Error::Protocol("not the steward".to_owned()))
             })
@@ -77,13 +78,18 @@ fn unreachable_because(error: &sqlx::Error) -> Failure {
     Failure::Database(format!("could not connect to the database: {why}"))
 }
 
-async fn adopt(connection: &mut PgConnection, assume: &'static str) -> Result<(), Failure> {
+async fn adopt(connection: &mut PgConnection, setup: Setup) -> Result<(), Failure> {
     let refused = |_| {
         Failure::Database(format!(
             "this login cannot become {ROLE}: grant it that role, or check the database is migrated"
         ))
     };
-    sqlx::raw_sql(assume)
+    sqlx::raw_sql(setup.assume)
+        .execute(&mut *connection)
+        .await
+        .map_err(refused)?;
+    sqlx::query("select pg_catalog.set_config('statement_timeout', $1, false)")
+        .bind(setup.statement_timeout.as_millis().to_string())
         .execute(&mut *connection)
         .await
         .map_err(refused)?;

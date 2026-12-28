@@ -32,9 +32,8 @@ async fn main() -> ExitCode {
         columns: columns(),
         ..Setup::default()
     };
-    let output = geekofio_steward::run_with(setup, std::env::args_os().collect(), url).await;
-    // A closed pipe changes nothing about what was done, which the exit code still says.
-    let _ = stdout().write_all(output.out.as_bytes());
+    let args = std::env::args_os().collect();
+    let output = geekofio_steward::run_into(setup, args, url, &mut stdout()).await;
     let _ = stderr().write_all(output.err.as_bytes());
     ExitCode::from(output.code)
 }

@@ -20,7 +20,7 @@ pub(crate) async fn check(pool: &PgPool, kept: Option<Head>) -> Result<Head, Fai
 pub(crate) async fn verify(
     pool: &PgPool,
     kept: Option<Head>,
-    out: &mut Report,
+    out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let head = check(pool, kept).await?;
     say!(out, "the log verifies: {} entries", head.count);

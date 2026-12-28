@@ -34,6 +34,10 @@ pub fn args(line: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
+pub async fn tool_setup(setup: Setup, pool: &PgPool, line: &[&str]) -> Output {
+    run_with(setup, args(line), Some(url(pool).into())).await
+}
+
 pub async fn tool_with(assume: &'static str, url: &str, line: &[&str]) -> Output {
     let setup = Setup {
         assume,
