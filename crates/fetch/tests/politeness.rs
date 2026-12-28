@@ -143,7 +143,8 @@ async fn waiting_out_an_interval_holds_no_shared_slot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_interval_counts_from_when_the_shared_slot_is_held() {
-    let server = Server::start(|seen| {
+    // `raw`, because the slow answer is to a robots.txt.
+    let server = Server::raw(|seen| {
         let delay = if seen.host == "b.test" { 1500 } else { 0 };
         let headers = [("content-type", "text/plain")];
         Reply::After(
@@ -163,8 +164,12 @@ async fn the_interval_counts_from_when_the_shared_slot_is_held() {
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let queued = (0..2).map(|_| "https://a.test/robots.txt".into());
+    let started = Instant::now();
     all(&client, queued.collect()).await;
+    assert!(started.elapsed() >= interval * 2);
     slow.await.unwrap();
+    // The slot was taken for the whole of the other host's answer.
+    assert!(server.seen().len() == 3 && server.total_peak() == 1);
 
     let seen = server.seen();
     let a: Vec<_> = seen.iter().filter(|seen| seen.host == "a.test").collect();
