@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod audit;
+pub mod planted;
 
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
