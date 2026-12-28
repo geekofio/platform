@@ -58,6 +58,28 @@ impl Engine {
             return Err(DenyReason::EmptyChain.into());
         }
 
+        // Built up front, so an invalid request is reported ahead of anything about the entities.
+        let requests = request
+            .chain
+            .iter()
+            .map(|principal| {
+                Request::new(
+                    principal.clone(),
+                    request.action.clone(),
+                    request.resource.clone(),
+                    request.context.clone(),
+                    Some(&self.schema),
+                )
+                .map(|built| (principal, built))
+                .map_err(|error| {
+                    Box::new(DenyReason::InvalidRequest {
+                        principal: principal.clone(),
+                        message: error.to_string(),
+                    })
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
         // Rebuilding with the schema checks every entity and adds the action
         // hierarchy, without which a forbid on an action group never matches.
         let entities =
@@ -73,22 +95,11 @@ impl Engine {
         let mut refused = None;
         let mut autonomous = true;
         // No early exit on a refusal: an evaluation error anywhere outranks it.
-        for principal in request.chain {
-            let cedar_request = Request::new(
-                principal.clone(),
-                request.action.clone(),
-                request.resource.clone(),
-                request.context.clone(),
-                Some(&self.schema),
-            )
-            .map_err(|error| DenyReason::InvalidRequest {
-                principal: principal.clone(),
-                message: error.to_string(),
-            })?;
-
+        for (principal, cedar_request) in &requests {
+            let principal = *principal;
             if !self.allows(
                 PolicySetName::Permitted,
-                &cedar_request,
+                cedar_request,
                 principal,
                 &entities,
             )? {
@@ -96,7 +107,7 @@ impl Engine {
             }
             autonomous &= self.allows(
                 PolicySetName::Autonomous,
-                &cedar_request,
+                cedar_request,
                 principal,
                 &entities,
             )?;

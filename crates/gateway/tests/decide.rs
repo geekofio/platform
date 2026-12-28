@@ -265,3 +265,42 @@ fn child_that_is_not_autonomous_needs_approval() {
         Decision::NeedsApproval
     );
 }
+
+#[test]
+fn invalid_request_later_in_the_chain_outranks_everything_before_it() {
+    let schema = r#"
+        entity Agent;
+        entity Service;
+        entity Repo;
+        action push appliesTo {
+            principal: Agent,
+            resource: Repo,
+            context: { size: Long }
+        };
+    "#;
+    let engine = Engine::new(schema, OVERFLOWING_FORBID, PERMIT_ALL).unwrap();
+    let mut case = overflow_case(&["root"]);
+    assert!(matches!(
+        case.decide(&engine),
+        Decision::Deny(DenyReason::EvaluationError { .. })
+    ));
+
+    let service = uid(r#"Service::"deploy""#);
+    case.chain.push(service.clone());
+    let present = case
+        .entities
+        .clone()
+        .add_entities([entity(service.clone(), &[])], None)
+        .unwrap();
+    // Root is absent from the second store, so the presence check would refuse it.
+    let absent = store([entity(case.resource.clone(), &[])]);
+    for entities in [present, absent] {
+        case.entities = entities;
+        match case.decide(&engine) {
+            Decision::Deny(DenyReason::InvalidRequest { principal, .. }) => {
+                assert_eq!(principal, service);
+            }
+            other => panic!("expected an invalid request, got {other:?}"),
+        }
+    }
+}
