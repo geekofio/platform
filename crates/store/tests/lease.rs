@@ -108,6 +108,21 @@ async fn a_later_insert_wins_over_a_later_check_in_time(pool: PgPool) {
     assert_eq!(decide(&lease::read(&pool).await), LAPSED);
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_shorter_check_in_wins_from_a_session_that_checked_in_before(pool: PgPool) {
+    migrate(&pool).await;
+    let first = session(&pool, "set role geekofio_steward").await;
+    let second = session(&pool, "set role geekofio_steward").await;
+
+    check_in(&first, 7 * DAY).await;
+    check_in(&second, 7 * DAY).await;
+    check_in(&first, DAY).await;
+
+    let reading = lease::read(&pool).await;
+    let left = reading.expires_at.duration_since(reading.now).unwrap();
+    assert!(left <= DAY, "{left:?}");
+}
+
 /// A temporary table with the lease's name, which an unqualified name would find first.
 const SHADOW: &str = "
     create temp table steward_check_in (

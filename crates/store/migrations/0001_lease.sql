@@ -51,8 +51,10 @@ $$;
 
 create schema geekofio;
 
+-- The latest check-in is the highest id, so ids must be handed out in order across sessions.
 create table geekofio.steward_check_in (
-    id pg_catalog.int8 generated always as identity primary key,
+    id pg_catalog.int8
+        generated always as identity (increment by 1 cache 1 no cycle) primary key,
     checked_in_at pg_catalog.timestamptz not null default pg_catalog.now(),
     expires_at pg_catalog.timestamptz not null,
     constraint steward_check_in_expires_at_finite check (pg_catalog.isfinite(expires_at)),

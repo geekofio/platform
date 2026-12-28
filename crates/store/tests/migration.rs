@@ -74,6 +74,21 @@ async fn assert_lease_works(pool: &PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn ids_are_handed_out_one_at_a_time_and_never_wrap(pool: PgPool) {
+    migrate(&pool).await;
+
+    let (increment, cache, cycle): (i64, i64, bool) = sqlx::query_as(
+        "select seqincrement, seqcache, seqcycle from pg_sequence
+          where seqrelid = 'geekofio.steward_check_in_id_seq'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!((increment, cache, cycle), (1, 1, false));
+}
+
+#[sqlx::test(migrations = false)]
 async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
     run(&pool, OPEN_DEFAULTS).await;
     run(&pool, PLANTED).await;
