@@ -40,6 +40,8 @@ pub enum ReasonCode {
     LedgerUnreadable,
     ForeignProposal,
     OverBudget,
+    Overtaken,
+    Unclaimed,
 }
 
 impl ReasonCode {
@@ -71,6 +73,8 @@ impl ReasonCode {
             Self::LedgerUnreadable => "ledger_unreadable",
             Self::ForeignProposal => "foreign_proposal",
             Self::OverBudget => "over_budget",
+            Self::Overtaken => "overtaken",
+            Self::Unclaimed => "unclaimed",
         }
     }
 }
@@ -106,6 +110,8 @@ impl FromStr for ReasonCode {
             "ledger_unreadable" => Ok(Self::LedgerUnreadable),
             "foreign_proposal" => Ok(Self::ForeignProposal),
             "over_budget" => Ok(Self::OverBudget),
+            "overtaken" => Ok(Self::Overtaken),
+            "unclaimed" => Ok(Self::Unclaimed),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -191,5 +197,9 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
             ReasonCode::OverBudget,
             format!("{cents} cents, the parent holds {held}"),
         ),
+        DenyReason::Overtaken { message } => (ReasonCode::Overtaken, message.clone()),
+        DenyReason::Unclaimed { request, why } => {
+            (ReasonCode::Unclaimed, format!("request {request}: {why}"))
+        }
     }
 }

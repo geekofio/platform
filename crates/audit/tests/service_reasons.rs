@@ -68,6 +68,19 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             ReasonCode::OverBudget,
             "9 cents, the parent holds 4",
         ),
+        (
+            DenyReason::Overtaken { message: text() },
+            ReasonCode::Overtaken,
+            "what happened",
+        ),
+        (
+            DenyReason::Unclaimed {
+                request: 7,
+                why: text(),
+            },
+            ReasonCode::Unclaimed,
+            "request 7: what happened",
+        ),
     ] {
         let decision = Decision::Deny(reason);
         let entry = record(None, UNIX_EPOCH, &Context::empty(), &decision).unwrap();

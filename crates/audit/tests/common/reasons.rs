@@ -37,4 +37,6 @@ pub const ALL: &[ReasonCode] = listed!(
     LedgerUnreadable,
     ForeignProposal,
     OverBudget,
+    Overtaken,
+    Unclaimed,
 );
