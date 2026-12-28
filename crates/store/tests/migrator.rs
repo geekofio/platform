@@ -374,6 +374,13 @@ const PAUSE: &str = "
         execute function public.pause()
 ";
 
+const HOLDS_A_LOCK: &str = "
+    select exists (
+        select from pg_locks w join pg_locks h on h.pid = w.pid
+         where w.locktype = 'advisory' and not w.granted
+           and h.locktype = 'advisory' and h.granted)
+";
+
 /// A record with a rule, made by someone else while the migrator is on its way to make one.
 const SNEAK: &str = "
     create schema geekofio_migrations;
@@ -403,6 +410,12 @@ async fn a_record_made_between_the_two_looks_is_refused(pool: PgPool) {
     let sneak = async {
         for _ in 0..1000 {
             if sqlx::query_scalar(WAITING).fetch_one(&pool).await.unwrap() {
+                // The paused run already holds the lock that keeps other runs out.
+                let holds: bool = sqlx::query_scalar(HOLDS_A_LOCK)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert!(holds, "the record is set up without the lock");
                 return run(&other, SNEAK).await;
             }
             run(&pool, "select pg_sleep(0.01)").await;

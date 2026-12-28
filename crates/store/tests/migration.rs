@@ -157,7 +157,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     run(&pool, PLANTED).await;
     let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
 
-    // The migrator's own bookkeeping is unqualified, so the file runs by itself.
+    // `migrate` pins the path, which would hide an unqualified name in the file.
     run(&shadowed, MIGRATION).await;
     run(&shadowed, APPROVAL).await;
     run(&shadowed, ENCODING).await;
