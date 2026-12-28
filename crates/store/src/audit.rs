@@ -1,6 +1,5 @@
 //! The audit log, charter 3.7.
 
-mod context;
 mod row;
 
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,7 +8,7 @@ use geekofio_audit::{Anchor, AuditError, Entry, Head, Verifier};
 use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::{PgExecutor, PgPool};
 
-use crate::StoreError;
+use crate::{StoreError, context};
 use row::Row;
 
 macro_rules! columns {

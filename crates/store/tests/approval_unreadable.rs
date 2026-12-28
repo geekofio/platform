@@ -150,8 +150,11 @@ async fn a_stored_field_changed_after_approval_is_not_approved(pool: PgPool) {
         "chain = array['Geekofio::Agent::\"root\"']",
         "action = 'Geekofio::Action::\"writeTask\"'",
         "resource = 'Geekofio::Export::\"q4\"'",
-        "context = context || '{\"copies\": 3}'",
-        "context = context || '{\"added\": null}'",
+        "context = pg_catalog.replace(context::text,
+             '\"copies\",\"long\",2', '\"copies\",\"long\",3')::json",
+        "context = pg_catalog.replace(pg_catalog.replace(context::text,
+             '\"record\",6]', '\"record\",7]'),
+             '[\"copies\"', '[\"added\",\"bool\",true],[\"copies\"')::json",
     ] {
         let id = file(&pool, &action).await;
         answer(&pool, id, true).await;

@@ -2,8 +2,7 @@
 
 use geekofio_audit::{Entry, Outcome};
 
-use super::context;
-use crate::StoreError;
+use crate::{StoreError, context};
 
 // Every column is optional here, so that a NULL is reported against its entry.
 #[derive(sqlx::FromRow)]
@@ -56,7 +55,7 @@ impl Row {
             resource: self.resource.ok_or_else(|| bad("resource"))?,
             context: self
                 .context
-                .and_then(|text| context::decode(&text))
+                .and_then(|text| context::decode(&text, usize::MAX))
                 .ok_or_else(|| bad("context"))?,
             outcome,
             previous_hash: hash(self.previous_hash, "previous_hash")?,

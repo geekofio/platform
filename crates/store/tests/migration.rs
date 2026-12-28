@@ -12,6 +12,7 @@ use sqlx::migrate::MigrateError;
 
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
+const ENCODING: &str = include_str!("../migrations/0007_approval_encoding.sql");
 
 /// Gives the migration's revoke loop something to take back.
 const OPEN_DEFAULTS: &str = "
@@ -95,6 +96,7 @@ const PLANTED: &str = "
     create domain public.text as pg_catalog.text check (false);
     create domain public.bool as pg_catalog.bool check (false);
     create domain public.bytea as pg_catalog.bytea check (false);
+    create domain public.json as pg_catalog.json check (false);
     create domain public.jsonb as pg_catalog.jsonb check (false);
     create domain public.int8 as pg_catalog.int8 check (false);
     create domain public.timestamptz as pg_catalog.timestamptz check (false);
@@ -159,6 +161,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     // The migrator's own bookkeeping is unqualified, so the file runs by itself.
     run(&shadowed, MIGRATION).await;
     run(&shadowed, APPROVAL).await;
+    run(&shadowed, ENCODING).await;
 
     assert_lease_works(&shadowed).await;
     assert_happy_path(&shadowed).await;

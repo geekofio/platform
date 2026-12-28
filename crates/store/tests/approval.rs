@@ -12,7 +12,7 @@ use geekofio_gateway::cedar_policy::Entities;
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, MAX_WAIT, Proposal, RequestId};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -92,20 +92,14 @@ async fn the_steward_is_shown_what_was_filed(pool: PgPool) {
     );
     assert_eq!(shown.action, r#"Geekofio::Action::"publishExport""#);
     assert_eq!(shown.resource, r#"Geekofio::Export::"q3""#);
-    let stored: Value = serde_json::from_str(&shown.context).unwrap();
     assert_eq!(
-        stored,
-        json!({
-            "note": "quarterly",
-            "copies": 2,
-            "public": false,
-            "tags": ["finance", "q3"],
-            "owner": { "entity": r#"Geekofio::Agent::"root""# },
-            "window": { "record": {
-                "days": 7,
-                "from": { "extension": r#"datetime("2026-01-01")"# },
-            } },
-        })
+        shown.context,
+        concat!(
+            r#"{"copies": 2, "note": "quarterly", "#,
+            r#""owner": entity("Geekofio::Agent::\"root\""), "public": false, "#,
+            r#""tags": ["finance", "q3"], "#,
+            r#""window": {"days": 7, "from": extension("datetime(\"2026-01-01\")")}}"#,
+        )
     );
     assert!(near(shown.requested_at, SystemTime::now()), "{shown:?}");
     let wait = shown.expires_at.duration_since(shown.requested_at).unwrap();

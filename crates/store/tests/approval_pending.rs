@@ -96,7 +96,7 @@ async fn a_context_too_deep_to_parse_takes_only_its_own_place(pool: PgPool) {
     migrate(&pool).await;
     let (gateway, steward) = roles(&pool).await;
     let honest = file(&gateway, &publish()).await;
-    let deep = "(repeat('[', 200) || repeat(']', 200))::jsonb";
+    let deep = "(repeat('[', 200) || repeat(']', 200))::json";
     let forged = forge(&gateway, honest, "context", deep).await;
     let after = file(&gateway, &publish()).await;
 
@@ -154,8 +154,9 @@ async fn a_context_that_reads_one_way_and_shows_another_is_not_intact(pool: PgPo
     let mut million = publish();
     million.context = context(json!({ "amount": 1_000_000 }));
     let honest = file(&gateway, &million).await;
-    let disguised = r#"jsonb_build_object('$serde_json::private::RawValue',
-        '{"amount":1,"amount":1000000}')"#;
+    // `serde_json::Value` reads this payload as the number under the key.
+    let disguised = r#"'[[null,"record",1],
+        ["amount","long",{"$serde_json::private::RawValue":"1000000"}]]'::json"#;
     let forged = forge(&gateway, honest, "context", disguised).await;
 
     let pending = approval::pending(&steward).await.unwrap();
@@ -165,7 +166,7 @@ async fn a_context_that_reads_one_way_and_shows_another_is_not_intact(pool: PgPo
     let decided = approval::decide(&steward, forged, true, &first.digest).await;
     let outcome = claim(&gateway, forged, &million).await;
     assert!(
-        matches!(second, Pending::Altered(_))
+        matches!(second, Pending::Unreadable(_, StoreError::Altered))
             && matches!(decided, Err(StoreError::Altered))
             && !matches!(outcome, Claim::Approved),
         "{second:?}\n{decided:?}\n{outcome:?}"
