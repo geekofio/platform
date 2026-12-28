@@ -23,6 +23,26 @@ create table public.steward_check_in (
     constraint steward_check_in_expires_after_check_in check (expires_at > checked_in_at)
 );
 
-revoke all on public.steward_check_in from public;
+-- Default privileges can hand a new table or sequence to any role, so take back every grant.
+do $$
+declare
+    relation regclass;
+    grantee text;
+begin
+    for relation, grantee in
+        select distinct c.oid::regclass, coalesce(quote_ident(r.rolname), 'public')
+          from pg_class c
+         cross join lateral aclexplode(c.relacl) a
+          left join pg_roles r on r.oid = a.grantee
+         where c.oid in (
+                   'public.steward_check_in'::regclass,
+                   'public.steward_check_in_id_seq'::regclass)
+           and a.grantee <> c.relowner
+    loop
+        execute format('revoke all on %s from %s', relation, grantee);
+    end loop;
+end
+$$;
+revoke all on public.steward_check_in from geekofio_gateway, geekofio_steward;
 grant select on public.steward_check_in to geekofio_gateway;
 grant select, insert (expires_at) on public.steward_check_in to geekofio_steward;

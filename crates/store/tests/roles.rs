@@ -67,24 +67,27 @@ async fn a_role_with_no_grant_reads_a_lapsed_lease(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn the_grants_are_exactly_these(pool: PgPool) {
-    // A database that hands every new table to everyone.
+    // A database that hands every new table and sequence to these roles.
     run(
         &pool,
-        "alter default privileges grant all on tables to public",
+        "do $$ begin create role geekofio_gateway nologin;
+         exception when duplicate_object or unique_violation then null; end $$;
+         alter default privileges grant all on tables to public, geekofio_gateway, pg_monitor;
+         alter default privileges grant all on sequences to public, geekofio_gateway, pg_monitor",
     )
     .await;
     migrate(&pool).await;
 
     let grants: Vec<(String, String, String)> = sqlx::query_as(
         "with acls as (
-            select '*' as columns, (aclexplode(relacl)).*, relowner
-              from pg_class where oid = 'public.steward_check_in'::regclass
+            select relname || '.*' as target, (aclexplode(relacl)).*, relowner
+              from pg_class where relname like 'steward\\_check\\_in%'
             union all
-            select attname, (aclexplode(attacl)).*, relowner
+            select relname || '.' || attname, (aclexplode(attacl)).*, relowner
               from pg_attribute join pg_class on pg_class.oid = attrelid
-             where attrelid = 'public.steward_check_in'::regclass
+             where relname = 'steward_check_in'
          )
-         select coalesce(rolname, 'public')::text, privilege_type, columns::text
+         select coalesce(rolname, 'public')::text, privilege_type, target::text
            from acls left join pg_roles on pg_roles.oid = grantee
           where grantee <> relowner
           order by 1, 2, 3",
@@ -93,17 +96,30 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     .await
     .unwrap();
 
-    let grant = |role: &str, privilege: &str, columns: &str| {
-        (role.to_owned(), privilege.to_owned(), columns.to_owned())
+    let grant = |role: &str, privilege: &str, target: &str| {
+        (role.to_owned(), privilege.to_owned(), target.to_owned())
     };
     assert_eq!(
         grants,
         [
-            grant("geekofio_gateway", "SELECT", "*"),
-            grant("geekofio_steward", "INSERT", "expires_at"),
-            grant("geekofio_steward", "SELECT", "*"),
+            grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
+            grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
+            grant("geekofio_steward", "SELECT", "steward_check_in.*"),
         ]
     );
+
+    for role in [AS_GATEWAY, "set role pg_monitor"] {
+        let session = session(&pool, role).await;
+        for sql in [
+            "insert into steward_check_in (expires_at) values (now() + interval '1 day')",
+            "update steward_check_in set expires_at = now() + interval '1 day'",
+            "delete from steward_check_in",
+            "truncate steward_check_in",
+            "select setval('steward_check_in_id_seq', 1)",
+        ] {
+            assert_denied(&session, sql).await;
+        }
+    }
 }
 
 #[sqlx::test(migrations = false)]
