@@ -9,7 +9,8 @@ use super::{RequestId, stored};
 use crate::StoreError;
 use crate::time::from_micros;
 
-/// A request as the database holds it.
+/// A request as the database holds it. The gateway or an agent wrote every string here, and
+/// only the context is bounded. Escape control, bidirectional and invisible characters to show one.
 #[derive(Debug)]
 pub struct Filed {
     pub id: RequestId,
