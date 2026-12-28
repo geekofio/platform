@@ -348,6 +348,21 @@ fn json_at_the_size_limit_is_read_and_one_byte_past_it_is_refused() {
     );
 }
 
+// Each number takes about 6 bytes of JSON and counts 7, so only the count refuses these.
+#[test]
+fn json_under_the_size_limit_that_counts_over_it_is_refused() {
+    // `v` and its set count 3.
+    let numbers = |count: usize| {
+        let numbers: Vec<_> = (10_000..10_000 + count).map(|n| n.to_string()).collect();
+        format!(r#"{{"v":[{}]}}"#, numbers.join(","))
+    };
+    assert!(context_from_json(numbers(9_361).as_bytes()).is_ok());
+    let json = numbers(9_362);
+    assert!(json.len() < MAX_CONTEXT_BYTES);
+    let bytes = MAX_CONTEXT_BYTES + 1;
+    assert_eq!(refusal(&json), DenyReason::ContextTooLarge { bytes });
+}
+
 #[test]
 fn a_reserved_key_is_kept_as_any_other_key_is() {
     // Cedar's own reader of text takes the string for the context.
