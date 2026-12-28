@@ -128,6 +128,19 @@ async fn a_second_dns_answer_cannot_move_the_connection() {
     assert!(secret.seen().is_empty());
 }
 
+/// One server on `127.0.0.1` and one on `::1`. The OS picks the port for the first only, so
+/// another pair is tried when it is taken on the second.
+async fn servers_sharing_a_port() -> (Server, Server) {
+    for _ in 0..10 {
+        let v4 = Server::start(|_| ok("other")).await;
+        let address = SocketAddr::from((Ipv6Addr::LOCALHOST, v4.port));
+        if let Ok(v6) = Server::listening(address, &HOSTS, |_| ok("checked")).await {
+            return (v4, v6);
+        }
+    }
+    panic!("no port was free on both loopback addresses");
+}
+
 #[tokio::test]
 async fn without_rerouting_the_checked_address_is_dialled() {
     let server = Server::start(|_| ok("page")).await;
@@ -137,9 +150,7 @@ async fn without_rerouting_the_checked_address_is_dialled() {
     assert_eq!(loopback.get("https://a.test/").await.unwrap().body, b"page");
 
     // Two servers on one port. The first answer names one of them and later answers the other.
-    let other = Server::start(|_| ok("other")).await;
-    let address = SocketAddr::from((Ipv6Addr::LOCALHOST, other.port));
-    let checked = Server::listening(address, &HOSTS, |_| ok("checked")).await;
+    let (other, checked) = servers_sharing_a_port().await;
     let roots = vec![checked.root.clone(), other.root.clone()];
     let rebinding = unrouted(&other, roots, |_, before| {
         let first = before == 0;

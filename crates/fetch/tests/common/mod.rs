@@ -107,14 +107,15 @@ impl Server {
         names: &[&str],
         handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
     ) -> Self {
-        Self::listening((Ipv4Addr::LOCALHOST, 0).into(), names, handler).await
+        let address = (Ipv4Addr::LOCALHOST, 0).into();
+        Self::listening(address, names, handler).await.unwrap()
     }
 
     pub async fn listening(
         address: SocketAddr,
         names: &[&str],
         handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let mut authority = CertificateParams::new(Vec::new()).unwrap();
         authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let authority_key = KeyPair::generate().unwrap();
@@ -135,7 +136,7 @@ impl Server {
             .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(tls));
 
-        let listener = TcpListener::bind(address).await.unwrap();
+        let listener = TcpListener::bind(address).await?;
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let load = Arc::new(Mutex::new(Load::default()));
@@ -153,12 +154,12 @@ impl Server {
                 tokio::spawn(serve(socket, acceptor, log, counts, handler));
             }
         });
-        Self {
+        Ok(Self {
             port,
             root,
             seen,
             load,
-        }
+        })
     }
 
     pub fn seen(&self) -> Vec<Seen> {
