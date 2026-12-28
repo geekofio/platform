@@ -45,6 +45,7 @@ const CHECK_IN: &str = "
     values (pg_catalog.now() operator(pg_catalog.+) $1)
 ";
 
+// The latest check-in is the last inserted. `checked_in_at` is when its transaction began.
 // `now()` is fixed before any wait for a lock, which would make a lapsed lease look current.
 // Times travel as microseconds since 1970, and `infinity` fails the cast.
 const READ: &str = "
@@ -54,7 +55,7 @@ const READ: &str = "
         (select (pg_catalog.extract('epoch', expires_at)
                     operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
            from public.steward_check_in
-          order by checked_in_at desc, id desc
+          order by id desc
           limit 1)
 ";
 

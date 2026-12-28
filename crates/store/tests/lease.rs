@@ -69,7 +69,7 @@ async fn an_expired_check_in_denies_despite_an_earlier_current_one(pool: PgPool)
     migrate(&pool).await;
     run(
         &pool,
-        "insert into steward_check_in (checked_in_at, expires_at) overriding system value values
+        "insert into steward_check_in (checked_in_at, expires_at) values
             (now() - interval '2 days', now() + interval '5 days'),
             (now() - interval '1 day', now() - interval '1 second')",
     )
@@ -93,27 +93,13 @@ async fn a_later_shorter_check_in_overrides_a_longer_one(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_latest_check_in_time_wins_over_the_highest_id(pool: PgPool) {
-    migrate(&pool).await;
-    run(
-        &pool,
-        "insert into steward_check_in (checked_in_at, expires_at) values
-            (now() - interval '1 day', now() - interval '1 second'),
-            (now() - interval '2 days', now() + interval '5 days')",
-    )
-    .await;
-
-    assert_eq!(decide(&lease::read(&pool).await), LAPSED);
-}
-
-#[sqlx::test(migrations = false)]
-async fn the_highest_id_wins_between_equal_check_in_times(pool: PgPool) {
+async fn a_later_insert_wins_over_a_later_check_in_time(pool: PgPool) {
     migrate(&pool).await;
     run(
         &pool,
         "insert into steward_check_in (checked_in_at, expires_at) values
             (now() - interval '1 day', now() + interval '5 days'),
-            (now() - interval '1 day', now() - interval '1 second')",
+            (now() - interval '2 days', now() - interval '1 second')",
     )
     .await;
 
