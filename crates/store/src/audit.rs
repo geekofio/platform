@@ -5,7 +5,7 @@ mod row;
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use geekofio_audit::{AuditError, Entry, Head};
+use geekofio_audit::{AuditError, Entry, Head, Verifier};
 use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::{PgExecutor, PgPool};
 
@@ -58,6 +58,19 @@ const ALL: &str = concat!(
     columns!(),
     " from geekofio.audit_entry order by sequence"
 );
+
+// Entries appended while the pages are read stay out of sight.
+const BEGIN_PAGES: &str = "begin isolation level repeatable read";
+
+// A cursor returns every row. Paging by sequence would pass over a NULL or a repeated one.
+const DECLARE: &str = concat!(
+    "declare geekofio_audit_pages no scroll cursor for select ",
+    columns!(),
+    " from geekofio.audit_entry order by sequence"
+);
+
+// The number of rows held at once.
+const PAGE: &str = "fetch forward 256 from geekofio_audit_pages";
 
 const INSERT: &str = concat!(
     "insert into geekofio.audit_entry
@@ -162,6 +175,28 @@ pub async fn verify(pool: &PgPool, expected: &Head) -> Result<(), StoreError> {
         .map(Row::entry)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(geekofio_audit::verify(&entries, expected)?)
+}
+
+/// Checks that the stored log is sound and begins with the one `anchored` names, and returns
+/// its head, to be anchored next. Entries appended during the check are not part of it.
+pub async fn verify_from(pool: &PgPool, anchored: &Head) -> Result<Head, StoreError> {
+    let mut verifier = Verifier::new(anchored)?;
+    let mut transaction = pool.begin_with(BEGIN_PAGES).await?;
+    sqlx::query(DECLARE).execute(&mut *transaction).await?;
+    loop {
+        let page = sqlx::query_as::<_, Row>(PAGE)
+            .persistent(false)
+            .fetch_all(&mut *transaction)
+            .await?;
+        if page.is_empty() {
+            break;
+        }
+        for row in page {
+            verifier.push(&row.entry()?)?;
+        }
+    }
+    transaction.commit().await?;
+    Ok(verifier.finish()?)
 }
 
 async fn last(executor: impl PgExecutor<'_>) -> Result<Option<Entry>, StoreError> {
