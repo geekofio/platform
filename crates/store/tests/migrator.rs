@@ -159,6 +159,25 @@ async fn a_database_recorded_in_public_is_left_alone(pool: PgPool) {
     assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_held_lock_ends_the_wait(pool: PgPool) {
+    // The key sqlx derives from the database's name.
+    let holder = session(
+        &pool,
+        "select pg_advisory_lock(
+             1026731422 * crc32(convert_to(current_database(), 'UTF8')))",
+    )
+    .await;
+
+    let run = tokio::time::timeout(Duration::from_secs(90), geekofio_store::migrate(&pool));
+    let error = run.await.expect("the wait had no end").unwrap_err();
+
+    assert!(matches!(error, StoreError::MigrationBusy), "{error}");
+    assert!(!has_lease_schema(&pool).await);
+    holder.close().await;
+    migrate(&pool).await;
+}
+
 /// What another role could leave behind, how to take it away, and what the refusal says.
 const UNSAFE: [(&str, &str, &str); 11] = [
     (

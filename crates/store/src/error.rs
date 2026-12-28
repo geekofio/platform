@@ -7,6 +7,8 @@ pub enum StoreError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("the migration record cannot be trusted: {0}")]
     MigrationRecord(String),
+    #[error("another session held the migration lock for too long")]
+    MigrationBusy,
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the period does not fit the database's clock")]

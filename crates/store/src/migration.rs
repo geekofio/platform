@@ -1,7 +1,7 @@
 //! Creates the store's schema on a connection that trusts no name it did not get from
 //! PostgreSQL itself.
 
-use sqlx::migrate::Migrate;
+use sqlx::migrate::{Migrate, MigrateError};
 use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::{StoreError, durable};
@@ -107,6 +107,10 @@ const REVOKE: &str = "
     $$
 ";
 
+// Any role that can connect can hold the lock, so the wait for it has an end.
+const PATIENCE: &str = "set lock_timeout = '30s'";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
 // Under a stricter level the second look reuses the first one's snapshot of the catalogs.
 const ISOLATION: &str = "set default_transaction_isolation = 'read committed'";
 
@@ -120,8 +124,9 @@ pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     sqlx::query(PATH).execute(&mut connection).await?;
     sqlx::query(ISOLATION).execute(&mut connection).await?;
     durable::session(&mut connection).await?;
+    sqlx::query(PATIENCE).execute(&mut connection).await?;
     // Held until the connection closes, so two runs cannot set up the record at once.
-    connection.lock().await?;
+    connection.lock().await.map_err(busy)?;
     prepare(&mut connection).await?;
 
     let mut migrator = sqlx::migrate!();
@@ -144,6 +149,17 @@ async fn prepare(connection: &mut PgConnection) -> Result<(), StoreError> {
     refuse_distrusted(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
+}
+
+fn busy(error: MigrateError) -> StoreError {
+    match &error {
+        MigrateError::Execute(sqlx::Error::Database(refusal))
+            if refusal.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
+        {
+            StoreError::MigrationBusy
+        }
+        _ => error.into(),
+    }
 }
 
 async fn refuse_distrusted(connection: &mut PgConnection) -> Result<(), StoreError> {
