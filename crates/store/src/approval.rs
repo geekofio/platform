@@ -129,9 +129,20 @@ pub async fn request(
         .bind(&digest[..])
         .bind(interval(wait)?)
         .fetch_one(&mut *transaction)
-        .await?;
+        .await
+        .map_err(refusal)?;
     transaction.commit().await?;
     Ok(RequestId(id))
+}
+
+// The database measures the context as it prints it, so only it can say that it is too long.
+fn refusal(error: sqlx::Error) -> StoreError {
+    let constraint = error.as_database_error().and_then(|e| e.constraint());
+    if constraint == Some("approval_request_context_at_most_1mib") {
+        StoreError::Size
+    } else {
+        error.into()
+    }
 }
 
 /// The steward's answer. `digest` is the one `pending` gave for what the steward was shown.

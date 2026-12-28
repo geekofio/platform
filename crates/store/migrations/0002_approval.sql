@@ -25,6 +25,9 @@ create table geekofio.approval_request (
         and pg_catalog.array_ndims(chain) operator(pg_catalog.=) 1
         and pg_catalog.array_lower(chain, 1) operator(pg_catalog.=) 1
         and pg_catalog.array_position(chain, null) is null),
+    -- A few bytes of `jsonb` can print as 131,072 digits, and one string stops at 1 GB.
+    constraint approval_request_context_at_most_1mib check (
+        pg_catalog.octet_length(context::pg_catalog.text) operator(pg_catalog.<=) 1048576),
     constraint approval_request_digest_sha256
         check (pg_catalog.octet_length(digest) operator(pg_catalog.=) 32)
 );

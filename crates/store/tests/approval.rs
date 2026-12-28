@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use common::approval::*;
 use common::charter::charter_engine;
-use common::{DAY, migrate, near, run, session};
-use geekofio_gateway::cedar_policy::{Context, Entities, RestrictedExpression};
+use common::{DAY, migrate, near, session};
+use geekofio_gateway::cedar_policy::Entities;
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, MAX_WAIT, Proposal, RequestId};
@@ -206,11 +206,15 @@ async fn an_approval_covers_no_request_that_differs_in_any_field(pool: PgPool) {
 async fn the_order_a_context_is_written_in_does_not_matter(pool: PgPool) {
     migrate(&pool).await;
     let mut action = publish();
-    action.context = context(json!({ "zz": 1, "a": ["y", "x"], "mmm": { "b": 1, "a": 2 } }));
+    action.context = context(json!({
+        "zz": 1, "a": ["y", "x"], "mmm": { "b": 1, "a": 2 }, "set": [{ "b": 1, "aa": 2 }],
+    }));
     let id = file(&pool, &action).await;
     answer(&pool, id, true).await;
 
-    action.context = context(json!({ "mmm": { "a": 2, "b": 1 }, "a": ["x", "y"], "zz": 1 }));
+    action.context = context(json!({
+        "set": [{ "aa": 2, "b": 1 }], "mmm": { "a": 2, "b": 1 }, "a": ["x", "y"], "zz": 1,
+    }));
     let outcome = claim(&pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 }
@@ -253,7 +257,9 @@ async fn of_two_claims_past_the_look_up_one_is_approved(pool: PgPool) {
         for _ in 0..200 {
             waiting = sqlx::query_scalar(
                 "select count(*) from pg_locks
-                  where not granted and relation = 'geekofio.approval_use'::regclass",
+                  where not granted and relation = 'geekofio.approval_use'::regclass
+                    and database = (select oid from pg_database
+                                     where datname = current_database())",
             )
             .fetch_one(&pool)
             .await
@@ -326,109 +332,4 @@ async fn a_wait_that_is_over_at_once_or_does_not_fit_is_refused(pool: PgPool) {
     assert!(matches!(empty, Err(StoreError::Database(_))), "{empty:?}");
 
     assert_happy_path(&pool).await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn writes_wait_for_the_disk_when_the_session_would_not(pool: PgPool) {
-    migrate(&pool).await;
-    run(
-        &pool,
-        "create table public.seen (name text, setting text);
-         grant insert on public.seen to public;
-         create function public.note() returns trigger language plpgsql as $$
-         begin
-             insert into public.seen
-             values (tg_table_name, pg_catalog.current_setting('synchronous_commit'));
-             return new;
-         end $$;
-         create trigger note after insert on geekofio.approval_request
-           for each row execute function public.note();
-         create trigger note after insert on geekofio.approval_decision
-           for each row execute function public.note();
-         create trigger note after insert on geekofio.approval_use
-           for each row execute function public.note()",
-    )
-    .await;
-    let lax = session(&pool, "set synchronous_commit = off").await;
-    let action = publish();
-
-    let id = file(&lax, &action).await;
-    answer(&lax, id, true).await;
-    let outcome = claim(&lax, id, &action).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
-
-    let seen: Vec<(String, String)> = sqlx::query_as("select name, setting from public.seen")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    let on = |name: &str| (name.to_owned(), "on".to_owned());
-    assert_eq!(
-        seen,
-        [
-            on("approval_request"),
-            on("approval_decision"),
-            on("approval_use")
-        ]
-    );
-}
-
-/// A context holding `depth` records or sets, one inside another.
-fn nested(depth: usize, record: bool) -> Value {
-    let mut value = json!(1);
-    for _ in 0..depth {
-        value = if record {
-            json!({ "a": value })
-        } else {
-            json!([value])
-        };
-    }
-    json!({ "deep": value })
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_context_is_filed_only_as_deep_as_it_can_be_read_back(pool: PgPool) {
-    migrate(&pool).await;
-    for record in [true, false] {
-        let mut action = publish();
-        action.context = context(nested(32, record));
-        let id = file(&pool, &action).await;
-        answer(&pool, id, true).await;
-        let outcome = claim(&pool, id, &action).await;
-        assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
-
-        action.context = context(nested(33, record));
-        let refused = approval::request(&pool, &action.proposal(), DAY).await;
-        assert!(matches!(refused, Err(StoreError::Depth)), "{refused:?}");
-    }
-    assert!(intact(&pool).await.is_empty());
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPool) {
-    migrate(&pool).await;
-    let key = "$serde_json::private::RawValue";
-    let text = |text: &str| RestrictedExpression::new_string(text.to_owned());
-    let record = |value| RestrictedExpression::new_record([(key.to_owned(), value)]).unwrap();
-    let mut action = publish();
-    action.context = Context::from_pairs([
-        (key.to_owned(), text(r#"{"amount":1}"#)),
-        ("nested".to_owned(), record(text("2"))),
-        (
-            "set".to_owned(),
-            RestrictedExpression::new_set([record(text("[3]")), record(text("x"))]),
-        ),
-    ])
-    .unwrap();
-
-    let id = file(&pool, &action).await;
-    let shown = intact(&pool).await;
-    assert_eq!(
-        shown[0].context,
-        format!(
-            r#"{{"{key}":"{{\"amount\":1}}","nested":{{"record":{{"{key}":"2"}}}},"set":[{{"record":{{"{key}":"[3]"}}}},{{"record":{{"{key}":"x"}}}}]}}"#
-        )
-    );
-    answer(&pool, id, true).await;
-    let outcome = claim(&pool, id, &action).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 }

@@ -52,6 +52,8 @@ const PLANTED: &str = "
       $$ select public.planted()::int $$;
     create function public.array_lower(text[], integer) returns integer language sql as
       $$ select public.planted()::int $$;
+    create function public.octet_length(text) returns integer language sql as
+      $$ select public.planted()::int $$;
     create function public.octet_length(bytea) returns integer language sql as
       $$ select public.planted()::int $$;
 
