@@ -68,8 +68,8 @@ begin
     end if;
     spent := case when held.month operator(pg_catalog.<) this_month then 0
                   else held.total_cents end;
-    -- The sum errors past `bigint`, and a null refuses.
-    if (spent operator(pg_catalog.+) new.amount_cents operator(pg_catalog.<=) held.cap_cents)
+    -- What is left of the cap cannot overflow, as the sum could, and a null refuses.
+    if (new.amount_cents operator(pg_catalog.<=) (held.cap_cents operator(pg_catalog.-) spent))
         is not true
     then
         raise exception using

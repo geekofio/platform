@@ -5,7 +5,9 @@ mod books;
 mod common;
 
 use books::*;
+use common::code;
 use sqlx::PgPool;
+use sqlx::postgres::PgDatabaseError;
 
 /// The role that records each kind, and one route it may take once `root` holds money.
 const HAPPY: [(&str, &str, &str, bool); 5] = [
@@ -119,13 +121,21 @@ async fn the_edges_of_bigint_error_and_do_not_wrap(pool: PgPool) {
         None,
     )
     .await;
-    refused(
-        &books.gateway,
-        insert("cost", "root", "cost", "1"),
-        OUT_OF_RANGE,
-        None,
+    // The month is as full as the sink, so the owner empties it to reach the balances.
+    ok(
+        &books.owner,
+        "update geekofio.spending_total set total_cents = 0",
     )
     .await;
+    let over = insert("cost", "root", "cost", "1");
+    let error = execute(&books.gateway, over).await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some(OUT_OF_RANGE), "{error}");
+    let raised_in = error
+        .as_database_error()
+        .and_then(|e| e.try_downcast_ref::<PgDatabaseError>())
+        .and_then(PgDatabaseError::r#where)
+        .unwrap();
+    assert!(raised_in.contains("ledger_apply()"), "{raised_in}");
 
     assert_eq!(held(&books.owner, "funding").await, i64::MIN);
     assert_eq!(held(&books.owner, "root").await, 1);

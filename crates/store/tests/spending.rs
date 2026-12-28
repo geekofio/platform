@@ -246,21 +246,26 @@ async fn only_costs_count_and_only_costs_are_capped(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_total_past_bigint_errors_and_does_not_wrap(pool: PgPool) {
+async fn a_cost_past_bigint_is_over_the_cap_and_the_total_never_wraps(pool: PgPool) {
     let books = funded_uncapped(pool).await;
     cap(&books, i64::MAX).await;
+    ledger::record_cost(&books.gateway, "root", cents(1), "")
+        .await
+        .unwrap();
+    assert_exceeds(ledger::record_cost(&books.gateway, "root", cents(i64::MAX), "").await);
+    assert_eq!(spent(&books).await, 1);
+
     // The cost sink's balance stops a real total here, so the owner writes one.
     ok(
         &books.owner,
         "update geekofio.spending_total set total_cents = 9223372036854775806",
     )
     .await;
-
-    refused(&books.gateway, cost(2), OUT_OF_RANGE, None).await;
-    assert_eq!(spent(&books).await, i64::MAX - 1);
+    refused(&books.gateway, cost(2), CHECK_VIOLATION, Some(EXCEEDED)).await;
     ok(&books.gateway, cost(1)).await;
     assert_eq!(spent(&books).await, i64::MAX);
-    refused(&books.gateway, cost(1), OUT_OF_RANGE, None).await;
+    refused(&books.gateway, cost(1), CHECK_VIOLATION, Some(EXCEEDED)).await;
+    assert_eq!(spent(&books).await, i64::MAX);
 }
 
 #[sqlx::test(migrations = false)]
