@@ -1,0 +1,82 @@
+use geekofio_gateway::{Decision, DenyReason};
+
+/// What the engine decided, as the log records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Allow,
+    NeedsApproval,
+    Deny { reason: ReasonCode, detail: String },
+}
+
+/// One code for each of the gateway's deny reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasonCode {
+    LeaseLapsed,
+    EmptyChain,
+    InvalidRequest,
+    InvalidEntities,
+    MissingEntity,
+    UnreadableValue,
+    EvaluationError,
+    NotPermitted,
+}
+
+impl ReasonCode {
+    // These strings are hashed, so changing one breaks every log that holds it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LeaseLapsed => "lease_lapsed",
+            Self::EmptyChain => "empty_chain",
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidEntities => "invalid_entities",
+            Self::MissingEntity => "missing_entity",
+            Self::UnreadableValue => "unreadable_value",
+            Self::EvaluationError => "evaluation_error",
+            Self::NotPermitted => "not_permitted",
+        }
+    }
+}
+
+impl From<&Decision> for Outcome {
+    fn from(decision: &Decision) -> Self {
+        match decision {
+            Decision::Allow => Self::Allow,
+            Decision::NeedsApproval => Self::NeedsApproval,
+            Decision::Deny(reason) => {
+                let (reason, detail) = describe(reason);
+                Self::Deny { reason, detail }
+            }
+        }
+    }
+}
+
+// No wildcard and no `..`, so a new variant or field fails the build until it is recorded.
+fn describe(reason: &DenyReason) -> (ReasonCode, String) {
+    match reason {
+        DenyReason::LeaseLapsed => (ReasonCode::LeaseLapsed, String::new()),
+        DenyReason::EmptyChain => (ReasonCode::EmptyChain, String::new()),
+        DenyReason::InvalidRequest { principal, message } => (
+            ReasonCode::InvalidRequest,
+            format!("principal {principal}: {message}"),
+        ),
+        DenyReason::InvalidEntities { message } => (ReasonCode::InvalidEntities, message.clone()),
+        DenyReason::MissingEntity { uid } => (ReasonCode::MissingEntity, uid.to_string()),
+        DenyReason::UnreadableValue { name } => (ReasonCode::UnreadableValue, name.clone()),
+        DenyReason::EvaluationError {
+            set,
+            principal,
+            errors,
+        } => {
+            let mut errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            errors.sort();
+            (
+                ReasonCode::EvaluationError,
+                format!(
+                    "{set} policies, principal {principal}: {}",
+                    errors.join("; ")
+                ),
+            )
+        }
+        DenyReason::NotPermitted { principal } => (ReasonCode::NotPermitted, principal.to_string()),
+    }
+}

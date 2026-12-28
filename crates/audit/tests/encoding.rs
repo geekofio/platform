@@ -1,0 +1,207 @@
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{at, context, record};
+use geekofio_audit::{ContextValue, Entry, Outcome, ReasonCode};
+use geekofio_gateway::Decision;
+use serde_json::json;
+
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn named<const N: usize>(pairs: [(&str, ContextValue); N]) -> BTreeMap<String, ContextValue> {
+    pairs.map(|(name, value)| (name.to_owned(), value)).into()
+}
+
+fn string(value: &str) -> ContextValue {
+    ContextValue::String(value.to_owned())
+}
+
+fn set<const N: usize>(items: [ContextValue; N]) -> ContextValue {
+    ContextValue::Set(items.into())
+}
+
+fn plain(outcome: Outcome) -> Entry {
+    Entry {
+        sequence: 0,
+        time_micros: 100_000_000,
+        chain: owned(&[r#"Agent::"root""#]),
+        action: r#"Action::"push""#.to_owned(),
+        resource: r#"Repo::"octo-org/example""#.to_owned(),
+        context: BTreeMap::new(),
+        outcome,
+        previous_hash: [0; 32],
+        hash: [0; 32],
+    }
+}
+
+// The expected hashes come from a separate implementation of the encoding.
+#[test]
+fn known_answers() {
+    let root = r#"Agent::"root""#;
+    let mut full = plain(Outcome::Deny {
+        reason: ReasonCode::NotPermitted,
+        detail: root.to_owned(),
+    });
+    full.sequence = 1;
+    full.time_micros = 1_700_000_000_123_456;
+    full.chain = owned(&[root, r#"Agent::"child""#]);
+    full.context = named([
+        ("bool", ContextValue::Bool(true)),
+        ("off", ContextValue::Bool(false)),
+        ("long", ContextValue::Long(-2)),
+        ("text", string("é")),
+        ("entity", ContextValue::Entity(root.to_owned())),
+        ("set", set([ContextValue::Long(1), ContextValue::Long(2)])),
+        (
+            "record",
+            ContextValue::Record(named([("inner", string("v"))])),
+        ),
+        (
+            "ip",
+            ContextValue::Extension(r#"ip("10.0.0.1")"#.to_owned()),
+        ),
+    ]);
+    full.previous_hash = [7; 32];
+
+    assert_eq!(
+        hex(full.computed_hash()),
+        "118875861eff95327193864cd10c9e28c5e8ad20a7988b570225957b6b7daf33"
+    );
+    assert_eq!(
+        hex(plain(Outcome::Allow).computed_hash()),
+        "b7c68f20a5d1e179d9fa5fb9aee8d5f409cd8ab6d527a5348f521aca9eba9eea"
+    );
+    assert_eq!(
+        hex(plain(Outcome::NeedsApproval).computed_hash()),
+        "9e04b89994417754c583460326da9c5a38cb8c0dc2893bb91b53c7b1fed78330"
+    );
+}
+
+#[test]
+fn the_stored_hash_is_not_hashed() {
+    let mut entry = plain(Outcome::Allow);
+    let before = entry.computed_hash();
+    entry.hash = [9; 32];
+    assert_eq!(entry.computed_hash(), before);
+}
+
+fn differ(left: impl Fn(&mut Entry), right: impl Fn(&mut Entry)) {
+    let (mut first, mut second) = (plain(Outcome::Allow), plain(Outcome::Allow));
+    left(&mut first);
+    right(&mut second);
+    assert_ne!(first, second);
+    assert_ne!(first.computed_hash(), second.computed_hash());
+}
+
+#[test]
+fn text_cannot_move_between_neighbouring_fields() {
+    differ(
+        |entry| entry.chain = owned(&["ab", "c"]),
+        |entry| entry.chain = owned(&["a", "bc"]),
+    );
+    differ(
+        |entry| {
+            entry.chain = owned(&["a", "b"]);
+            entry.action = "c".to_owned();
+        },
+        |entry| {
+            entry.chain = owned(&["a"]);
+            entry.action = "bc".to_owned();
+        },
+    );
+    differ(
+        |entry| {
+            entry.action = "ab".to_owned();
+            entry.resource = "c".to_owned();
+        },
+        |entry| {
+            entry.action = "a".to_owned();
+            entry.resource = "bc".to_owned();
+        },
+    );
+    differ(
+        |entry| entry.context = named([("ab", string("c"))]),
+        |entry| entry.context = named([("a", string("bc"))]),
+    );
+    differ(
+        |entry| entry.context = named([("s", set([string("ab"), string("c")]))]),
+        |entry| entry.context = named([("s", set([string("a"), string("bc")]))]),
+    );
+}
+
+#[test]
+fn values_of_different_types_differ() {
+    let text = || "1".to_owned();
+    let values = [
+        ContextValue::Bool(true),
+        ContextValue::Long(1),
+        ContextValue::String(text()),
+        ContextValue::Entity(text()),
+        ContextValue::Extension(text()),
+        ContextValue::String(String::new()),
+        ContextValue::Set(BTreeSet::new()),
+        ContextValue::Record(BTreeMap::new()),
+    ];
+    let hashes: BTreeSet<_> = values
+        .iter()
+        .map(|value| {
+            let mut entry = plain(Outcome::Allow);
+            entry.context = named([("v", value.clone())]);
+            entry.computed_hash()
+        })
+        .collect();
+    assert_eq!(hashes.len(), values.len());
+}
+
+#[test]
+fn nesting_is_part_of_the_encoding() {
+    let one = || ContextValue::Long(1);
+    differ(
+        |entry| entry.context = named([("s", set([set([one()]), one()]))]),
+        |entry| entry.context = named([("s", set([set([one(), one()])]))]),
+    );
+    differ(
+        |entry| {
+            let inner = named([("b", one())]);
+            entry.context = named([("a", ContextValue::Record(inner)), ("c", one())]);
+        },
+        |entry| {
+            let inner = named([("b", one()), ("c", one())]);
+            entry.context = named([("a", ContextValue::Record(inner))]);
+        },
+    );
+}
+
+#[test]
+fn the_same_context_records_the_same_bytes() {
+    let first = context(json!({
+        "b": [3, 1, 2], "a": { "z": "last", "a": true },
+        "who": { "__entity": { "type": "Agent", "id": "child" } },
+    }));
+    let second = context(json!({
+        "who": { "__entity": { "type": "Agent", "id": "child" } },
+        "a": { "a": true, "z": "last" }, "b": [2, 3, 1, 1],
+    }));
+    let first = record(None, at(1), &first, &Decision::Allow).unwrap();
+    for _ in 0..20 {
+        let again = record(None, at(1), &second, &Decision::Allow).unwrap();
+        assert_eq!(again, first);
+    }
+    let long = ContextValue::Long;
+    let inner = named([("a", ContextValue::Bool(true)), ("z", string("last"))]);
+    assert_eq!(
+        first.context,
+        named([
+            ("a", ContextValue::Record(inner)),
+            ("b", set([long(1), long(2), long(3)])),
+            ("who", ContextValue::Entity(r#"Agent::"child""#.to_owned())),
+        ])
+    );
+}

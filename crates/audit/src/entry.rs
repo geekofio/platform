@@ -1,0 +1,75 @@
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use geekofio_gateway::{ActionRequest, Decision};
+
+use crate::context::record_context;
+use crate::{AuditError, ContextValue, Outcome, encode};
+
+/// One decision in the log. The fields are public so that storage can rebuild an
+/// entry, which means an entry is only trustworthy once [`crate::verify`] accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Starts at 0.
+    pub sequence: u64,
+    /// Microseconds since 1970.
+    pub time_micros: u64,
+    /// Entity uids, ordered from the root agent to the acting agent.
+    pub chain: Vec<String>,
+    pub action: String,
+    pub resource: String,
+    pub context: BTreeMap<String, ContextValue>,
+    pub outcome: Outcome,
+    /// All zero for entry 0.
+    pub previous_hash: [u8; 32],
+    pub hash: [u8; 32],
+}
+
+impl Entry {
+    /// Builds the entry that follows `previous`, or the first one. `time` is cut to
+    /// whole microseconds.
+    pub fn record(
+        previous: Option<&Entry>,
+        time: SystemTime,
+        request: &ActionRequest<'_>,
+        decision: &Decision,
+    ) -> Result<Self, AuditError> {
+        let (sequence, previous_hash) = match previous {
+            Some(previous) => (
+                previous
+                    .sequence
+                    .checked_add(1)
+                    .ok_or(AuditError::SequenceOverflow {
+                        sequence: previous.sequence,
+                    })?,
+                previous.hash,
+            ),
+            None => (0, [0; 32]),
+        };
+        let since_epoch = time
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuditError::TimeBeforeEpoch { sequence })?;
+        let time_micros = u64::try_from(since_epoch.as_micros())
+            .map_err(|_| AuditError::TimeOverflow { sequence })?;
+
+        let mut entry = Self {
+            sequence,
+            time_micros,
+            chain: request.chain.iter().map(ToString::to_string).collect(),
+            action: request.action.to_string(),
+            resource: request.resource.to_string(),
+            context: record_context(request.context)?,
+            outcome: Outcome::from(decision),
+            previous_hash,
+            hash: [0; 32],
+        };
+        entry.hash = entry.computed_hash();
+        Ok(entry)
+    }
+
+    /// The hash of every field but `hash`.
+    #[must_use]
+    pub fn computed_hash(&self) -> [u8; 32] {
+        encode::hash(self)
+    }
+}
