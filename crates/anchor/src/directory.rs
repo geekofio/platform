@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -8,12 +8,20 @@ use geekofio_audit::Head;
 
 use crate::{AnchorStore, StorageError};
 
+// An empty file, there to be locked.
+const LOCK: &str = ".lock";
+const PENDING: &str = ".pending-";
+
 /// Heads as files in a directory, one each, named by count.
 ///
 /// Mount storage that the database host cannot write, and give the directory to the heads
-/// alone: any other file in it fails every run. The filesystem must have hard links. A run
-/// that dies part way can leave a `.pending-` file, which an operator removes after looking
-/// at it. The calls block.
+/// alone: apart from its own `.lock`, any other file in it fails every run. The filesystem
+/// must have hard links. The calls block.
+///
+/// The lock is advisory and excludes other runs on the same host only.
+///
+/// A run that dies part way can leave a `.pending-` file. The next one to take the lock
+/// stores the head in it, if it holds a whole one, and removes it.
 #[derive(Debug, Clone)]
 pub struct Directory {
     path: PathBuf,
@@ -26,6 +34,31 @@ impl Directory {
         Self { path: path.into() }
     }
 
+    /// Deals with what a run that died left behind. Nothing is lost: a whole head is stored
+    /// under its name, which only adds to what the log is checked against.
+    fn recover(&self) -> Result<(), StorageError> {
+        for entry in fs::read_dir(&self.path).map_err(at(&self.path))? {
+            let entry = entry.map_err(at(&self.path))?;
+            let path = entry.path();
+            let pending = entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(PENDING.as_bytes());
+            if !(pending && entry.file_type().map_err(at(&path))?.is_file()) {
+                continue;
+            }
+            let bytes = fs::read(&path).map_err(at(&path))?;
+            if let Some(head) = str::from_utf8(&bytes)
+                .ok()
+                .and_then(|line| Head::from_line(line).ok())
+            {
+                place(&path, &self.path.join(name(head.count)), &head.to_line())?;
+            }
+            fs::remove_file(&path).map_err(at(&path))?;
+        }
+        sync_directory(&self.path)
+    }
+
     fn read(&self) -> Result<Vec<Head>, StorageError> {
         let mut heads = Vec::new();
         for entry in fs::read_dir(&self.path).map_err(at(&self.path))? {
@@ -34,6 +67,10 @@ impl Directory {
             // A link could lead back to storage that the database host can write.
             if !entry.file_type().map_err(at(&path))?.is_file() {
                 return Err(StorageError::NotAFile { path });
+            }
+            // Only while empty, so that a head renamed to this is not passed over.
+            if entry.file_name() == LOCK && entry.metadata().map_err(at(&path))?.len() == 0 {
+                continue;
             }
             let line = fs::read_to_string(&path).map_err(at(&path))?;
             let head = match Head::from_line(&line) {
@@ -56,7 +93,7 @@ impl Directory {
     fn write(&self, head: &Head) -> Result<(), StorageError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let pending = self.path.join(format!(
-            ".pending-{}-{}",
+            "{PENDING}{}-{}",
             process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -70,18 +107,39 @@ impl Directory {
         let removed = fs::remove_file(&pending).map_err(at(&pending));
         placed?;
         removed?;
-        File::open(&self.path)
-            .and_then(|directory| directory.sync_all())
-            .map_err(at(&self.path))
+        sync_directory(&self.path)
     }
 }
 
+/// The hold one run has on a [`Directory`]. Closing the file releases it.
+#[derive(Debug)]
+pub struct DirectoryLock(#[allow(dead_code)] File);
+
 impl AnchorStore for Directory {
-    async fn list(&self) -> Result<Vec<Head>, StorageError> {
+    type Lock = DirectoryLock;
+
+    async fn lock(&self) -> Result<DirectoryLock, StorageError> {
+        let path = self.path.join(LOCK);
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(at(&path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(StorageError::Busy { path }),
+            Err(TryLockError::Error(error)) => return Err(at(&path)(error)),
+        }
+        self.recover()?;
+        Ok(DirectoryLock(file))
+    }
+
+    async fn list(&self, _: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
         self.read()
     }
 
-    async fn add(&self, head: &Head) -> Result<(), StorageError> {
+    async fn add(&self, _: &DirectoryLock, head: &Head) -> Result<(), StorageError> {
         self.write(head)
     }
 }
@@ -106,6 +164,12 @@ fn place(pending: &Path, path: &Path, line: &str) -> Result<(), StorageError> {
     }
 }
 
+fn sync_directory(path: &Path) -> Result<(), StorageError> {
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(at(path))
+}
+
 /// Zero-padded to the width of `u64::MAX`, so names sort by count.
 fn name(count: u64) -> String {
     format!("{count:020}.head")
@@ -119,6 +183,16 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> StorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_that_cannot_be_synced_is_an_error() {
+        let missing = std::env::temp_dir().join(format!("geekofio-anchor-sync-{}", process::id()));
+        assert!(matches!(
+            sync_directory(&missing),
+            Err(StorageError::Io { .. })
+        ));
+        sync_directory(&std::env::temp_dir()).unwrap();
+    }
 
     #[test]
     fn a_link_that_fails_for_another_reason_is_an_error() {

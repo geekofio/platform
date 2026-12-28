@@ -9,6 +9,8 @@ use geekofio_store::StoreError;
 pub enum StorageError {
     #[error("{path} cannot be read or written: {source}")]
     Io { path: PathBuf, source: io::Error },
+    #[error("another run holds {path}")]
+    Busy { path: PathBuf },
     #[error("{path} is not a regular file")]
     NotAFile { path: PathBuf },
     #[error("{path}: {source}")]

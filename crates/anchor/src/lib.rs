@@ -5,8 +5,9 @@
 //! a head stored elsewhere shows it, so an [`AnchorStore`] must be out of reach of the
 //! database host and of whoever writes the log.
 //!
-//! [`anchor_once`] only reads the database. Connect it as `geekofio_steward`, which can
-//! select from the audit table and cannot write to it.
+//! [`anchor_once`] only reads the database. Connect it as a login that holds nothing but
+//! `geekofio_auditor`, which can select from the audit table and do nothing else in the
+//! schema. Never connect it as the steward, who can renew the lease and approve actions.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -27,7 +28,7 @@ mod error;
 mod job;
 mod storage;
 
-pub use directory::Directory;
+pub use directory::{Directory, DirectoryLock};
 pub use error::{AnchorError, StorageError};
 pub use job::{Mode, Outcome, anchor_once};
 pub use storage::AnchorStore;

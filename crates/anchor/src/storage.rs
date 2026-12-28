@@ -2,13 +2,26 @@ use geekofio_audit::Head;
 
 use crate::StorageError;
 
-/// Write-once storage for anchored heads. Nothing in it is ever replaced or removed.
-pub trait AnchorStore {
+/// Write-once storage for anchored heads. No stored head is ever replaced or removed.
+pub trait AnchorStore: Sync {
+    /// Excludes other runs until dropped. Only its holder can read or add.
+    type Lock: Send + Sync;
+
+    /// Fails at once with [`StorageError::Busy`] if another run holds the lock.
+    fn lock(&self) -> impl Future<Output = Result<Self::Lock, StorageError>> + Send;
+
     /// Every anchored head, oldest first. An entry that cannot be read back is an error for
     /// the whole list: it is never left out.
-    fn list(&self) -> impl Future<Output = Result<Vec<Head>, StorageError>> + Send;
+    fn list(
+        &self,
+        lock: &Self::Lock,
+    ) -> impl Future<Output = Result<Vec<Head>, StorageError>> + Send;
 
     /// Adds `head`, and returns only once it would survive a crash. Fails if a different
     /// head of the same count is already stored; adding a stored head again succeeds.
-    fn add(&self, head: &Head) -> impl Future<Output = Result<(), StorageError>> + Send;
+    fn add(
+        &self,
+        lock: &Self::Lock,
+        head: &Head,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
 }

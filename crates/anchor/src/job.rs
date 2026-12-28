@@ -30,7 +30,9 @@ pub async fn anchor_once<S: AnchorStore>(
     store: &S,
     mode: Mode,
 ) -> Result<Outcome, AnchorError> {
-    let heads = store.list().await?;
+    // Held until this returns, so no other run adds a head this one has not checked.
+    let lock = store.lock().await?;
+    let heads = store.list(&lock).await?;
     let anchors = match (heads.is_empty(), mode) {
         (true, Mode::FirstRun) => vec![Anchor::never_anchored()],
         (true, Mode::Ordinary) => return Err(AnchorError::NoAnchors),
@@ -45,9 +47,11 @@ pub async fn anchor_once<S: AnchorStore>(
     if head.count == 0 {
         return Ok(Outcome::EmptyLog);
     }
-    if heads.last() == Some(&head) {
-        return Ok(Outcome::Unchanged(head));
-    }
-    store.add(&head).await?;
-    Ok(Outcome::Anchored(head))
+    // Added even if it is listed: the run that wrote it may have died before it was durable.
+    store.add(&lock, &head).await?;
+    Ok(if heads.last() == Some(&head) {
+        Outcome::Unchanged(head)
+    } else {
+        Outcome::Anchored(head)
+    })
 }

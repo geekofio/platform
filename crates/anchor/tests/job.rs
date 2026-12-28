@@ -5,17 +5,23 @@ mod common;
 mod scratch;
 
 use std::fs;
+use std::io;
+use std::sync::Mutex;
+use std::time::Duration;
 
-use common::audit::{AS_STEWARD, append, assert_sound, count, rehash};
+use common::audit::{append, assert_sound, count, rehash};
 use common::{code, migrate, run, session};
-use geekofio_anchor::{AnchorError, Directory, Mode, Outcome, StorageError, anchor_once};
+use geekofio_anchor::{
+    AnchorError, AnchorStore, Directory, DirectoryLock, Mode, Outcome, StorageError, anchor_once,
+};
 use geekofio_audit::{AuditError, Entry, Head};
 use geekofio_store::StoreError;
 use scratch::Scratch;
 use sqlx::PgPool;
 
-// The role cannot write the audit table, and the session cannot write anything.
-const READER: &str = "set role geekofio_steward; set default_transaction_read_only = on";
+const AS_AUDITOR: &str = "set role geekofio_auditor";
+// The role cannot write, and nor can anything in the session.
+const READER: &str = "set role geekofio_auditor; set default_transaction_read_only = on";
 
 struct Fixture {
     owner: PgPool,
@@ -67,6 +73,8 @@ impl Fixture {
 
     /// Runs, expecting a refusal that leaves the store as it was.
     async fn refusal(&self, mode: Mode) -> AnchorError {
+        // A run creates the lock file whether or not it goes on.
+        drop(self.store.lock().await.unwrap());
         let before = self.scratch.contents();
         let refused = self.run(mode).await.unwrap_err();
         assert_eq!(self.scratch.contents(), before, "{refused:?}");
@@ -104,7 +112,7 @@ async fn each_run_adds_the_new_head_and_touches_no_other(pool: PgPool) {
     assert_eq!(first, Outcome::Anchored(fixture.at(3)));
     let after_first = fixture.scratch.contents();
     assert_eq!(
-        after_first,
+        after_first[1..],
         [(
             "00000000000000000003.head".to_owned(),
             fixture.at(3).to_line().into_bytes()
@@ -119,9 +127,9 @@ async fn each_run_adds_the_new_head_and_touches_no_other(pool: PgPool) {
     let second = fixture.run(Mode::Ordinary).await.unwrap();
     assert_eq!(second, Outcome::Anchored(fixture.at(5)));
     let after_second = fixture.scratch.contents();
-    assert_eq!(after_second.len(), 2);
-    assert_eq!(after_second[0], after_first[0]);
-    assert_eq!(after_second[1].1, fixture.at(5).to_line().into_bytes());
+    assert_eq!(after_second.len(), 3);
+    assert_eq!(after_second[..2], after_first[..]);
+    assert_eq!(after_second[2].1, fixture.at(5).to_line().into_bytes());
     assert_eq!(assert_sound(&fixture.owner).await, fixture.at(5));
     assert_eq!(count(&fixture.owner).await, 5);
 
@@ -134,9 +142,9 @@ async fn each_run_adds_the_new_head_and_touches_no_other(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_steward_role_is_enough(pool: PgPool) {
+async fn the_auditor_role_is_enough(pool: PgPool) {
     let mut fixture = Fixture::new(pool).await;
-    fixture.reader = session(&fixture.owner, AS_STEWARD).await;
+    fixture.reader = session(&fixture.owner, AS_AUDITOR).await;
     fixture.grow(2).await;
     let done = fixture.run(Mode::FirstRun).await.unwrap();
     assert_eq!(done, Outcome::Anchored(fixture.at(2)));
@@ -160,14 +168,14 @@ async fn only_a_declared_first_run_trusts_an_unanchored_log(pool: PgPool) {
         fixture.run(Mode::FirstRun).await.unwrap(),
         Outcome::EmptyLog
     );
-    assert_eq!(fixture.scratch.names(), [""; 0]);
+    assert_eq!(fixture.scratch.names(), [".lock"]);
 
     fixture.grow(2).await;
     assert!(matches!(
         fixture.refusal(Mode::Ordinary).await,
         AnchorError::NoAnchors
     ));
-    assert_eq!(fixture.scratch.names(), [""; 0]);
+    assert_eq!(fixture.scratch.names(), [".lock"]);
     let first = fixture.run(Mode::FirstRun).await.unwrap();
     assert_eq!(first, Outcome::Anchored(fixture.at(2)));
 
@@ -310,30 +318,144 @@ async fn a_damaged_store_stops_the_run(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn two_runs_at_once_leave_one_head(pool: PgPool) {
+async fn of_two_runs_at_once_one_is_refused(pool: PgPool) {
     let mut fixture = Fixture::new(pool).await;
     fixture.grow(4).await;
     let other = session(&fixture.owner, READER).await;
     for (round, mode) in [(4, Mode::FirstRun), (7, Mode::Ordinary)] {
         fixture.grow(round).await;
         let (one, two) = tokio::join!(fixture.run(mode), anchor_once(&other, &fixture.store, mode));
-        let added = Outcome::Anchored(fixture.at(round));
-        for done in [one, two] {
-            match done {
-                Ok(done) => assert!(
-                    done == added || done == Outcome::Unchanged(fixture.at(round)),
-                    "{done:?}"
-                ),
-                Err(refused) => assert!(
-                    matches!(refused, AnchorError::AlreadyAnchored),
-                    "{refused:?}"
-                ),
-            }
-        }
-        assert_eq!(
-            fixture.scratch.read(&format!("{round:020}.head")),
-            fixture.at(round).to_line().into_bytes()
+        let (done, refused) = match (one, two) {
+            (Ok(done), Err(refused)) | (Err(refused), Ok(done)) => (done, refused),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(done, Outcome::Anchored(fixture.at(round)));
+        assert!(
+            matches!(refused, AnchorError::Storage(StorageError::Busy { .. })),
+            "{refused:?}"
         );
     }
-    assert_eq!(fixture.scratch.names().len(), 2);
+    assert_eq!(fixture.scratch.names().len(), 3);
+    let after = fixture.run(Mode::Ordinary).await.unwrap();
+    assert_eq!(after, Outcome::Unchanged(fixture.at(7)));
+}
+
+/// A directory that notes what it is asked to add, and can be told to fail.
+struct Watched<'a> {
+    inner: &'a Directory,
+    added: Mutex<Vec<Head>>,
+    fail: bool,
+}
+
+impl<'a> Watched<'a> {
+    fn new(inner: &'a Directory, fail: bool) -> Self {
+        Self {
+            inner,
+            added: Mutex::default(),
+            fail,
+        }
+    }
+}
+
+impl AnchorStore for Watched<'_> {
+    type Lock = DirectoryLock;
+
+    async fn lock(&self) -> Result<DirectoryLock, StorageError> {
+        self.inner.lock().await
+    }
+
+    async fn list(&self, lock: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
+        self.inner.list(lock).await
+    }
+
+    async fn add(&self, lock: &DirectoryLock, head: &Head) -> Result<(), StorageError> {
+        self.added.lock().unwrap().push(*head);
+        if self.fail {
+            return Err(StorageError::Io {
+                path: "watched".into(),
+                source: io::Error::other("cannot sync"),
+            });
+        }
+        self.inner.add(lock, head).await
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unchanged_head_is_reported_only_once_it_is_durable(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    fixture.grow(2).await;
+    fixture.run(Mode::FirstRun).await.unwrap();
+
+    let watched = Watched::new(&fixture.store, false);
+    let done = anchor_once(&fixture.reader, &watched, Mode::Ordinary)
+        .await
+        .unwrap();
+    assert_eq!(done, Outcome::Unchanged(fixture.at(2)));
+    assert_eq!(*watched.added.lock().unwrap(), [fixture.at(2)]);
+
+    let failing = Watched::new(&fixture.store, true);
+    let refused = anchor_once(&fixture.reader, &failing, Mode::Ordinary).await;
+    assert!(
+        matches!(refused, Err(AnchorError::Storage(StorageError::Io { .. }))),
+        "{refused:?}"
+    );
+}
+
+/// The run stops in the middle of its check until the log has grown.
+#[sqlx::test(migrations = false)]
+async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    fixture.grow(3).await;
+    run(
+        &fixture.owner,
+        "create function public.wait_at(at bigint) returns boolean language plpgsql volatile
+         as $$
+         begin
+             if at = 1 then
+                 perform pg_advisory_xact_lock_shared(42);
+             end if;
+             return true;
+         end $$;
+         alter table geekofio.audit_entry enable row level security;
+         create policy gate on geekofio.audit_entry for select
+             using (public.wait_at(sequence))",
+    )
+    .await;
+    let holder = session(&fixture.owner, "select 1").await;
+    run(&holder, "select pg_advisory_lock(42)").await;
+
+    let meanwhile = async {
+        let waiting = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from pg_locks
+                  where locktype = 'advisory' and objid = 42 and not granted
+                    and database = (select oid from pg_database
+                                     where datname = current_database()))",
+            )
+            .fetch_one(&fixture.owner)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), waiting)
+            .await
+            .unwrap();
+        // The owner is not subject to the policy, so this goes through.
+        append(&fixture.owner).await;
+        run(&holder, "select pg_advisory_unlock(42)").await;
+    };
+    let (done, ()) = tokio::join!(fixture.run(Mode::FirstRun), meanwhile);
+
+    assert_eq!(done.unwrap(), Outcome::Anchored(fixture.at(3)));
+    assert_eq!(count(&fixture.owner).await, 4);
+    assert_eq!(
+        fixture.scratch.read("00000000000000000003.head"),
+        fixture.at(3).to_line().into_bytes()
+    );
+    assert_eq!(
+        fixture.scratch.names(),
+        [".lock", "00000000000000000003.head"]
+    );
 }

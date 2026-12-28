@@ -1,6 +1,7 @@
 //! The directory of heads, without a database.
 
 mod scratch;
+mod store;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -8,6 +9,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use geekofio_anchor::{AnchorStore, Directory, StorageError};
 use geekofio_audit::Head;
 use scratch::Scratch;
+use store::{add, list};
 
 const NINE: &str = "00000000000000000009.head";
 const TEN: &str = "00000000000000000010.head";
@@ -23,15 +25,16 @@ fn head(count: u64, byte: u8) -> Head {
 async fn heads_are_named_by_count_and_listed_oldest_first() {
     let scratch = Scratch::new();
     let store = Directory::new(scratch.path());
-    assert_eq!(store.list().await.unwrap(), []);
+    assert_eq!(list(&store).await.unwrap(), []);
     let heads = [head(9, 1), head(10, 2), head(100, 3), head(u64::MAX, 4)];
     for added in [2, 0, 3, 1] {
-        store.add(&heads[added]).await.unwrap();
+        add(&store, &heads[added]).await.unwrap();
     }
-    assert_eq!(store.list().await.unwrap(), heads);
+    assert_eq!(list(&store).await.unwrap(), heads);
     assert_eq!(
         scratch.names(),
         [
+            ".lock",
             NINE,
             TEN,
             "00000000000000000100.head",
@@ -48,42 +51,42 @@ async fn a_stored_head_is_never_replaced() {
     let other = head(9, 2).to_line();
     for content in [other.as_str(), "", "junk"] {
         scratch.write(NINE, content);
-        let refused = store.add(&head(9, 1)).await;
+        let refused = add(&store, &head(9, 1)).await;
         assert!(
             matches!(refused, Err(StorageError::Conflict { .. })),
             "{content:?}: {refused:?}"
         );
         assert_eq!(scratch.read(NINE), content.as_bytes());
-        assert_eq!(scratch.names(), [NINE]);
+        assert_eq!(scratch.names(), [".lock", NINE]);
     }
     // The same head again is no change.
     scratch.write(NINE, &head(9, 1).to_line());
-    store.add(&head(9, 1)).await.unwrap();
-    assert_eq!(store.list().await.unwrap(), [head(9, 1)]);
-    assert_eq!(scratch.names(), [NINE]);
+    add(&store, &head(9, 1)).await.unwrap();
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
+    assert_eq!(scratch.names(), [".lock", NINE]);
 }
 
 #[tokio::test]
 async fn one_bad_file_fails_the_whole_list() {
     let scratch = Scratch::new();
     let store = Directory::new(scratch.path());
-    store.add(&head(9, 1)).await.unwrap();
-    store.add(&head(10, 2)).await.unwrap();
+    add(&store, &head(9, 1)).await.unwrap();
+    add(&store, &head(10, 2)).await.unwrap();
     let good = head(10, 2).to_line();
     let sound = [head(9, 1), head(10, 2)];
 
     for content in ["", "junk\n", &good[..good.len() - 1], &good[..40]] {
         scratch.write(TEN, content);
-        let refused = store.list().await;
+        let refused = list(&store).await;
         assert!(
             matches!(refused, Err(StorageError::Content { .. })),
             "{content:?}: {refused:?}"
         );
         scratch.write(TEN, &good);
-        assert_eq!(store.list().await.unwrap(), sound);
+        assert_eq!(list(&store).await.unwrap(), sound);
     }
     fs::write(scratch.path().join(TEN), [0xff, 0xfe]).unwrap();
-    let refused = store.list().await;
+    let refused = list(&store).await;
     assert!(
         matches!(refused, Err(StorageError::Io { .. })),
         "{refused:?}"
@@ -92,7 +95,7 @@ async fn one_bad_file_fails_the_whole_list() {
 
     // The count inside disagrees with the name.
     scratch.write(TEN, &head(11, 2).to_line());
-    let refused = store.list().await;
+    let refused = list(&store).await;
     assert!(
         matches!(refused, Err(StorageError::Misnamed { count: 11, .. })),
         "{refused:?}"
@@ -105,24 +108,24 @@ async fn one_bad_file_fails_the_whole_list() {
         "000000000000000000010.head",
         "00000000000000000010.head.bak",
         ".00000000000000000010.head",
-        ".pending-1-0",
+        ".lock.bak",
         "notes.txt",
     ] {
         // A copy under another name, then the file renamed to it.
         scratch.write(other, &good);
-        let refused = store.list().await;
+        let refused = list(&store).await;
         assert!(
             matches!(refused, Err(StorageError::Misnamed { count: 10, .. })),
             "{other}: {refused:?}"
         );
         fs::remove_file(scratch.path().join(TEN)).unwrap();
-        let refused = store.list().await;
+        let refused = list(&store).await;
         assert!(
             matches!(refused, Err(StorageError::Misnamed { .. })),
             "{other}: {refused:?}"
         );
         fs::rename(scratch.path().join(other), scratch.path().join(TEN)).unwrap();
-        assert_eq!(store.list().await.unwrap(), sound);
+        assert_eq!(list(&store).await.unwrap(), sound);
     }
 }
 
@@ -131,11 +134,11 @@ async fn only_regular_files_are_read() {
     let scratch = Scratch::new();
     let elsewhere = Scratch::new();
     let store = Directory::new(scratch.path());
-    store.add(&head(9, 1)).await.unwrap();
+    add(&store, &head(9, 1)).await.unwrap();
     elsewhere.write(TEN, &head(10, 2).to_line());
 
     symlink(elsewhere.path().join(TEN), scratch.path().join(TEN)).unwrap();
-    let refused = store.list().await;
+    let refused = list(&store).await;
     assert!(
         matches!(refused, Err(StorageError::NotAFile { .. })),
         "{refused:?}"
@@ -143,30 +146,30 @@ async fn only_regular_files_are_read() {
     fs::remove_file(scratch.path().join(TEN)).unwrap();
 
     fs::create_dir(scratch.path().join(TEN)).unwrap();
-    let refused = store.list().await;
+    let refused = list(&store).await;
     assert!(
         matches!(refused, Err(StorageError::NotAFile { .. })),
         "{refused:?}"
     );
     fs::remove_dir(scratch.path().join(TEN)).unwrap();
-    assert_eq!(store.list().await.unwrap(), [head(9, 1)]);
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
 }
 
 #[tokio::test]
 async fn a_directory_that_cannot_be_read_is_not_an_empty_one() {
     let scratch = Scratch::new();
     let store = Directory::new(scratch.path());
-    store.add(&head(9, 1)).await.unwrap();
+    add(&store, &head(9, 1)).await.unwrap();
     scratch.write("file", "");
 
     for path in [scratch.path().join("missing"), scratch.path().join("file")] {
         let broken = Directory::new(&path);
-        let refused = broken.list().await;
+        let refused = list(&broken).await;
         assert!(
             matches!(refused, Err(StorageError::Io { .. })),
             "{refused:?}"
         );
-        let refused = broken.add(&head(9, 1)).await;
+        let refused = add(&broken, &head(9, 1)).await;
         assert!(
             matches!(refused, Err(StorageError::Io { .. })),
             "{refused:?}"
@@ -178,12 +181,108 @@ async fn a_directory_that_cannot_be_read_is_not_an_empty_one() {
     for locked in [scratch.path().to_owned(), scratch.path().join(NINE)] {
         let mode = fs::metadata(&locked).unwrap().permissions();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = store.list().await;
+        // Root reads whatever the mode says.
+        let ignored = fs::File::open(&locked).is_ok();
+        let refused = list(&store).await;
         fs::set_permissions(&locked, mode).unwrap();
+        if ignored {
+            eprintln!("skipped: file modes do not stop this user, as when run by root");
+            continue;
+        }
         assert!(
             matches!(refused, Err(StorageError::Io { .. })),
             "{locked:?}: {refused:?}"
         );
     }
-    assert_eq!(store.list().await.unwrap(), [head(9, 1)]);
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
+}
+
+#[tokio::test]
+async fn one_run_holds_the_directory_at_a_time() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    let held = store.lock().await.unwrap();
+    let other = Directory::new(scratch.path());
+    let refused = other.lock().await;
+    assert!(
+        matches!(refused, Err(StorageError::Busy { .. })),
+        "{refused:?}"
+    );
+    drop(held);
+    other.lock().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_head_renamed_to_the_lock_is_not_passed_over() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    scratch.write(".lock", &head(9, 1).to_line());
+    let refused = list(&store).await;
+    assert!(
+        matches!(refused, Err(StorageError::Misnamed { count: 9, .. })),
+        "{refused:?}"
+    );
+    // Taking the lock did not empty it.
+    assert_eq!(scratch.read(".lock"), head(9, 1).to_line().into_bytes());
+    scratch.write(".lock", "");
+    assert_eq!(list(&store).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn what_a_dead_run_left_is_dealt_with_by_the_next() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    add(&store, &head(9, 1)).await.unwrap();
+    let path = |name: &str| scratch.path().join(name);
+
+    // Died between the link and the removal.
+    fs::hard_link(path(NINE), path(".pending-1-0")).unwrap();
+    // Died while writing.
+    scratch.write(".pending-1-1", "geekofio-audit-head v1 1");
+    fs::write(path(".pending-1-2"), [0xff]).unwrap();
+    scratch.write(".pending-1-3", "");
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
+    assert_eq!(scratch.names(), [".lock", NINE]);
+    assert_eq!(scratch.read(NINE), head(9, 1).to_line().into_bytes());
+
+    // Died before the link.
+    scratch.write(".pending-1-4", &head(10, 2).to_line());
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1), head(10, 2)]);
+    assert_eq!(scratch.names(), [".lock", NINE, TEN]);
+}
+
+#[tokio::test]
+async fn a_leftover_that_disagrees_with_a_stored_head_stays() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    add(&store, &head(9, 1)).await.unwrap();
+    scratch.write(".pending-1-0", &head(9, 2).to_line());
+
+    let refused = list(&store).await;
+    assert!(
+        matches!(refused, Err(StorageError::Conflict { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.names(), [".lock", ".pending-1-0", NINE]);
+    assert_eq!(scratch.read(NINE), head(9, 1).to_line().into_bytes());
+}
+
+#[tokio::test]
+async fn a_new_file_is_never_written_over_an_old_one() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    add(&store, &head(9, 1)).await.unwrap();
+    let held = store.lock().await.unwrap();
+    // Every name the next write might take, each another link to the stored head.
+    for number in 0..512 {
+        let name = format!(".pending-{}-{number}", std::process::id());
+        fs::hard_link(scratch.path().join(NINE), scratch.path().join(name)).unwrap();
+    }
+
+    let refused = store.add(&held, &head(10, 2)).await;
+    assert!(
+        matches!(refused, Err(StorageError::Io { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.read(NINE), head(9, 1).to_line().into_bytes());
 }
