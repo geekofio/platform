@@ -1,12 +1,16 @@
+-- This runs on the migrator's search path, so every name and operator here is schema-qualified.
+
 -- Roles are cluster-wide, so another database's migration can create one at the same moment.
 do $$
 declare
-    name text;
+    name pg_catalog.text;
 begin
-    foreach name in array array['geekofio_gateway', 'geekofio_steward'] loop
+    foreach name in array array['geekofio_gateway', 'geekofio_steward']::pg_catalog.text[] loop
         begin
-            if not exists (select from pg_roles where rolname = name) then
-                execute format('create role %I nologin', name);
+            if not exists (
+                select from pg_catalog.pg_roles where rolname operator(pg_catalog.=) name)
+            then
+                execute pg_catalog.format('create role %I nologin', name);
             end if;
         exception
             when duplicate_object or unique_violation then null;
@@ -21,22 +25,25 @@ declare
     role record;
 begin
     for role in
-        select * from pg_roles where rolname in ('geekofio_gateway', 'geekofio_steward')
+        select * from pg_catalog.pg_roles
+         where rolname operator(pg_catalog.=) 'geekofio_gateway'
+            or rolname operator(pg_catalog.=) 'geekofio_steward'
     loop
         if role.rolsuper or role.rolcreaterole or role.rolcreatedb or role.rolreplication
             or role.rolbypassrls or role.rolcanlogin
         then
             raise exception 'role % has attributes it must not have', role.rolname;
         end if;
-        if role.rolname = 'geekofio_gateway' and exists (
-            select from pg_roles other
-             where other.oid <> role.oid and pg_has_role(role.oid, other.oid, 'member'))
+        if role.rolname operator(pg_catalog.=) 'geekofio_gateway' and exists (
+            select from pg_catalog.pg_roles other
+             where other.oid operator(pg_catalog.<>) role.oid
+               and pg_catalog.pg_has_role(role.oid, other.oid, 'member'))
         then
             raise exception 'role % is a member of another role', role.rolname;
         end if;
     end loop;
     -- Whoever runs this owns the lease.
-    if current_user = 'geekofio_gateway' then
+    if current_user operator(pg_catalog.=) 'geekofio_gateway' then
         raise exception 'role geekofio_gateway must not own the lease';
     end if;
 end
@@ -45,38 +52,41 @@ $$;
 create schema geekofio;
 
 create table geekofio.steward_check_in (
-    id bigint generated always as identity primary key,
-    checked_in_at timestamptz not null default now(),
-    expires_at timestamptz not null,
-    constraint steward_check_in_expires_at_finite check (isfinite(expires_at)),
-    constraint steward_check_in_expires_after_check_in check (expires_at > checked_in_at)
+    id pg_catalog.int8 generated always as identity primary key,
+    checked_in_at pg_catalog.timestamptz not null default pg_catalog.now(),
+    expires_at pg_catalog.timestamptz not null,
+    constraint steward_check_in_expires_at_finite check (pg_catalog.isfinite(expires_at)),
+    constraint steward_check_in_expires_after_check_in
+        check (expires_at operator(pg_catalog.>) checked_in_at)
 );
 
 -- Default privileges can hand a new schema, table or sequence to any role, so take back
 -- every grant.
 do $$
 declare
-    target text;
-    grantee text;
+    target pg_catalog.text;
+    grantee pg_catalog.text;
 begin
     for target, grantee in
-        select granted.target, coalesce(quote_ident(r.rolname), 'public')
+        select granted.target,
+               coalesce(pg_catalog.quote_ident(r.rolname::pg_catalog.text), 'public')
           from (
-              select 'schema geekofio' as target, nspacl as acl, nspowner as owner
-                from pg_namespace
-               where nspname = 'geekofio'
+              select 'schema geekofio'::pg_catalog.text as target, nspacl as acl, nspowner as owner
+                from pg_catalog.pg_namespace
+               where nspname operator(pg_catalog.=) 'geekofio'
               union all
-              select c.oid::regclass::text, c.relacl, c.relowner
-                from pg_class c
-               where c.oid in (
-                         'geekofio.steward_check_in'::regclass,
-                         'geekofio.steward_check_in_id_seq'::regclass)
+              select c.oid::pg_catalog.regclass::pg_catalog.text, c.relacl, c.relowner
+                from pg_catalog.pg_class c
+               where c.oid operator(pg_catalog.=)
+                         'geekofio.steward_check_in'::pg_catalog.regclass::pg_catalog.oid
+                  or c.oid operator(pg_catalog.=)
+                         'geekofio.steward_check_in_id_seq'::pg_catalog.regclass::pg_catalog.oid
           ) granted
-         cross join lateral aclexplode(granted.acl) a
-          left join pg_roles r on r.oid = a.grantee
-         where a.grantee <> granted.owner
+         cross join lateral pg_catalog.aclexplode(granted.acl) a
+          left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
+         where a.grantee operator(pg_catalog.<>) granted.owner
     loop
-        execute format('revoke all on %s from %s', target, grantee);
+        execute pg_catalog.format('revoke all on %s from %s', target, grantee);
     end loop;
 end
 $$;

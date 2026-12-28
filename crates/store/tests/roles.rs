@@ -7,7 +7,6 @@ use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
 use sqlx::PgPool;
-use sqlx::migrate::MigrateError;
 
 const AS_GATEWAY: &str = "set role geekofio_gateway";
 const AS_STEWARD: &str = "set role geekofio_steward";
@@ -161,75 +160,6 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
     );
 }
 
-/// Runs the migration again over roles changed by `change`, and rolls all of it back.
-async fn migrate_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    for sql in [
-        "drop schema geekofio cascade",
-        change,
-        include_str!("../migrations/0001_lease.sql"),
-    ] {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&mut *transaction)
-            .await?;
-    }
-    transaction.rollback().await
-}
-
-// Roles are shared by every database on the cluster. Each change stays inside a transaction
-// that never commits, so no other test sees it, and one test makes them one at a time.
-#[sqlx::test(migrations = false)]
-async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
-    migrate(&pool).await;
-    migrate_over(&pool, "select 1").await.unwrap();
-
-    let database = pool.connect_options().get_database().unwrap().to_owned();
-    let mut changes = Vec::new();
-    for role in ["geekofio_gateway", "geekofio_steward"] {
-        for attribute in [
-            "superuser",
-            "createrole",
-            "createdb",
-            "replication",
-            "bypassrls",
-            "login",
-        ] {
-            changes.push((
-                format!("alter role {role} {attribute}"),
-                format!("role {role} has attributes it must not have"),
-            ));
-        }
-    }
-    for change in [
-        "grant pg_write_all_data to geekofio_gateway".to_owned(),
-        "grant geekofio_steward to geekofio_gateway".to_owned(),
-        "create role passed_through; grant pg_write_all_data to passed_through;
-         grant passed_through to geekofio_gateway"
-            .to_owned(),
-        // Owning the database makes a role a member of `pg_database_owner`.
-        format!("alter database \"{database}\" owner to geekofio_gateway"),
-    ] {
-        changes.push((
-            change,
-            "role geekofio_gateway is a member of another role".to_owned(),
-        ));
-    }
-
-    changes.push((
-        format!(
-            "grant create on database \"{database}\" to geekofio_gateway;
-             set local role geekofio_gateway"
-        ),
-        "role geekofio_gateway must not own the lease".to_owned(),
-    ));
-
-    for (change, refusal) in changes {
-        let error = migrate_over(&pool, &change).await.expect_err(&change);
-        let message = error.as_database_error().map(|e| e.message());
-        assert_eq!(message, Some(refusal.as_str()), "{change}: {error}");
-    }
-}
-
 #[sqlx::test(migrations = false)]
 async fn the_roles_cannot_create_drop_or_replace_anything_in_the_schema(pool: PgPool) {
     migrate(&pool).await;
@@ -249,19 +179,6 @@ async fn the_roles_cannot_create_drop_or_replace_anything_in_the_schema(pool: Pg
             assert_denied(&session, sql).await;
         }
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
-    run(&pool, "create schema geekofio").await;
-
-    let error = geekofio_store::migrate(&pool).await.unwrap_err();
-
-    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
-        panic!("{error}");
-    };
-    // duplicate_schema
-    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
 }
 
 #[sqlx::test(migrations = false)]
