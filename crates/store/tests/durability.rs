@@ -107,3 +107,35 @@ async fn writes_keep_a_setting_that_waits_for_more(pool: PgPool) {
     )
     .await;
 }
+
+/// Records the setting each schema change of a migration runs under.
+const WATCH_MIGRATION: &str = "
+    create table public.seen (setting text);
+    create function public.note_ddl() returns event_trigger language plpgsql as $$
+    begin
+        insert into public.seen values (pg_catalog.current_setting('synchronous_commit'));
+    end $$;
+    create event trigger note on ddl_command_end execute function public.note_ddl()
+";
+
+/// The settings a migration run by a session set up by `setup` committed under.
+async fn migration_settings(pool: PgPool, setup: &'static str) -> Vec<String> {
+    run(&pool, WATCH_MIGRATION).await;
+    migrate(&session(&pool, setup).await).await;
+    sqlx::query_scalar("select distinct setting from public.seen")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migration_waits_for_the_disk_when_the_session_would_not(pool: PgPool) {
+    let seen = migration_settings(pool, "set synchronous_commit = off").await;
+    assert_eq!(seen, ["on"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migration_keeps_a_setting_that_waits_for_more(pool: PgPool) {
+    let seen = migration_settings(pool, "set synchronous_commit = remote_apply").await;
+    assert_eq!(seen, ["remote_apply"]);
+}

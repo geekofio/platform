@@ -4,7 +4,7 @@
 use sqlx::migrate::Migrate;
 use sqlx::{Connection, PgConnection, PgPool};
 
-use crate::StoreError;
+use crate::{StoreError, durable};
 
 // Holds sqlx's record of what has been applied. It exists before 0001 runs.
 const RECORD: &str = "geekofio_migrations._sqlx_migrations";
@@ -87,6 +87,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     // Detached, so that the settings made here never reach another caller of the pool.
     let mut connection = pool.acquire().await?.detach();
     sqlx::query(PATH).execute(&mut connection).await?;
+    durable::session(&mut connection).await?;
     // Held until the connection closes, so two runs cannot set up the record at once.
     connection.lock().await?;
     prepare(&mut connection).await?;
