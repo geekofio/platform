@@ -52,6 +52,8 @@ pub const REFUSED: &[(&str, Range)] = &[
     ("::ffff:100.64.0.1", Ipv4Mapped),
     ("::ffff:169.254.169.254", Ipv4Mapped),
     ("::ffff:8.8.8.8", Ipv4Mapped),
+    ("64:ff9a::1", Reserved),
+    ("65:ff9b::1", Reserved),
     ("64:ff9b::7f00:1", Nat64),
     ("64:ff9b::a00:1", Nat64),
     ("64:ff9b::a9fe:a9fe", Nat64),
@@ -118,6 +120,7 @@ pub const PUBLIC: &[&str] = &[
     "2001:db9::1",
     "2003::1",
     "2606:4700::1111",
+    "2606:ff9b::1",
     "3ffe:ffff::1",
     "3fff:1000::1",
 ];

@@ -136,3 +136,36 @@ impl Cache {
         entries.by_url.insert(page.url.clone(), entry);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use hyper::header::{CACHE_CONTROL, ETAG, HeaderMap, HeaderValue};
+    use tokio::time::advance;
+
+    use super::Cache;
+    use crate::{Config, Page};
+
+    #[tokio::test(start_paused = true)]
+    async fn an_entry_is_stale_from_the_instant_it_expires() {
+        let page = Page {
+            url: "https://a.test/".into(),
+            status: 200,
+            content_type: "text/plain".into(),
+            body: Vec::new(),
+            from_cache: false,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=1"));
+        headers.insert(ETAG, HeaderValue::from_static("\"1\""));
+        let cache = Cache::default();
+        cache.put(&page, headers, &Config::new(["a.test"], "unread.pem"));
+        let fresh = || cache.get(&page.url).is_some_and(|entry| entry.is_fresh());
+
+        advance(Duration::from_millis(999)).await;
+        assert!(fresh());
+        advance(Duration::from_millis(1)).await;
+        assert!(!fresh());
+    }
+}

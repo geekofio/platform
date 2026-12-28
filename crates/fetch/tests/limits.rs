@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use common::{Client, Reply, Server, client, config, ok, response, text};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use geekofio_fetch::{Config, FetchError};
+use geekofio_fetch::{Config, FetchError, MAX_ROBOTS_BYTES, ROBOTS_TTL};
 
 const LIMIT: usize = 1000;
 /// Far past the limit once decompressed, and under it on the wire.
@@ -255,6 +255,8 @@ async fn oversized_response_headers_are_refused() {
 
 #[test]
 fn defaults() {
+    assert_eq!(MAX_ROBOTS_BYTES, 524_288);
+    assert_eq!(ROBOTS_TTL, Duration::from_secs(3600));
     let config = Config::new(["a.test"], "bundle.pem");
     assert_eq!(config.connect_timeout, Duration::from_secs(10));
     assert_eq!(config.total_timeout, Duration::from_secs(30));

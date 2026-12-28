@@ -237,3 +237,47 @@ impl Fetcher {
         Err(FetchError::TooManyRedirects(MAX_REDIRECTS))
     }
 }
+
+#[cfg(all(test, feature = "insecure-test-hooks"))]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::time::{Instant, advance};
+    use tokio_rustls::rustls::RootCertStore;
+    use url::Url;
+
+    use super::Fetcher;
+    use crate::config::ROBOTS_TTL;
+    use crate::robots::Rules;
+    use crate::transport::Transport;
+    use crate::{AddressPolicy, Config, FetchError, TestHooks};
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rules_are_stale_from_the_instant_their_time_is_up() {
+        // A name with no address, so that asking again shows as an error without any traffic.
+        let policy = AddressPolicy::public();
+        let mut transport = Transport::new(policy, RootCertStore::empty()).unwrap();
+        transport.hooks = Some(TestHooks {
+            policy,
+            resolve: Arc::new(|_| Box::pin(async { Ok(Vec::new()) })),
+            port: 443,
+            reroute: None,
+        });
+        let config = Config::new(["a.test"], "unread.pem");
+        let fetcher = Fetcher::build(config, transport).unwrap();
+        let host = &fetcher.hosts["a.test"];
+        let fetched = Instant::now();
+        let rules = Rules::parse("User-agent: *\nDisallow: /");
+        *host.robots.lock().await = Some((fetched, rules));
+        let url = Url::parse("https://a.test/x").unwrap();
+        let check = || fetcher.check_robots(&url, "a.test", host);
+
+        advance(ROBOTS_TTL - Duration::from_millis(1)).await;
+        let disallowed = FetchError::RobotsDisallowed(url.to_string());
+        assert_eq!(check().await, Err(disallowed));
+        advance(Duration::from_millis(1)).await;
+        assert_eq!(fetched.elapsed(), ROBOTS_TTL);
+        assert_eq!(check().await, Err(FetchError::Resolve("a.test".into())));
+    }
+}

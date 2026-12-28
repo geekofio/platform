@@ -99,3 +99,26 @@ fn retry_after(headers: &HeaderMap) -> Duration {
     });
     asked.unwrap_or(DEFAULT_BACKOFF).min(MAX_BACKOFF)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use hyper::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+    use tokio::time::advance;
+
+    use super::HostLimits;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_back_off_is_over_at_the_instant_it_names() {
+        let limits = HostLimits::new(1);
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("2"));
+        limits.back_off("a.test", &headers);
+
+        advance(Duration::from_millis(1999)).await;
+        assert!(limits.check_backoff("a.test").is_err());
+        advance(Duration::from_millis(1)).await;
+        assert_eq!(limits.check_backoff("a.test"), Ok(()));
+    }
+}
