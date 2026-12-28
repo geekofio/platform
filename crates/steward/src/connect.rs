@@ -44,8 +44,7 @@ pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<Str
 pub(crate) async fn open(url: &str, assume: &'static str) -> Result<PgPool, Failure> {
     let options = PgConnectOptions::from_str(url)
         .map_err(|_| Failure::Usage("the database URL cannot be read".to_owned()))?;
-    // The pool retries a failing `after_connect` until it times out and loses the reason, so
-    // one connection is tried first.
+    // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let mut first = tokio::time::timeout(PATIENCE, PgConnection::connect_with(&options))
         .await
         .map_err(|_| Failure::Database("the database did not answer".to_owned()))?

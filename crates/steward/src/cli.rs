@@ -65,7 +65,6 @@ pub(crate) enum Command {
     },
     /// Move money from the funding source to a root agent. At most 300.00 at a time.
     Fund(Funding),
-    // The ledger's `cap` commands go here.
     /// The audit log.
     Audit {
         #[command(subcommand)]
