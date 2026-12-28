@@ -14,6 +14,8 @@ const NARROWEST: u16 = 40;
 
 pub(crate) struct Report {
     pub(crate) text: String,
+    /// What goes to standard error beside a command that did not fail.
+    pub(crate) notes: String,
     /// The terminal's width, or none when the output is not a terminal.
     columns: Option<u16>,
 }
@@ -29,8 +31,19 @@ impl Report {
     pub(crate) fn new(columns: Option<u16>) -> Self {
         Self {
             text: String::new(),
+            notes: String::new(),
             columns,
         }
+    }
+
+    /// A committed write is not reported as a failure, or a script would run it again.
+    pub(crate) fn unconfirmed(&mut self, failure: Failure) {
+        let (_, why) = failure.report();
+        say!(
+            self.notes,
+            "THE WRITE WAS MADE. Only confirming it failed, so do not run this again: {}",
+            why.trim_end()
+        );
     }
 
     /// The characters of a value on one line, few enough that the terminal never wraps it.

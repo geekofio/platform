@@ -7,7 +7,6 @@ use std::time::Duration;
 use common::store::{DAY, LAPSED, decide};
 use common::*;
 use geekofio_gateway::Decision;
-use geekofio_steward::UNTRUSTED;
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
@@ -113,11 +112,23 @@ async fn a_lease_that_cannot_be_read_does_not_hold_back_a_stop(pool: PgPool) {
     assert_eq!(rows(&pool).await, before);
 
     let output = tool(&pool, &["stop", "--yes"]).await;
-    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert_written_unconfirmed(&output);
     assert!(
         output.out.starts_with("lease: cannot be read"),
         "{output:?}"
     );
+    assert!(output.out.contains("the stop was written."), "{output:?}");
+    assert_ne!(rows(&pool).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_in_that_cannot_be_read_back_is_still_made(pool: PgPool) {
+    migrate(&pool).await;
+    blind_after(&pool, "steward_check_in", "steward_check_in").await;
+    let before = rows(&pool).await;
+    let output = tool(&pool, &["check-in", "--for", "1h", "--yes"]).await;
+    assert_written_unconfirmed(&output);
+    assert!(output.out.ends_with("done.\n"), "{output:?}");
     assert_ne!(rows(&pool).await, before);
 }
 

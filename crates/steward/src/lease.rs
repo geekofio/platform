@@ -77,8 +77,13 @@ pub(crate) async fn check_in(
     }
     confirmed(yes)?;
     lease::check_in(pool, period).await.map_err(unsure)?;
-    let (after, _) = describe(&lease::read(pool).await)?;
-    say!(out, "done. lease: {after}");
+    match describe(&lease::read(pool).await) {
+        Ok((after, _)) => say!(out, "done. lease: {after}"),
+        Err(failure) => {
+            say!(out, "done.");
+            out.unconfirmed(failure);
+        }
+    }
     Ok(())
 }
 
@@ -91,13 +96,18 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report) -> Result<(
     say!(out, "stop: lapse the lease now");
     confirmed(yes)?;
     lease::check_in(pool, AT_ONCE).await.map_err(unsure)?;
-    let (after, current) = describe(&lease::read(pool).await)?;
-    if current {
-        return Err(Failure::Refused(format!(
-            "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: {after}"
-        )));
+    match describe(&lease::read(pool).await) {
+        Ok((after, true)) => {
+            return Err(Failure::Refused(format!(
+                "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: {after}"
+            )));
+        }
+        Ok((after, false)) => say!(out, "stopped. lease: {after}"),
+        Err(failure) => {
+            say!(out, "the stop was written.");
+            out.unconfirmed(failure);
+        }
     }
-    say!(out, "stopped. lease: {after}");
     say!(
         out,
         "The engine refuses every decision on a lease read from now on. What was already \

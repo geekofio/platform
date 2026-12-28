@@ -276,3 +276,15 @@ async fn a_balance_that_cannot_be_read_is_not_taken_for_no_account(pool: PgPool)
     }
     assert_eq!(rows(&pool).await, before);
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_transfer_that_cannot_be_read_back_is_still_made(pool: PgPool) {
+    migrate(&pool).await;
+    create(&pool, "boss").await;
+    open(&pool, "boss").await;
+    blind_after(&pool, "ledger_transaction", "ledger_account").await;
+    let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
+    assert_written_unconfirmed(&output);
+    assert!(output.out.ends_with("funded.\n"), "{output:?}");
+    assert_eq!(balance(&pool, "boss").await, 100);
+}

@@ -92,9 +92,14 @@ pub async fn run_with(setup: Setup, args: Vec<OsString>, url: Option<OsString>) 
         done
     }
     .await;
-    let (code, err) = match done {
-        Ok(()) => (DONE, String::new()),
-        Err(failure) => failure.report(),
+    let mut err = out.notes;
+    let code = match done {
+        Ok(()) => DONE,
+        Err(failure) => {
+            let (code, message) = failure.report();
+            err.push_str(&message);
+            code
+        }
     };
     Output {
         code,

@@ -96,6 +96,28 @@ pub fn value<'a>(out: &'a str, label: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {label:?} in {out}"))
 }
 
+/// Takes the steward's right to read `table` away as a write to `written` commits, so that
+/// reading it back fails.
+pub async fn blind_after(owner: &PgPool, written: &str, table: &str) {
+    let sql = format!(
+        "create function public.blind() returns trigger language plpgsql security definer as
+           $$ begin revoke select on geekofio.{table} from geekofio_steward; return null; end $$;
+         create trigger blind after insert on geekofio.{written}
+           for each row execute function public.blind()"
+    );
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(owner)
+        .await
+        .unwrap();
+}
+
+/// The write was made and said to be, though reading it back failed.
+pub fn assert_written_unconfirmed(output: &Output) {
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
+    assert!(output.err.contains("permission denied"), "{output:?}");
+}
+
 /// A trigger that runs `body` ahead of each insert into `table`.
 pub async fn plant(owner: &PgPool, table: &str, body: &str) {
     let sql = format!(

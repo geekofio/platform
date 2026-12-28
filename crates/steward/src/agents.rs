@@ -212,11 +212,16 @@ pub(crate) async fn fund(
     ledger::fund(pool, &agent, amount, &funding.memo)
         .await
         .map_err(unsure)?;
-    let after = balance(pool, &agent).await?;
-    say!(
-        out,
-        "funded. balance after: {}",
-        after.map_or_else(|| "no account".to_owned(), money)
-    );
+    match balance(pool, &agent).await {
+        Ok(after) => say!(
+            out,
+            "funded. balance after: {}",
+            after.map_or_else(|| "no account".to_owned(), money)
+        ),
+        Err(failure) => {
+            say!(out, "funded.");
+            out.unconfirmed(failure);
+        }
+    }
     Ok(())
 }
