@@ -40,6 +40,35 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked --release
 
+  mutants:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - run: rustup toolchain install
+      - run: cargo install cargo-mutants --version 27.1.0 --locked
+      # Exits non-zero on a missed or timed out mutant. The store tests take too long to run here.
+      - id: mutants
+        run: cargo mutants --package geekofio-gateway --package geekofio-audit --cargo-arg=--locked
+      - name: put the mutant counts in the job summary
+        if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
+        run: |
+          {
+            echo "| crate | caught | missed | timeout | unviable |"
+            echo "| --- | --- | --- | --- | --- |"
+            for crate in gateway audit; do
+              row="| $crate |"
+              for outcome in caught missed timeout unviable; do
+                row="$row $(grep -c "^crates/$crate/" "mutants.out/$outcome.txt" || true) |"
+              done
+              echo "$row"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
   deny:
     runs-on: ubuntu-latest
     steps:
