@@ -1,0 +1,314 @@
+//! The migrator's own statements, and the record it keeps of what it has applied.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{DAY, check_in, code, decide, migrate, run, session};
+use geekofio_gateway::Decision;
+use geekofio_store::StoreError;
+use geekofio_store::lease;
+use sqlx::migrate::MigrateError;
+use sqlx::{AssertSqlSafe, PgPool};
+
+/// Everything sqlx leaves unqualified, under its own name in `public`, and temporary types
+/// for the columns of its table.
+const PLANTED: &str = "
+    create function public.planted() returns boolean language plpgsql as
+      $$ begin raise exception 'a planted name was used'; end $$;
+    create function public.now() returns timestamptz language plpgsql as
+      $$ begin raise exception 'a planted name was used'; end $$;
+    create function public.current_database() returns name language plpgsql as
+      $$ begin raise exception 'a planted name was used'; end $$;
+    create function public.pg_advisory_lock(bigint) returns void language plpgsql as
+      $$ begin raise exception 'a planted name was used'; end $$;
+    create function public.pg_advisory_unlock(bigint) returns boolean language sql as
+      $$ select public.planted() $$;
+    create function public.compare(boolean, boolean) returns boolean language sql as
+      $$ select public.planted() $$;
+    create function public.compare(bigint, bigint) returns boolean language sql as
+      $$ select public.planted() $$;
+    create operator public.= (leftarg = boolean, rightarg = boolean, function = public.compare);
+    create operator public.= (leftarg = bigint, rightarg = bigint, function = public.compare)
+";
+
+const SHADOWED: &str = "
+    set search_path = public, pg_catalog;
+    create domain pg_temp.timestamptz as pg_catalog.timestamptz check (false);
+    create domain pg_temp.bytea as pg_catalog.bytea check (false)
+";
+
+/// A record in `public`, where it can be made ahead of the migrator, set to raise on any write.
+const PUBLIC_RECORD: &str = "
+    create table public._sqlx_migrations (
+        version bigint primary key, description text not null,
+        installed_on timestamptz not null default now(), success boolean not null,
+        checksum bytea not null, execution_time bigint not null);
+    insert into public._sqlx_migrations values (1, 'planted', now(), false, '', 0);
+    create function public.refuse() returns trigger language plpgsql as
+      $$ begin raise exception 'the record in public was written'; end $$;
+    create trigger refuse before insert or update or delete on public._sqlx_migrations
+      for each statement execute function public.refuse()
+";
+
+const APPLIED: &str = "
+    select version, installed_on::text, execution_time
+      from geekofio_migrations._sqlx_migrations order by version
+";
+
+async fn applied(pool: &PgPool) -> Vec<(i64, String, i64)> {
+    sqlx::query_as(APPLIED).fetch_all(pool).await.unwrap()
+}
+
+fn shipped() -> usize {
+    sqlx::migrate!().iter().count()
+}
+
+async fn assert_lease_works(pool: &PgPool) {
+    check_in(pool, DAY).await;
+    assert_eq!(decide(&lease::read(pool).await), Decision::Allow);
+}
+
+async fn refusal(pool: &PgPool) -> String {
+    match geekofio_store::migrate(pool).await {
+        Err(StoreError::MigrationRecord(reason)) => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn has_lease_schema(pool: &PgPool) -> bool {
+    sqlx::query_scalar("select to_regnamespace('geekofio') is not null")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn planted_names_do_not_reach_the_migrator(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let shadowed = session(&pool, SHADOWED).await;
+    for sql in ["select now()", "select pg_advisory_lock(1)"] {
+        sqlx::query(sql).execute(&shadowed).await.expect_err(sql);
+    }
+
+    migrate(&shadowed).await;
+    let first = applied(&pool).await;
+    // The second run reads the record back.
+    migrate(&shadowed).await;
+
+    assert_eq!(first.len(), shipped());
+    assert_eq!(applied(&pool).await, first);
+    assert_lease_works(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_callers_connections_keep_their_search_path(pool: PgPool) {
+    let caller = session(&pool, "set search_path = geekofio, public").await;
+    let path = || sqlx::query_scalar::<_, String>("show search_path").fetch_one(&caller);
+
+    migrate(&caller).await;
+    assert_eq!(path().await.unwrap(), "geekofio, public");
+
+    run(
+        &pool,
+        "grant create on schema geekofio_migrations to public",
+    )
+    .await;
+    refusal(&caller).await;
+    assert_eq!(path().await.unwrap(), "geekofio, public");
+
+    // The refused run holds no lock that the next one would wait for.
+    run(
+        &pool,
+        "revoke create on schema geekofio_migrations from public",
+    )
+    .await;
+    let next = tokio::time::timeout(Duration::from_secs(20), geekofio_store::migrate(&pool));
+    next.await.expect("the next run waited").unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_record_in_public_is_neither_read_nor_written(pool: PgPool) {
+    run(&pool, PUBLIC_RECORD).await;
+
+    migrate(&pool).await;
+
+    assert_eq!(applied(&pool).await.len(), shipped());
+    assert_lease_works(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_database_recorded_in_public_is_left_alone(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    run(
+        &pool,
+        "alter table geekofio_migrations._sqlx_migrations set schema public;
+         drop schema geekofio_migrations",
+    )
+    .await;
+
+    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+
+    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
+        panic!("{error}");
+    };
+    // duplicate_schema
+    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
+    assert!(applied(&pool).await.is_empty());
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+}
+
+/// What another role could leave behind, how to take it away, and what the refusal says.
+const UNSAFE: [(&str, &str, &str); 8] = [
+    (
+        "alter schema geekofio_migrations owner to pg_monitor",
+        "alter schema geekofio_migrations owner to current_user",
+        "another role owns its schema",
+    ),
+    (
+        "grant create on schema geekofio_migrations to pg_monitor",
+        "revoke create on schema geekofio_migrations from pg_monitor",
+        "another role can create objects in its schema",
+    ),
+    (
+        "grant create on schema geekofio_migrations to public",
+        "revoke create on schema geekofio_migrations from public",
+        "another role can create objects in its schema",
+    ),
+    (
+        "alter table geekofio_migrations._sqlx_migrations owner to pg_monitor",
+        "alter table geekofio_migrations._sqlx_migrations owner to current_user",
+        "another role owns its table",
+    ),
+    (
+        "create function public.note() returns trigger language plpgsql as
+           $$ begin raise exception 'the trigger ran'; end $$;
+         create trigger note before insert or update on geekofio_migrations._sqlx_migrations
+           for each statement execute function public.note()",
+        "drop function public.note() cascade",
+        "its table has a trigger",
+    ),
+    (
+        "create function public.note() returns trigger language plpgsql as
+           $$ begin return null; end $$;
+         create trigger note after insert on geekofio_migrations._sqlx_migrations
+           for each row execute function public.note();
+         alter table geekofio_migrations._sqlx_migrations disable trigger note",
+        "drop function public.note() cascade",
+        "its table has a trigger",
+    ),
+    (
+        "create rule quiet as on insert to geekofio_migrations._sqlx_migrations
+           do instead nothing",
+        "drop rule quiet on geekofio_migrations._sqlx_migrations",
+        "its table has a rule",
+    ),
+    (
+        "drop table geekofio_migrations._sqlx_migrations;
+         create view geekofio_migrations._sqlx_migrations as
+           select 1::bigint as version, true as success, ''::bytea as checksum",
+        "drop view geekofio_migrations._sqlx_migrations;
+         drop schema geekofio cascade",
+        "its table has a rule",
+    ),
+];
+
+#[sqlx::test(migrations = false)]
+async fn a_record_another_role_could_touch_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+
+    for (change, undo, reason) in UNSAFE {
+        run(&pool, change).await;
+        assert_eq!(refusal(&pool).await, reason, "{change}");
+        run(&pool, undo).await;
+        migrate(&pool).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_record_made_ahead_of_the_first_run_stops_it(pool: PgPool) {
+    run(
+        &pool,
+        "create schema geekofio_migrations;
+         grant usage, create on schema geekofio_migrations to pg_monitor",
+    )
+    .await;
+
+    assert_eq!(
+        refusal(&pool).await,
+        "another role can create objects in its schema"
+    );
+    assert!(!has_lease_schema(&pool).await);
+
+    run(&pool, "drop schema geekofio_migrations").await;
+    migrate(&pool).await;
+    assert_lease_works(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_the_owner_can_use_the_record(pool: PgPool) {
+    run(
+        &pool,
+        "alter default privileges grant usage on schemas to public, pg_monitor;
+         alter default privileges grant all on tables to public, pg_monitor",
+    )
+    .await;
+
+    migrate(&pool).await;
+
+    let grants: i64 = sqlx::query_scalar(AssertSqlSafe(
+        "select count(*) from (
+             select (aclexplode(nspacl)).grantee, nspowner as owner
+               from pg_namespace where nspname = 'geekofio_migrations'
+             union all
+             select (aclexplode(relacl)).grantee, relowner
+               from pg_class where oid = 'geekofio_migrations._sqlx_migrations'::regclass
+         ) granted where grantee <> owner",
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(grants, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_gateway_cannot_migrate(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = session(&pool, "set role geekofio_gateway").await;
+
+    assert_eq!(refusal(&gateway).await, "another role owns its schema");
+
+    run(&pool, "drop schema geekofio, geekofio_migrations cascade").await;
+    let error = geekofio_store::migrate(&gateway).await.unwrap_err();
+    let StoreError::Database(cause) = &error else {
+        panic!("{error}");
+    };
+    // insufficient_privilege
+    assert_eq!(code(cause).as_deref(), Some("42501"), "{cause}");
+    assert!(!has_lease_schema(&pool).await);
+    migrate(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn runs_at_the_same_moment_take_turns(pool: PgPool) {
+    // Connected ahead, so that the runs start together.
+    let [w, x, y, z] = [
+        session(&pool, "select 1").await,
+        session(&pool, "select 1").await,
+        session(&pool, "select 1").await,
+        session(&pool, "select 1").await,
+    ];
+
+    let (a, b, c, d) = tokio::join!(
+        geekofio_store::migrate(&w),
+        geekofio_store::migrate(&x),
+        geekofio_store::migrate(&y),
+        geekofio_store::migrate(&z),
+    );
+
+    for result in [a, b, c, d] {
+        result.unwrap();
+    }
+    assert_eq!(applied(&pool).await.len(), shipped());
+}

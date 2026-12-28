@@ -5,6 +5,8 @@ pub enum StoreError {
     Database(#[from] sqlx::Error),
     #[error("the migrations did not apply: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("the migration record cannot be trusted: {0}")]
+    MigrationRecord(String),
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the period does not fit the database's clock")]
