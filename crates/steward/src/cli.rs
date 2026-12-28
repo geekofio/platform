@@ -35,6 +35,12 @@ pub(crate) enum Command {
         /// Days, hours and minutes, such as 7d, 12h or 1d6h30m. At most 7d (charter 3.5).
         #[arg(long = "for", value_name = "DURATION", value_parser = parse::period)]
         period: Duration,
+        /// Check in although the lease has lapsed or was stopped. Charter 3.6 wants a review first.
+        #[arg(long)]
+        resume: bool,
+        /// Check in although the lease would then end sooner than it does now.
+        #[arg(long)]
+        shorten: bool,
         /// Write it.
         #[arg(long)]
         yes: bool,

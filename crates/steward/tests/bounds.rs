@@ -167,7 +167,7 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
 
     let other = ["agents", "create-root", "two", "--expires", "2099-01-01"];
     for line in [
-        &["check-in", "--for", "1d"][..],
+        &["check-in", "--for", "1d", "--resume"][..],
         &["stop"],
         &other,
         &["fund", "boss", "1"],

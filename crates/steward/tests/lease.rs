@@ -20,7 +20,7 @@ fn left(reading: &LeaseReading) -> Duration {
 #[sqlx::test(migrations = false)]
 async fn a_check_in_holds_the_lease_for_as_long_as_it_says(pool: PgPool) {
     migrate(&pool).await;
-    let out = done(&pool, &["check-in", "--for", "1d2h", "--yes"]).await;
+    let out = done(&pool, &["check-in", "--for", "1d2h", "--resume", "--yes"]).await;
     assert!(out.contains("check in for 1d 2h 0m"), "{out}");
     assert!(out.contains("RESUMES"), "{out}");
     assert!(!out.contains("SHORTENS"), "{out}");
@@ -37,8 +37,14 @@ async fn a_check_in_holds_the_lease_for_as_long_as_it_says(pool: PgPool) {
         "{out}"
     );
 
-    let out = done(&pool, &["check-in", "--for", "1h", "--yes"]).await;
-    assert!(out.contains("SHORTENS"), "{out}");
+    let before = rows(&pool).await;
+    let shorter = ["check-in", "--for", "1h", "--yes"];
+    let output = refused(&pool, &shorter, "add --shorten").await;
+    assert!(output.out.contains("SHORTENS"), "{output:?}");
+    assert!(!output.out.contains("sending"), "{output:?}");
+    assert_eq!(rows(&pool).await, before);
+    let out = done(&pool, &[&shorter[..], &["--shorten"]].concat()).await;
+    assert!(out.find("SHORTENS").unwrap() < out.find("sending").unwrap());
     assert!(left(&lease::read(&pool).await) <= Duration::from_secs(3600));
 }
 
@@ -47,11 +53,32 @@ async fn nothing_is_written_without_yes(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, DAY).await;
     let before = rows(&pool).await;
-    for line in [&["check-in", "--for", "1h"][..], &["stop"]] {
+    for line in [&["check-in", "--for", "1h", "--shorten"][..], &["stop"]] {
         let output = refused(&pool, line, "add --yes").await;
         assert!(output.out.contains("lease: current"), "{output:?}");
     }
     assert_eq!(rows(&pool).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lapsed_lease_is_not_resumed_by_a_routine_check_in(pool: PgPool) {
+    migrate(&pool).await;
+    let routine = ["check-in", "--for", "1d", "--yes"];
+    let resume = ["check-in", "--for", "1d", "--resume", "--yes"];
+    let before = rows(&pool).await;
+    let output = refused(&pool, &routine, "add --resume").await;
+    assert!(output.out.contains("RESUMES"), "{output:?}");
+    assert_eq!(rows(&pool).await, before);
+    done(&pool, &resume).await;
+    done(&pool, &routine).await;
+
+    let out = done(&pool, &["stop", "--yes"]).await;
+    assert!(out.contains("keeps no record that this is a stop"), "{out}");
+    let before = rows(&pool).await;
+    refused(&pool, &routine, "add --resume").await;
+    assert_eq!(rows(&pool).await, before);
+    let out = done(&pool, &resume).await;
+    assert!(out.find("RESUMES").unwrap() < out.find("sending").unwrap());
 }
 
 #[sqlx::test(migrations = false)]
@@ -126,7 +153,7 @@ async fn a_check_in_that_cannot_be_read_back_is_still_made(pool: PgPool) {
     migrate(&pool).await;
     blind_after(&pool, "steward_check_in", "steward_check_in").await;
     let before = rows(&pool).await;
-    let output = tool(&pool, &["check-in", "--for", "1h", "--yes"]).await;
+    let output = tool(&pool, &["check-in", "--for", "1h", "--resume", "--yes"]).await;
     assert_written_unconfirmed(&output);
     assert!(output.out.ends_with("done.\n"), "{output:?}");
     assert_ne!(rows(&pool).await, before);
@@ -137,7 +164,7 @@ async fn a_check_in_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
     migrate(&pool).await;
     plant(&pool, "steward_check_in", "raise exception 'broken';").await;
     for line in [
-        &["check-in", "--for", "1h", "--yes"][..],
+        &["check-in", "--for", "1h", "--resume", "--yes"][..],
         &["stop", "--yes"],
     ] {
         untrusted(&pool, line, "may or may not have happened").await;

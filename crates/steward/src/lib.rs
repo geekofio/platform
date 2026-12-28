@@ -181,7 +181,15 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
 async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Result<(), Failure> {
     match command {
         Command::Status => status::show(pool, out).await,
-        Command::CheckIn { period, yes } => lease::check_in(pool, period, yes, out).await,
+        Command::CheckIn {
+            period,
+            resume,
+            shorten,
+            yes,
+        } => {
+            let allowed = lease::Allowed { resume, shorten };
+            lease::check_in(pool, period, allowed, yes, out).await
+        }
         Command::Stop { yes } => lease::stop(pool, yes, out).await,
         Command::Pending => requests::list(pool, out).await,
         Command::Show { id, full } => requests::show(pool, id, full, out).await,

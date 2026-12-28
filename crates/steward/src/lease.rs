@@ -53,9 +53,17 @@ fn shortens(reading: &LeaseReading, period: Duration) -> bool {
         .is_some_and(|expires| expires < reading.expires_at)
 }
 
+/// What the steward has said a check-in may do besides holding the lease.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Allowed {
+    pub resume: bool,
+    pub shorten: bool,
+}
+
 pub(crate) async fn check_in(
     pool: &PgPool,
     period: Duration,
+    allowed: Allowed,
     yes: bool,
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
@@ -66,7 +74,8 @@ pub(crate) async fn check_in(
     if let Some(expires) = before.now.checked_add(period) {
         say!(out, "the lease will expire about {}", utc(expires));
     }
-    if shortens(&before, period) {
+    let shortens = shortens(&before, period);
+    if shortens {
         say!(out, "this SHORTENS the lease");
     }
     if !current {
@@ -74,6 +83,18 @@ pub(crate) async fn check_in(
             out,
             "this RESUMES a lapsed system. After a stop, charter 3.6 requires a review first."
         );
+    }
+    if !current && !allowed.resume {
+        return Err(Failure::Refused(
+            "nothing was written: the lease is not current, so add --resume to start the \
+             system again"
+                .to_owned(),
+        ));
+    }
+    if shortens && !allowed.shorten {
+        return Err(Failure::Refused(
+            "nothing was written: add --shorten to end the lease sooner".to_owned(),
+        ));
     }
     confirmed(yes)?;
     out.sending();
@@ -96,6 +117,11 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
         Err(_) => say!(out, "lease: cannot be read"),
     }
     say!(out, "stop: lapse the lease now");
+    say!(
+        out,
+        "The database keeps no record that this is a stop. `status` will read it as an \
+         ordinary lapse."
+    );
     confirmed(yes)?;
     out.sending();
     lease::check_in(pool, AT_ONCE).await.map_err(unsure)?;
