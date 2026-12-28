@@ -186,5 +186,9 @@ fn load(validator: &Validator, set: PolicySetName, source: &str) -> Result<Polic
             errors: result.validation_errors().cloned().collect(),
         });
     }
+    let warnings: Vec<_> = result.validation_warnings().cloned().collect();
+    if !warnings.is_empty() {
+        return Err(EngineError::Warnings { set, warnings });
+    }
     Ok(policies)
 }

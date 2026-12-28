@@ -1,6 +1,6 @@
 use std::fmt;
 
-use cedar_policy::{CedarSchemaError, ParseErrors, ValidationError};
+use cedar_policy::{CedarSchemaError, ParseErrors, ValidationError, ValidationWarning};
 
 /// Which of the engine's two policy sets something refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,12 @@ pub enum EngineError {
     Validation {
         set: PolicySetName,
         errors: Vec<ValidationError>,
+    },
+    // A policy that can never apply only warns, so a forbid like that does nothing.
+    #[error("the {set} policy set has validation warnings: {warnings:?}")]
+    Warnings {
+        set: PolicySetName,
+        warnings: Vec<ValidationWarning>,
     },
     // An unlinked template never applies, so a forbid written as one does nothing.
     #[error("the {set} policy set contains a template")]

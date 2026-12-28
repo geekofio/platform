@@ -115,7 +115,8 @@ fn a_literal_anywhere_in_a_policy_must_be_supplied() {
 fn action_literals_need_not_be_supplied() {
     let policies = r#"
         permit(principal, action in Action::"write", resource);
-        forbid(principal, action, resource) when { action != Action::"push" };
+        forbid(principal, action, resource)
+        when { action == Action::"push" && principal has friend };
     "#;
     let engine = Engine::new(SCHEMA, policies, policies).unwrap();
     assert_eq!(case_with(&[]).decide(&engine), Decision::Allow);
