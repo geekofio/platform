@@ -3,7 +3,7 @@
 mod common;
 
 use common::approval::assert_happy_path;
-use common::{DAY, check_in, decide, migrate, run, session};
+use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
@@ -175,11 +175,32 @@ async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
     assert!(matches!(error, StoreError::MigrationUnrecorded), "{error}");
 }
 
+/// Every migration file numbered below `before`, in order.
+fn migrations_before(before: u32) -> Vec<String> {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+    let mut files: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name[..4].parse::<u32>().unwrap() < before
+        })
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect()
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_filed_request_stops_the_encoding_migration_by_name(pool: PgPool) {
-    let mut before = sqlx::migrate!();
-    before.dangerous_set_table_name("public._sqlx_migrations");
-    before.run_to(6, &pool).await.unwrap();
+    for sql in migrations_before(7) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     run(
         &pool,
         "insert into geekofio.approval_request
@@ -189,19 +210,16 @@ async fn a_filed_request_stops_the_encoding_migration_by_name(pool: PgPool) {
     )
     .await;
 
-    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+    let cause = sqlx::raw_sql(ENCODING).execute(&pool).await.unwrap_err();
 
-    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 7)) = &error else {
-        panic!("{error}");
-    };
     // object_not_in_prerequisite_state
-    assert_eq!(code(cause).as_deref(), Some("55000"), "{cause}");
+    assert_eq!(code(&cause).as_deref(), Some("55000"), "{cause}");
     assert_eq!(
         cause.as_database_error().map(|e| e.message()),
         Some("0007_approval_encoding requires an empty geekofio.approval_request")
     );
     run(&pool, "delete from geekofio.approval_request").await;
-    migrate(&pool).await;
+    run(&pool, ENCODING).await;
     assert_happy_path(&pool).await;
 }
 
