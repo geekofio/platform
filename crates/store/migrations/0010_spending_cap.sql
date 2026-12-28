@@ -61,7 +61,7 @@ begin
             message = 'no spending cap is set';
     end if;
     -- Starting an earlier month again would forget what the later one has spent.
-    if held.month operator(pg_catalog.>) this_month then
+    if (held.month operator(pg_catalog.<=) this_month) is not true then
         raise exception using
             errcode = 'check_violation',
             constraint = 'spending_month_not_past',

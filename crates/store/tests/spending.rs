@@ -300,6 +300,22 @@ async fn absent_data_refuses(pool: PgPool) {
     let result = ledger::spending(gateway).await;
     assert!(matches!(result, Err(LedgerError::Time)), "{result:?}");
 
+    // A total with no month cannot say which month it counts.
+    ok(
+        &books.owner,
+        "update geekofio.spending_total set total_cents = 0;
+         alter table geekofio.spending_total alter column month drop not null;
+         update geekofio.spending_total set month = null",
+    )
+    .await;
+    let cost_with_no_month = ledger::record_cost(gateway, "root", cents(1), "").await;
+    assert!(
+        matches!(cost_with_no_month, Err(LedgerError::Time)),
+        "{cost_with_no_month:?}"
+    );
+    let result = ledger::spending(gateway).await;
+    assert!(matches!(result, Err(LedgerError::Time)), "{result:?}");
+
     ok(&books.owner, "delete from geekofio.spending_total").await;
     assert_no_cap(ledger::record_cost(gateway, "root", cents(1), "").await);
     assert_no_cap(ledger::spending(gateway).await);
