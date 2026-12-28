@@ -195,7 +195,7 @@ as $$
 begin
     raise exception using
         errcode = 'restrict_violation',
-        message = 'the agent registry is append only';
+        message = pg_catalog.format('rows of %I cannot be changed or removed', tg_table_name);
 end
 $$;
 
@@ -261,10 +261,15 @@ alter table geekofio.agent_retirement enable always trigger agent_is_final;
 alter table geekofio.ledger_account
     add constraint ledger_account_agent_is_registered
     foreign key (agent_uid) references geekofio.agent (uid);
-create trigger agent_ledger_account
-    after insert or update of kind, agent_uid, parent_id on geekofio.ledger_account
+create trigger agent_ledger_account after insert on geekofio.ledger_account
     for each row execute function geekofio.agent_ledger_account();
 alter table geekofio.ledger_account enable always trigger agent_ledger_account;
+-- Changing or removing an account would move those under it. `balance` alone may change.
+create trigger agent_ledger_account_is_final
+    before update of id, kind, agent_uid, parent_id or delete or truncate
+    on geekofio.ledger_account
+    for each statement execute function geekofio.agent_is_final();
+alter table geekofio.ledger_account enable always trigger agent_ledger_account_is_final;
 
 revoke all on function geekofio.agent_serialise() from public;
 revoke all on function geekofio.agent_authorise() from public;

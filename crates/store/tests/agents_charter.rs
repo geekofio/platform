@@ -22,14 +22,12 @@ fn judge(
     actor: &Chain,
     action: &str,
     resource: &EntityUid,
-    about: &[&Chain],
+    about: Vec<Entity>,
     other: Option<Entity>,
     context: serde_json::Value,
 ) -> Decision {
     let mut entities = actor.entities().unwrap();
-    for chain in about {
-        entities.extend(chain.entities().unwrap());
-    }
+    entities.extend(about);
     entities.extend(other);
     let entities = Entities::from_entities(entities, None).unwrap();
     let now = SystemTime::now();
@@ -51,7 +49,7 @@ fn amend(actor: &Chain) -> Decision {
         actor,
         "proposeAmendment",
         &amendment,
-        &[],
+        vec![],
         Some(entity),
         json!({ "layer": 4 }),
     )
@@ -88,7 +86,7 @@ async fn the_charter_judges_the_registrys_chains(pool: PgPool) {
             actor,
             "createSubordinate",
             &sub,
-            &[&proposed],
+            proposed.entities().unwrap(),
             None,
             flags.clone(),
         )
@@ -108,7 +106,7 @@ async fn the_charter_judges_the_registrys_chains(pool: PgPool) {
             actor,
             "retireSubordinate",
             &sub,
-            &[&sub_chain],
+            sub_chain.entities().unwrap(),
             None,
             json!({}),
         )

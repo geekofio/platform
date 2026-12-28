@@ -12,6 +12,7 @@ use common::session;
 use geekofio_store::ledger::{self, Account, LedgerError};
 use sqlx::PgPool;
 
+const RESTRICT_VIOLATION: &str = "23001";
 const FOLLOWS: Option<&str> = Some("ledger_account_follows_the_registry");
 
 fn account(name: &str, parent: Option<&str>) -> String {
@@ -125,9 +126,14 @@ async fn an_unregistered_agent_has_no_account(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn even_the_owner_cannot_move_an_account_or_remove_its_agent(pool: PgPool) {
+async fn even_the_owner_cannot_change_an_account_or_remove_its_agent(pool: PgPool) {
     let books = accounts(pool).await;
     let replica = session(&books.owner, "set session_replication_role = replica").await;
+    ok(
+        &books.steward,
+        root("third", false, "now() + interval '1 hour'"),
+    )
+    .await;
     let account_of = |name: &str| {
         format!(
             "(select id from geekofio.ledger_account where agent_uid = '{}')",
@@ -136,23 +142,33 @@ async fn even_the_owner_cannot_move_an_account_or_remove_its_agent(pool: PgPool)
     };
 
     for owner in [&books.owner, &replica] {
-        let moved = format!(
-            "update geekofio.ledger_account set parent_id = {} where id = {}",
-            account_of("boss"),
-            account_of("peer")
-        );
-        ok(owner, moved).await;
+        // `boss` has accounts under it, which renaming or removing it would strand.
         for change in [
-            format!("parent_id = {}", account_of("lead")),
-            "parent_id = null".to_owned(),
-            format!("agent_uid = '{}'", text("stranger")),
+            format!("set agent_uid = '{}'", text("third")),
+            format!("set parent_id = {}", account_of("other")),
+            "set kind = 'cost'".to_owned(),
+            "set id = default".to_owned(),
         ] {
             let sql = format!(
-                "update geekofio.ledger_account set {change} where id = {}",
-                account_of("peer")
+                "update geekofio.ledger_account {change} where id = {}",
+                account_of("boss")
             );
-            refused(owner, sql, CHECK_VIOLATION, FOLLOWS).await;
+            refused(owner, sql, RESTRICT_VIOLATION, None).await;
         }
+        for sql in [
+            format!(
+                "delete from geekofio.ledger_account where id = {}",
+                account_of("boss")
+            ),
+            "truncate geekofio.ledger_account cascade".to_owned(),
+        ] {
+            refused(owner, sql, RESTRICT_VIOLATION, None).await;
+        }
+        ok(
+            owner,
+            "update geekofio.ledger_account set balance = balance",
+        )
+        .await;
     }
     ok(
         &books.owner,

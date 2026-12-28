@@ -77,11 +77,11 @@ async fn a_subordinate_acts_only_once_activated_and_until_retired(pool: PgPool) 
         .unwrap();
     names!(agents::chain(gateway, &new).await, AgentProposed, "new");
     let proposal = agents::proposal(gateway, &new).await.unwrap();
-    assert_eq!(proposal.uids(), [uid("boss"), lead.clone(), new.clone()]);
 
     agents::activate(gateway, &new).await.unwrap();
     let chain = agents::chain(gateway, &new).await.unwrap();
-    assert_eq!(chain, proposal);
+    assert_eq!(chain.uids(), [uid("boss"), lead.clone(), new.clone()]);
+    assert_eq!(chain.entities().unwrap(), proposal.entities().unwrap());
     names!(
         agents::proposal(gateway, &new).await,
         AgentNotProposed,
@@ -314,6 +314,90 @@ async fn a_write_that_names_no_agent_is_an_error(pool: PgPool) {
     refuses!(
         agents::create_root(&books.steward, &uid("x"), false, before_1970).await,
         StoreError::Period
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_write_that_breaks_a_rule_names_it(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, steward) = (&books.gateway, &books.steward);
+    let (lead, new) = (uid("lead"), uid("new"));
+    let hour = Duration::from_secs(3600);
+    let soon = tomorrow() - hour;
+    let past = UNIX_EPOCH + hour;
+
+    names!(
+        agents::create_root(steward, &lead, false, soon).await,
+        AgentTaken,
+        "lead"
+    );
+    names!(
+        agents::propose_subordinate(gateway, &uid("peer"), &lead, soon).await,
+        AgentTaken,
+        "lead"
+    );
+    refuses!(
+        agents::create_root(steward, &new, true, soon).await,
+        StoreError::AgentSecondOrchestrator
+    );
+    names!(
+        agents::create_root(steward, &new, false, past).await,
+        AgentExpired,
+        "new"
+    );
+    refuses!(
+        agents::create_root(steward, &uid(&"x".repeat(256)), false, soon).await,
+        StoreError::AgentUid(_)
+    );
+    names!(
+        agents::propose_subordinate(gateway, &lead, &new, tomorrow() + hour).await,
+        AgentOutlivesParent,
+        "new"
+    );
+    agents::propose_subordinate(gateway, &lead, &new, soon)
+        .await
+        .unwrap();
+    names!(
+        agents::propose_subordinate(gateway, &new, &uid("x"), soon).await,
+        AgentParentInactive,
+        "new"
+    );
+    agents::activate(gateway, &new).await.unwrap();
+    names!(
+        agents::activate(gateway, &new).await,
+        AgentNotProposed,
+        "new"
+    );
+    agents::retire(gateway, &new).await.unwrap();
+    names!(
+        agents::activate(gateway, &new).await,
+        AgentNotProposed,
+        "new"
+    );
+    names!(agents::retire(gateway, &new).await, AgentRetired, "new");
+    // A rule the API does not name stays a database error.
+    refuses!(
+        agents::create_root(gateway, &uid("y"), false, soon).await,
+        StoreError::Database(_)
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_past_the_limit_is_named_as_too_deep(pool: PgPool) {
+    let books = empty(pool).await;
+    ok(
+        &books.steward,
+        root("0", false, "now() + interval '1 hour'"),
+    )
+    .await;
+    for depth in 1..MAX_CHAIN {
+        join(&books.gateway, &(depth - 1).to_string(), &depth.to_string()).await;
+    }
+    let deepest = uid(&(MAX_CHAIN - 1).to_string());
+    let soon = UNIX_EPOCH.elapsed().unwrap() + Duration::from_secs(60);
+    refuses!(
+        agents::propose_subordinate(&books.gateway, &deepest, &uid("x"), UNIX_EPOCH + soon).await,
+        StoreError::AgentTooDeep
     );
 }
 

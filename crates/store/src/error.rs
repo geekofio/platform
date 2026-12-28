@@ -20,7 +20,7 @@ pub enum StoreError {
     AgentOrphan(String),
     #[error("the agent {0} is only proposed")]
     AgentProposed(String),
-    #[error("the agent {0} is not a proposal")]
+    #[error("the agent {0} is not a live proposal")]
     AgentNotProposed(String),
     #[error("the agent {0} is retired")]
     AgentRetired(String),
@@ -28,6 +28,14 @@ pub enum StoreError {
     AgentExpired(String),
     #[error("the agent has more than seven agents above it")]
     AgentTooDeep,
+    #[error("an agent is already registered as {0}")]
+    AgentTaken(String),
+    #[error("the parent {0} is not an active agent")]
+    AgentParentInactive(String),
+    #[error("the agent {0} would outlive its parent")]
+    AgentOutlivesParent(String),
+    #[error("there is already an orchestrator")]
+    AgentSecondOrchestrator,
     #[error("`{0}` does not name an agent")]
     AgentUid(String),
     #[error("the steward has never checked in")]

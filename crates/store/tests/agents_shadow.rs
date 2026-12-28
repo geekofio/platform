@@ -198,6 +198,7 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     .unwrap();
     let mut expected: Vec<_> = TRIGGERS.to_vec();
     expected.push(("ledger_account", "agent_ledger_account"));
+    expected.push(("ledger_account", "agent_ledger_account_is_final"));
     let expected: Vec<_> = expected
         .into_iter()
         .map(|(table, name)| (table.to_owned(), name.to_owned(), "A".to_owned()))

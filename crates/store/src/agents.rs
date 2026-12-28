@@ -57,6 +57,17 @@ impl Chain {
     }
 }
 
+/// A subordinate that may not act yet, with all above it. It has no chain of principals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal(Chain);
+
+impl Proposal {
+    /// The proposed subordinate and all above it, for a request whose resource it is.
+    pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
+        self.0.entities()
+    }
+}
+
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
 const CREATE_ROOT: &str = "
@@ -130,8 +141,8 @@ pub async fn create_root(
         .bind(orchestrator)
         .bind(since_epoch(expires_at)?)
         .execute(pool)
-        .await?;
-    one_row(done, agent)
+        .await;
+    written(done, agent, agent)
 }
 
 /// Registers a subordinate, which cannot act until `activate`.
@@ -146,22 +157,19 @@ pub async fn propose_subordinate(
         .bind(since_epoch(expires_at)?)
         .bind(name(parent)?)
         .execute(pool)
-        .await?;
-    one_row(done, parent)
+        .await;
+    written(done, agent, parent)
 }
 
 pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
-    let done = sqlx::query(ACTIVATE)
-        .bind(name(agent)?)
-        .execute(pool)
-        .await?;
-    one_row(done, agent)
+    let done = sqlx::query(ACTIVATE).bind(name(agent)?).execute(pool).await;
+    written(done, agent, agent)
 }
 
 /// Retires an agent for good, and with it every agent below.
 pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
-    let done = sqlx::query(RETIRE).bind(name(agent)?).execute(pool).await?;
-    one_row(done, agent)
+    let done = sqlx::query(RETIRE).bind(name(agent)?).execute(pool).await;
+    written(done, agent, agent)
 }
 
 /// The chain of an agent that may act: it and all above it are active.
@@ -169,10 +177,9 @@ pub async fn chain(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError
     read(pool, agent, false).await
 }
 
-/// The chain that ends in a proposed subordinate, under agents that may act. It is for the
-/// resource of a request about the subordinate, never for the principals.
-pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError> {
-    read(pool, agent, true).await
+/// A proposed subordinate, under agents that may act.
+pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Proposal, StoreError> {
+    read(pool, agent, true).await.map(Proposal)
 }
 
 async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
@@ -236,11 +243,36 @@ fn since_epoch(time: SystemTime) -> Result<PgInterval, StoreError> {
     )
 }
 
-/// An insert that selected no agent wrote nothing.
-fn one_row(done: PgQueryResult, sought: &EntityUid) -> Result<(), StoreError> {
+/// An insert that selected no agent wrote nothing. `sought` is the agent it selected by.
+fn written(
+    done: Result<PgQueryResult, sqlx::Error>,
+    agent: &EntityUid,
+    sought: &EntityUid,
+) -> Result<(), StoreError> {
+    let done = done.map_err(|error| refusal(error, agent, sought))?;
     if done.rows_affected() == 1 {
         Ok(())
     } else {
         Err(StoreError::AgentUnknown(sought.to_string()))
+    }
+}
+
+/// Names the rule of the registry that a write broke.
+fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreError {
+    let constraint = error.as_database_error().and_then(|e| e.constraint());
+    let agent = agent.to_string();
+    match constraint {
+        Some("agent_uid_once") => StoreError::AgentTaken(agent),
+        Some("agent_uid_length") => StoreError::AgentUid(agent),
+        Some("agent_parent_is_active") => StoreError::AgentParentInactive(sought.to_string()),
+        Some("agent_expires_within_parent") => StoreError::AgentOutlivesParent(agent),
+        Some("agent_expires_after_creation") => StoreError::AgentExpired(agent),
+        Some("agent_depth_bounded") => StoreError::AgentTooDeep,
+        Some("agent_one_orchestrator") => StoreError::AgentSecondOrchestrator,
+        Some("agent_activation_of_a_proposal" | "agent_activation_once") => {
+            StoreError::AgentNotProposed(agent)
+        }
+        Some("agent_retirement_once") => StoreError::AgentRetired(agent),
+        _ => StoreError::Database(error),
     }
 }
