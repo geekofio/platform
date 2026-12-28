@@ -77,7 +77,7 @@ async fn every_hop_passes_the_url_checks() {
         assert_eq!(client.get(&url).await, Err(expected), "{target}");
     }
     let lookups = client.network.lookups.lock().unwrap().clone();
-    assert!(lookups.iter().all(|name| name == "a.test"), "{lookups:?}");
+    assert!(lookups.iter().all(|name| name == "a.test."), "{lookups:?}");
     assert!(
         client
             .get("https://a.test/to?https://b.test/")
@@ -90,7 +90,7 @@ async fn every_hop_passes_the_url_checks() {
 async fn every_hop_passes_the_address_policy() {
     let server = server().await;
     let client = resolving(&server, config(), AddressPolicy::public(), |name, _| {
-        let address = if name == "b.test" {
+        let address = if name == "b.test." {
             "169.254.169.254"
         } else {
             "93.184.215.14"

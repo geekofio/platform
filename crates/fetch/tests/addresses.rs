@@ -178,6 +178,19 @@ async fn the_next_checked_address_is_tried() {
 }
 
 #[tokio::test]
+async fn names_are_looked_up_rooted() {
+    let server = Server::start(|_| ok("page")).await;
+    let client = client(&server, config());
+    // The certificate names `a.test`, so verification does not see the dot.
+    assert!(client.get("https://a.test/").await.is_ok());
+    assert_eq!(
+        *client.network.lookups.lock().unwrap(),
+        ["a.test.", "a.test."]
+    );
+    assert!(server.seen().iter().all(|seen| seen.host == "a.test"));
+}
+
+#[tokio::test]
 async fn resolution_and_connection_failures_are_named() {
     let server = Server::start(|_| ok("page")).await;
     let nothing = resolving(&server, config(), AddressPolicy::public(), |_, _| vec![]);

@@ -92,8 +92,9 @@ impl Transport {
 
     /// Resolves once, checks every answer, and dials only the addresses that were checked.
     async fn connect(&self, host: &str) -> Result<TlsStream<TcpStream>, FetchError> {
+        // Rooted, so that no search domain is tried.
         let addresses = self
-            .resolve(host)
+            .resolve(&format!("{host}."))
             .await
             .map_err(|_| FetchError::Resolve(host.to_owned()))?;
         for &address in &addresses {
