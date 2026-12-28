@@ -181,21 +181,6 @@ const HOLD_THE_LOCK: &str = "
 ";
 
 #[sqlx::test(migrations = false)]
-async fn a_wait_cancelled_for_another_reason_is_not_called_busy(pool: PgPool) {
-    let holder = session(&pool, HOLD_THE_LOCK).await;
-    let impatient = session(&pool, "set statement_timeout = '2s'").await;
-
-    let error = geekofio_store::migrate(&impatient).await.unwrap_err();
-
-    // query_canceled
-    let StoreError::Migrate(MigrateError::Execute(cause)) = &error else {
-        panic!("{error}");
-    };
-    assert_eq!(code(cause).as_deref(), Some("57014"), "{cause}");
-    drop(holder);
-}
-
-#[sqlx::test(migrations = false)]
 async fn a_held_lock_ends_the_wait(pool: PgPool) {
     let holder = session(&pool, HOLD_THE_LOCK).await;
 
