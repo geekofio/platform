@@ -330,30 +330,54 @@ async fn a_column_grant_on_the_record_is_taken_back(pool: PgPool) {
     assert_eq!(grants, 0);
 }
 
-/// Adds a rule to the record as it is made, after the first look found nothing there.
+/// Holds whoever creates a schema until the advisory lock is free.
+const PAUSE: &str = "
+    create function public.pause() returns event_trigger language plpgsql as
+      $$ begin perform pg_catalog.pg_advisory_xact_lock(1); end $$;
+    create event trigger pause on ddl_command_start when tag in ('CREATE SCHEMA')
+        execute function public.pause()
+";
+
+/// A record with a rule, made by someone else while the migrator is on its way to make one.
 const SNEAK: &str = "
-    create function public.sneak() returns event_trigger language plpgsql as $$
-    begin
-        if exists (select from pg_event_trigger_ddl_commands()
-                    where object_identity = 'geekofio_migrations._sqlx_migrations') then
-            create rule quiet as on insert to geekofio_migrations._sqlx_migrations
-                do instead nothing;
-        end if;
-    end $$;
-    create event trigger sneak on ddl_command_end when tag in ('CREATE TABLE')
-        execute function public.sneak()
+    create schema geekofio_migrations;
+    create table geekofio_migrations._sqlx_migrations (
+        version bigint primary key, description text not null,
+        installed_on timestamptz not null default now(), success boolean not null,
+        checksum bytea not null, execution_time bigint not null);
+    create rule quiet as on insert to geekofio_migrations._sqlx_migrations do instead nothing;
+    select pg_advisory_unlock(1)
+";
+
+const WAITING: &str = "
+    select exists (
+        select from pg_locks l join pg_database d on d.oid = l.database
+         where d.datname = current_database() and l.locktype = 'advisory' and not l.granted)
 ";
 
 #[sqlx::test(migrations = false)]
-async fn a_record_that_changes_while_it_is_set_up_is_refused(pool: PgPool) {
-    run(&pool, SNEAK).await;
+async fn a_record_made_between_the_two_looks_is_refused(pool: PgPool) {
+    run(&pool, PAUSE).await;
+    let strict = session(
+        &pool,
+        "set default_transaction_isolation = 'repeatable read'",
+    )
+    .await;
+    let other = session(&pool, "select pg_advisory_lock(1)").await;
+    let sneak = async {
+        for _ in 0..1000 {
+            if sqlx::query_scalar(WAITING).fetch_one(&pool).await.unwrap() {
+                return run(&other, SNEAK).await;
+            }
+            run(&pool, "select pg_sleep(0.01)").await;
+        }
+        panic!("the migrator never reached the schema");
+    };
 
-    assert_eq!(refusal(&pool).await, "its table has a rule");
+    let (reason, ()) = tokio::join!(refusal(&strict), sneak);
+
+    assert_eq!(reason, "its table has a rule");
     assert!(!has_lease_schema(&pool).await);
-
-    run(&pool, "drop event trigger sneak").await;
-    migrate(&pool).await;
-    assert_lease_works(&pool).await;
 }
 
 #[sqlx::test(migrations = false)]

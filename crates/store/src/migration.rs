@@ -101,12 +101,16 @@ const REVOKE: &str = "
     $$
 ";
 
+// Under a stricter level the second look reuses the first one's snapshot of the catalogs.
+const ISOLATION: &str = "set default_transaction_isolation = 'read committed'";
+
 /// Creates the roles, tables and grants. Run it as the database's owner, with the right
 /// to create roles.
 pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     // Detached, so that the settings made here never reach another caller of the pool.
     let mut connection = pool.acquire().await?.detach();
     sqlx::query(PATH).execute(&mut connection).await?;
+    sqlx::query(ISOLATION).execute(&mut connection).await?;
     durable::session(&mut connection).await?;
     // Held until the connection closes, so two runs cannot set up the record at once.
     connection.lock().await?;
