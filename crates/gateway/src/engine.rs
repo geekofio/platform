@@ -1,8 +1,10 @@
+use std::collections::{BTreeSet, HashSet};
 use std::str::FromStr;
 use std::time::SystemTime;
 
 use cedar_policy::{
-    Authorizer, Context, Entities, EntityUid, PolicySet, Request, Schema, ValidationMode, Validator,
+    Authorizer, Context, Entities, EntityUid, Policy, PolicySet, Request, Schema, ValidationMode,
+    Validator,
 };
 
 use crate::presence::require_present;
@@ -16,7 +18,8 @@ pub struct ActionRequest<'a> {
     pub action: &'a EntityUid,
     pub resource: &'a EntityUid,
     pub context: &'a Context,
-    /// Must hold `chain`, `resource` and every entity they or `context` lead to, actions aside.
+    /// Must hold `chain`, `resource`, every entity the policies name and every entity
+    /// any of those or `context` lead to, actions aside.
     pub entities: &'a Entities,
     pub now: SystemTime,
     pub lease_expires_at: SystemTime,
@@ -26,21 +29,28 @@ pub struct Engine {
     schema: Schema,
     permitted: PolicySet,
     autonomous: PolicySet,
+    literals: BTreeSet<EntityUid>,
     authorizer: Authorizer,
 }
 
 impl Engine {
     /// Takes the schema and both policy sets in Cedar's text syntax.
     pub fn new(schema: &str, permitted: &str, autonomous: &str) -> Result<Self, EngineError> {
-        let (schema, _warnings) = Schema::from_cedarschema_str(schema)
+        let (schema, warnings) = Schema::from_cedarschema_str(schema)
             .map_err(|error| EngineError::Schema(Box::new(error)))?;
+        let warnings: Vec<_> = warnings.collect();
+        if !warnings.is_empty() {
+            return Err(EngineError::SchemaWarnings { warnings });
+        }
         let validator = Validator::new(schema.clone());
         let permitted = load(&validator, PolicySetName::Permitted, permitted)?;
         let autonomous = load(&validator, PolicySetName::Autonomous, autonomous)?;
+        let literals = entity_literals(&schema, [&permitted, &autonomous]);
         Ok(Self {
             schema,
             permitted,
             autonomous,
+            literals,
             authorizer: Authorizer::new(),
         })
     }
@@ -89,7 +99,11 @@ impl Engine {
                 },
             )?;
 
-        let roots = request.chain.iter().chain([request.resource]);
+        let roots = request
+            .chain
+            .iter()
+            .chain([request.resource])
+            .chain(&self.literals);
         require_present(&entities, request.context, roots.cloned())?;
 
         let mut refused = None;
@@ -151,6 +165,16 @@ impl Engine {
     }
 }
 
+/// Every entity the policies name, in a scope or a condition, apart from the schema's actions.
+fn entity_literals(schema: &Schema, sets: [&PolicySet; 2]) -> BTreeSet<EntityUid> {
+    let actions: HashSet<&EntityUid> = schema.actions().collect();
+    sets.into_iter()
+        .flat_map(PolicySet::policies)
+        .flat_map(Policy::entity_literals)
+        .filter(|uid| !actions.contains(uid))
+        .collect()
+}
+
 fn load(validator: &Validator, set: PolicySetName, source: &str) -> Result<PolicySet, EngineError> {
     let policies = PolicySet::from_str(source).map_err(|error| EngineError::Parse {
         set,
@@ -165,6 +189,10 @@ fn load(validator: &Validator, set: PolicySetName, source: &str) -> Result<Polic
             set,
             errors: result.validation_errors().cloned().collect(),
         });
+    }
+    let warnings: Vec<_> = result.validation_warnings().cloned().collect();
+    if !warnings.is_empty() {
+        return Err(EngineError::Warnings { set, warnings });
     }
     Ok(policies)
 }

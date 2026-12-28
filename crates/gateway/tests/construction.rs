@@ -1,3 +1,4 @@
+use geekofio_gateway::cedar_policy::{PolicySet, Schema, ValidationMode, Validator};
 use geekofio_gateway::{Engine, EngineError, PolicySetName};
 
 const SCHEMA: &str = r#"
@@ -20,6 +21,20 @@ fn build_with(set: PolicySetName, policies: &str) -> Option<EngineError> {
 fn rejects_a_schema_that_does_not_parse() {
     let error = Engine::new("entity", "", "").err();
     assert!(matches!(error, Some(EngineError::Schema(_))), "{error:?}");
+}
+
+#[test]
+fn rejects_a_schema_that_only_warns() {
+    let schema = format!("{SCHEMA} entity Long;");
+
+    let (_, warnings) = Schema::from_cedarschema_str(&schema).unwrap();
+    assert!(warnings.count() > 0);
+
+    let error = Engine::new(&schema, "", "").err();
+    assert!(
+        matches!(&error, Some(EngineError::SchemaWarnings { warnings }) if !warnings.is_empty()),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -70,6 +85,28 @@ fn rejects_a_policy_that_only_strict_validation_refuses() {
         let error = build_with(expected, policy);
         assert!(
             matches!(error, Some(EngineError::Validation { set, .. }) if set == expected),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_policy_that_only_warns() {
+    let policy = "forbid(principal, action, resource) when { principal is Repo };";
+
+    let (schema, _) = Schema::from_cedarschema_str(SCHEMA).unwrap();
+    let policies: PolicySet = policy.parse().unwrap();
+    let result = Validator::new(schema).validate(&policies, ValidationMode::Strict);
+    assert_eq!(result.validation_errors().count(), 0);
+    assert!(result.validation_warnings().count() > 0);
+
+    for expected in SETS {
+        let error = build_with(expected, policy);
+        assert!(
+            matches!(
+                &error,
+                Some(EngineError::Warnings { set, warnings }) if *set == expected && !warnings.is_empty()
+            ),
             "{error:?}"
         );
     }

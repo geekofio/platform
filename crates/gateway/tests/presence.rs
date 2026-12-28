@@ -98,6 +98,7 @@ fn missing_parent_group_denies_where_cedar_would_allow() {
     let mut case = Case::new(&["root"]);
     case.entities = store([
         entity(agent("root"), &[group("team")]),
+        entity(group("x"), &[]),
         entity(case.resource.clone(), &[]),
     ]);
 
@@ -127,6 +128,7 @@ fn missing_group_further_up_denies() {
     case.entities = store([
         entity(agent("root"), &[group("squad")]),
         entity(group("squad"), &[group("team")]),
+        entity(group("x"), &[]),
         entity(case.resource.clone(), &[]),
     ]);
     assert_eq!(case.decide(&engine), missing(group("team")));
@@ -164,6 +166,7 @@ fn reference_engine() -> Engine {
 
 fn owned_by_alice(rest: serde_json::Value) -> Entities {
     let mut all = vec![
+        json!({ "uid": { "type": "Group", "id": "x" }, "attrs": {}, "parents": [] }),
         json!({ "uid": { "type": "Agent", "id": "root" }, "attrs": {}, "parents": [] }),
         json!({
             "uid": { "type": "Repo", "id": "octo-org/example" },
@@ -222,6 +225,7 @@ fn missing_tag_entity_denies() {
     let mut case = Case::new(&["root"]);
     case.entities = Entities::from_json_value(
         json!([
+            { "uid": { "type": "Group", "id": "x" }, "attrs": {}, "parents": [] },
             { "uid": { "type": "Agent", "id": "root" }, "attrs": {}, "parents": [] },
             {
                 "uid": { "type": "Repo", "id": "octo-org/example" },
@@ -239,6 +243,11 @@ fn missing_tag_entity_denies() {
 #[test]
 fn missing_context_entity_denies() {
     let mut case = Case::new(&["root"]);
+    case.entities = store([
+        entity(agent("root"), &[]),
+        entity(group("x"), &[]),
+        entity(case.resource.clone(), &[]),
+    ]);
     case.context = Context::from_json_value(
         json!({ "reviews": [{ "by": { "__entity": { "type": "Agent", "id": "dave" } } }] }),
         None,
