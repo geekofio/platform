@@ -70,10 +70,10 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
     let gateway = &books.gateway;
     let parent = uid("Agent", "lead").to_string();
     let child = uid("Agent", "worker").to_string();
-    ledger::open_account(gateway, &parent, None).await.unwrap();
-    ledger::open_account(gateway, &child, Some(&parent))
-        .await
-        .unwrap();
+    register(&books.owner, &parent, None).await;
+    register(&books.owner, &child, Some(&parent)).await;
+    ledger::open_account(gateway, &parent).await.unwrap();
+    ledger::open_account(gateway, &child).await.unwrap();
     ledger::fund(&books.steward, &parent, cents(100), "month")
         .await
         .unwrap();

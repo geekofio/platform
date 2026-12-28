@@ -1,0 +1,246 @@
+//! Who each agent is, who made it, and whether it may still act.
+//!
+//! The database enforces the rules. An agent's row never changes.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
+use sqlx::PgPool;
+use sqlx::postgres::PgQueryResult;
+use sqlx::postgres::types::PgInterval;
+
+use crate::StoreError;
+use crate::time::interval;
+
+/// The most agents a chain can hold, the root included.
+pub const MAX_CHAIN: usize = 8;
+
+const AGENT_TYPE: &str = "Geekofio::Agent";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    pub uid: EntityUid,
+    pub orchestrator: bool,
+}
+
+/// An agent and all above it, read at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain(Vec<Agent>);
+
+impl Chain {
+    /// From the root down. Never empty.
+    pub fn agents(&self) -> &[Agent] {
+        &self.0
+    }
+
+    pub fn uids(&self) -> Vec<EntityUid> {
+        self.0.iter().map(|agent| agent.uid.clone()).collect()
+    }
+
+    /// Each agent as a Cedar entity whose parent is the one above it.
+    pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
+        let mut above = None;
+        let mut entities = Vec::with_capacity(self.0.len());
+        for agent in &self.0 {
+            let flag = RestrictedExpression::new_bool(agent.orchestrator);
+            let entity = Entity::new(
+                agent.uid.clone(),
+                HashMap::from([("orchestrator".to_owned(), flag)]),
+                above.iter().cloned().collect::<HashSet<_>>(),
+            )
+            .map_err(|_| StoreError::AgentUid(agent.uid.to_string()))?;
+            entities.push(entity);
+            above = Some(agent.uid.clone());
+        }
+        Ok(entities)
+    }
+}
+
+// Every function, operator and type is schema-qualified, so nothing planted on the search path
+// stands in for one.
+const CREATE_ROOT: &str = "
+    insert into geekofio.agent (uid, orchestrator, expires_at)
+    values ($1, $2, '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3)
+";
+
+const PROPOSE: &str = "
+    insert into geekofio.agent (uid, parent_id, expires_at)
+    select $1, p.id,
+           '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $2
+      from geekofio.agent p
+     where p.uid operator(pg_catalog.=) $3
+";
+
+const ACTIVATE: &str = "
+    insert into geekofio.agent_activation (agent_id)
+    select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
+";
+
+const RETIRE: &str = "
+    insert into geekofio.agent_retirement (agent_id)
+    select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
+";
+
+const LINE: &str = "
+    with recursive line as (
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, 1 as steps
+          from geekofio.agent a
+         where a.uid operator(pg_catalog.=) $1
+        union all
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at,
+               l.steps operator(pg_catalog.+) 1
+          from line l
+          join geekofio.agent a on a.id operator(pg_catalog.=) l.parent_id
+         where l.steps operator(pg_catalog.<) $2
+    )
+    select l.uid,
+           l.orchestrator,
+           l.parent_id is null as root,
+           l.parent_id is null or exists (
+               select from geekofio.agent_activation v
+                where v.agent_id operator(pg_catalog.=) l.id) as activated,
+           exists (
+               select from geekofio.agent_retirement r
+                where r.agent_id operator(pg_catalog.=) l.id) as retired,
+           l.expires_at operator(pg_catalog.>) pg_catalog.clock_timestamp() as unexpired
+      from line l
+     order by l.steps desc
+";
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    uid: String,
+    orchestrator: bool,
+    root: bool,
+    activated: bool,
+    retired: bool,
+    unexpired: bool,
+}
+
+/// Registers an agent with no parent. The pool must hold the steward's role.
+pub async fn create_root(
+    pool: &PgPool,
+    agent: &EntityUid,
+    orchestrator: bool,
+    expires_at: SystemTime,
+) -> Result<(), StoreError> {
+    let done = sqlx::query(CREATE_ROOT)
+        .bind(name(agent)?)
+        .bind(orchestrator)
+        .bind(since_epoch(expires_at)?)
+        .execute(pool)
+        .await?;
+    one_row(done, agent)
+}
+
+/// Registers a subordinate, which cannot act until `activate`.
+pub async fn propose_subordinate(
+    pool: &PgPool,
+    parent: &EntityUid,
+    agent: &EntityUid,
+    expires_at: SystemTime,
+) -> Result<(), StoreError> {
+    let done = sqlx::query(PROPOSE)
+        .bind(name(agent)?)
+        .bind(since_epoch(expires_at)?)
+        .bind(name(parent)?)
+        .execute(pool)
+        .await?;
+    one_row(done, parent)
+}
+
+pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
+    let done = sqlx::query(ACTIVATE)
+        .bind(name(agent)?)
+        .execute(pool)
+        .await?;
+    one_row(done, agent)
+}
+
+/// Retires an agent for good, and with it every agent below.
+pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
+    let done = sqlx::query(RETIRE).bind(name(agent)?).execute(pool).await?;
+    one_row(done, agent)
+}
+
+/// The chain of an agent that may act: it and all above it are active.
+pub async fn chain(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError> {
+    read(pool, agent, false).await
+}
+
+/// The chain that ends in a proposed subordinate, under agents that may act. It is for the
+/// resource of a request about the subordinate, never for the principals.
+pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError> {
+    read(pool, agent, true).await
+}
+
+async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
+    let rows: Vec<Row> = sqlx::query_as(LINE)
+        .bind(name(agent)?)
+        .bind(i32::try_from(MAX_CHAIN).map_err(|_| StoreError::AgentTooDeep)?)
+        .fetch_all(pool)
+        .await?;
+    match rows.first() {
+        None => return Err(StoreError::AgentUnknown(agent.to_string())),
+        Some(top) if !top.root && rows.len() >= MAX_CHAIN => return Err(StoreError::AgentTooDeep),
+        Some(top) if !top.root => return Err(StoreError::AgentOrphan(agent.to_string())),
+        Some(_) => {}
+    }
+    let last = rows.len().saturating_sub(1);
+    let mut agents = Vec::with_capacity(rows.len());
+    for (place, row) in rows.into_iter().enumerate() {
+        let awaited = proposed && place == last;
+        if row.retired {
+            return Err(StoreError::AgentRetired(row.uid));
+        }
+        if !row.unexpired {
+            return Err(StoreError::AgentExpired(row.uid));
+        }
+        if awaited && row.activated {
+            return Err(StoreError::AgentNotProposed(row.uid));
+        }
+        if !awaited && !row.activated {
+            return Err(StoreError::AgentProposed(row.uid));
+        }
+        agents.push(Agent {
+            uid: parse(row.uid)?,
+            orchestrator: row.orchestrator,
+        });
+    }
+    Ok(Chain(agents))
+}
+
+/// The text an agent is stored under.
+fn name(agent: &EntityUid) -> Result<String, StoreError> {
+    let text = agent.to_string();
+    if agent.type_name().to_string() == AGENT_TYPE {
+        Ok(text)
+    } else {
+        Err(StoreError::AgentUid(text))
+    }
+}
+
+/// Only the canonical spelling is read, so that no two rows name one agent.
+fn parse(stored: String) -> Result<EntityUid, StoreError> {
+    match stored.parse::<EntityUid>() {
+        Ok(uid) if name(&uid)? == stored => Ok(uid),
+        _ => Err(StoreError::AgentUid(stored)),
+    }
+}
+
+fn since_epoch(time: SystemTime) -> Result<PgInterval, StoreError> {
+    interval(
+        time.duration_since(UNIX_EPOCH)
+            .map_err(|_| StoreError::Period)?,
+    )
+}
+
+/// An insert that selected no agent wrote nothing.
+fn one_row(done: PgQueryResult, sought: &EntityUid) -> Result<(), StoreError> {
+    if done.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::AgentUnknown(sought.to_string()))
+    }
+}

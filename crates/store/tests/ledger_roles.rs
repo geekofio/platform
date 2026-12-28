@@ -315,6 +315,15 @@ async fn the_triggers_fire_for_a_replica_session(pool: PgPool) {
         "insert into geekofio.ledger_account (agent_uid, parent_id) values ('x', {})",
         id("funding")
     );
+    let registry = Some("ledger_account_follows_the_registry");
+    register(&books.owner, "x", None).await;
+    refused(&gateway, under_funding.clone(), CHECK_VIOLATION, registry).await;
+    // With the registry's check out of the way, the route still holds.
+    ok(
+        &books.owner,
+        "alter table geekofio.ledger_account disable trigger agent_ledger_account",
+    )
+    .await;
     ok(&gateway, under_funding).await;
     for (kind, from, to) in [("delegate", "funding", "x"), ("return", "x", "funding")] {
         let sql = insert(kind, from, to, "1");

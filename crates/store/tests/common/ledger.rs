@@ -45,13 +45,32 @@ pub async fn tree(pool: PgPool) -> Books {
         ("c", Some("root")),
         ("other", None),
     ] {
-        ledger::open_account(&gateway, agent, parent).await.unwrap();
+        register(&pool, agent, parent).await;
+        ledger::open_account(&gateway, agent).await.unwrap();
     }
     Books {
         owner: pool,
         gateway,
         steward,
     }
+}
+
+/// Registers an active agent under a registered one, as the database's owner.
+pub async fn register(owner: &PgPool, agent: &str, parent: Option<&str>) {
+    let expires = "now() + interval '1 day'";
+    let Some(parent) = parent else {
+        let root =
+            format!("insert into geekofio.agent (uid, expires_at) values ('{agent}', {expires})");
+        return ok(owner, root).await;
+    };
+    // A child of the same transaction time cannot outlive its parent.
+    let child = format!(
+        "insert into geekofio.agent (uid, parent_id, expires_at)
+         select '{agent}', id, expires_at from geekofio.agent where uid = '{parent}';
+         insert into geekofio.agent_activation (agent_id)
+         select id from geekofio.agent where uid = '{agent}'"
+    );
+    ok(owner, child).await;
 }
 
 /// `tree`, with 100 cents held by `root`.

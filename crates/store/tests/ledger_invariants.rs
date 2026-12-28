@@ -293,6 +293,7 @@ async fn nothing_real_can_be_recorded(pool: PgPool) {
         denied(role, real("false")).await;
         denied(role, account("false")).await;
     }
+    register(&books.owner, "real", None).await;
     for (sql, constraint) in [
         (real("false"), "ledger_transaction_simulated"),
         (account("false"), "ledger_account_simulated"),
@@ -309,6 +310,7 @@ async fn nothing_real_can_be_recorded(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn accounts_form_a_tree_of_agents(pool: PgPool) {
     let books = tree(pool).await;
+    register(&books.owner, "x", Some("c")).await;
     let under = |uid: &str, parent: &str| {
         format!(
             "insert into geekofio.ledger_account (agent_uid, parent_id) values ('{uid}', {parent})"

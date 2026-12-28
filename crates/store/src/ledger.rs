@@ -18,6 +18,8 @@ pub enum LedgerError {
     WouldOverdraw,
     #[error("no such account")]
     UnknownAccount,
+    #[error("the agent is not registered")]
+    Unregistered,
     #[error("an amount must be at least one cent")]
     NotPositive,
     #[error("the time is outside the range the ledger can search")]
@@ -31,6 +33,8 @@ impl From<sqlx::Error> for LedgerError {
         let constraint = error.as_database_error().and_then(|e| e.constraint());
         match constraint {
             Some("ledger_account_balance_not_negative") => Self::WouldOverdraw,
+            // Through `open_account`, only a parent with no account breaks this.
+            Some("ledger_account_follows_the_registry") => Self::UnknownAccount,
             _ => Self::Database(error),
         }
     }
@@ -76,14 +80,13 @@ impl<'a> Account<'a> {
 
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
-const OPEN_ROOT: &str = "
-    insert into geekofio.ledger_account (agent_uid) values ($1)
-";
-
-const OPEN_CHILD: &str = "
+const OPEN: &str = "
     insert into geekofio.ledger_account (agent_uid, parent_id)
-    select $1, p.id from geekofio.ledger_account p
-     where p.agent_uid operator(pg_catalog.=) $2
+    select a.uid, l.id
+      from geekofio.agent a
+      left join geekofio.agent p on p.id operator(pg_catalog.=) a.parent_id
+      left join geekofio.ledger_account l on l.agent_uid operator(pg_catalog.=) p.uid
+     where a.uid operator(pg_catalog.=) $1
 ";
 
 const RECORD: &str = "
@@ -115,17 +118,19 @@ const SPENT_SINCE: &str = "
            is not false
 ";
 
-/// Opens an empty budget account for an agent. Only a `None` parent makes a root agent.
-pub async fn open_account(
-    pool: &PgPool,
-    agent: &str,
-    parent: Option<&str>,
-) -> Result<(), LedgerError> {
-    let query = match parent {
-        None => sqlx::query(OPEN_ROOT).bind(agent),
-        Some(parent) => sqlx::query(OPEN_CHILD).bind(agent).bind(parent),
-    };
-    write(pool, query).await
+/// Opens an empty budget account for a registered agent, under the account of its parent in
+/// the registry. The parent's account is opened first.
+pub async fn open_account(pool: &PgPool, agent: &str) -> Result<(), LedgerError> {
+    let mut transaction = durable::begin(pool).await?;
+    let done = sqlx::query(OPEN)
+        .bind(agent)
+        .execute(&mut *transaction)
+        .await?;
+    if done.rows_affected() != 1 {
+        return Err(LedgerError::Unregistered);
+    }
+    transaction.commit().await?;
+    Ok(())
 }
 
 /// Moves the steward's money to a root agent. The pool must hold the steward's role.

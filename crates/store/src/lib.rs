@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod agents;
 pub mod approval;
 pub mod audit;
 mod context;

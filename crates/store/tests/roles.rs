@@ -124,6 +124,11 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     assert_eq!(
         grants,
         [
+            grant("geekofio_gateway", "INSERT", "agent.expires_at"),
+            grant("geekofio_gateway", "INSERT", "agent.parent_id"),
+            grant("geekofio_gateway", "INSERT", "agent.uid"),
+            grant("geekofio_gateway", "INSERT", "agent_activation.agent_id"),
+            grant("geekofio_gateway", "INSERT", "agent_retirement.agent_id"),
             grant("geekofio_gateway", "INSERT", "approval_request.action"),
             grant("geekofio_gateway", "INSERT", "approval_request.chain"),
             grant("geekofio_gateway", "INSERT", "approval_request.context"),
@@ -151,6 +156,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "INSERT",
                 "ledger_transaction.to_account_id"
             ),
+            grant("geekofio_gateway", "SELECT", "agent.*"),
+            grant("geekofio_gateway", "SELECT", "agent_activation.*"),
+            grant("geekofio_gateway", "SELECT", "agent_retirement.*"),
             grant("geekofio_gateway", "SELECT", "approval_decision.*"),
             grant("geekofio_gateway", "SELECT", "approval_request.*"),
             grant("geekofio_gateway", "SELECT", "approval_use.*"),
@@ -159,6 +167,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
+            grant("geekofio_steward", "INSERT", "agent.expires_at"),
+            grant("geekofio_steward", "INSERT", "agent.orchestrator"),
+            grant("geekofio_steward", "INSERT", "agent.uid"),
             grant("geekofio_steward", "INSERT", "approval_decision.approved"),
             grant("geekofio_steward", "INSERT", "approval_decision.digest"),
             grant("geekofio_steward", "INSERT", "approval_decision.request_id"),
@@ -180,6 +191,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "ledger_transaction.to_account_id"
             ),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
+            grant("geekofio_steward", "SELECT", "agent.*"),
+            grant("geekofio_steward", "SELECT", "agent_activation.*"),
+            grant("geekofio_steward", "SELECT", "agent_retirement.*"),
             grant("geekofio_steward", "SELECT", "approval_decision.*"),
             grant("geekofio_steward", "SELECT", "approval_request.*"),
             grant("geekofio_steward", "SELECT", "approval_use.*"),

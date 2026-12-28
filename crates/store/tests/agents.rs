@@ -1,0 +1,349 @@
+//! The Rust API, and the readers that refuse rather than guess.
+
+#[path = "common/agents.rs"]
+mod agent;
+#[path = "common/ledger.rs"]
+mod books;
+mod common;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use agent::*;
+use books::*;
+use common::{code, session};
+use geekofio_gateway::cedar_policy::EntityUid;
+use geekofio_store::StoreError;
+use geekofio_store::agents::{self, Agent, Chain, MAX_CHAIN};
+use sqlx::PgPool;
+
+fn links(chain: &Chain) -> Vec<(EntityUid, bool)> {
+    chain
+        .agents()
+        .iter()
+        .map(|agent| (agent.uid.clone(), agent.orchestrator))
+        .collect()
+}
+
+macro_rules! refuses {
+    ($result:expr, $pattern:pat) => {{
+        let result = $result;
+        assert!(matches!(result, Err($pattern)), "{result:?}");
+    }};
+}
+
+macro_rules! names {
+    ($result:expr, $variant:ident, $name:expr) => {{
+        match $result {
+            Err(StoreError::$variant(named)) => assert_eq!(named, text($name)),
+            other => panic!("{other:?}"),
+        }
+    }};
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_chain_runs_from_the_root_down_with_each_flag(pool: PgPool) {
+    let books = org(pool).await;
+
+    for role in [&books.gateway, &books.steward] {
+        let chain = agents::chain(role, &uid("worker")).await.unwrap();
+        assert_eq!(
+            links(&chain),
+            [
+                (uid("boss"), true),
+                (uid("lead"), false),
+                (uid("worker"), false)
+            ]
+        );
+        assert_eq!(chain.uids(), [uid("boss"), uid("lead"), uid("worker")]);
+    }
+    let root = agents::chain(&books.gateway, &uid("other")).await.unwrap();
+    assert_eq!(
+        root.agents(),
+        [Agent {
+            uid: uid("other"),
+            orchestrator: false
+        }]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_acts_only_once_activated_and_until_retired(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, new, lead) = (&books.gateway, uid("new"), uid("lead"));
+
+    names!(agents::chain(gateway, &new).await, AgentUnknown, "new");
+    agents::propose_subordinate(gateway, &lead, &new, tomorrow() - Duration::from_secs(60))
+        .await
+        .unwrap();
+    names!(agents::chain(gateway, &new).await, AgentProposed, "new");
+    let proposal = agents::proposal(gateway, &new).await.unwrap();
+    assert_eq!(proposal.uids(), [uid("boss"), lead.clone(), new.clone()]);
+
+    agents::activate(gateway, &new).await.unwrap();
+    let chain = agents::chain(gateway, &new).await.unwrap();
+    assert_eq!(chain, proposal);
+    names!(
+        agents::proposal(gateway, &new).await,
+        AgentNotProposed,
+        "new"
+    );
+    names!(
+        agents::proposal(gateway, &uid("other")).await,
+        AgentNotProposed,
+        "other"
+    );
+
+    agents::retire(gateway, &new).await.unwrap();
+    names!(agents::chain(gateway, &new).await, AgentRetired, "new");
+    names!(agents::proposal(gateway, &new).await, AgentRetired, "new");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retired_or_proposed_ancestor_stops_everyone_below(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, worker) = (&books.gateway, uid("worker"));
+    ok(gateway, child("pending", "worker")).await;
+
+    tamper(
+        &books.owner,
+        &format!(
+            "delete from geekofio.agent_activation where agent_id = {}",
+            agent_id("lead")
+        ),
+    )
+    .await;
+    names!(agents::chain(gateway, &worker).await, AgentProposed, "lead");
+    names!(
+        agents::proposal(gateway, &uid("pending")).await,
+        AgentProposed,
+        "lead"
+    );
+    ok(&books.owner, activation("lead")).await;
+    agents::chain(gateway, &worker).await.unwrap();
+    agents::proposal(gateway, &uid("pending")).await.unwrap();
+
+    agents::retire(gateway, &uid("lead")).await.unwrap();
+    names!(agents::chain(gateway, &worker).await, AgentRetired, "lead");
+    names!(
+        agents::proposal(gateway, &uid("pending")).await,
+        AgentRetired,
+        "lead"
+    );
+    agents::chain(gateway, &uid("peer")).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn expiry_is_judged_by_the_databases_clock(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, boss, worker) = (&books.gateway, uid("boss"), uid("worker"));
+    let soon = SystemTime::now() + Duration::from_secs(2);
+    agents::propose_subordinate(gateway, &worker, &uid("brief"), soon)
+        .await
+        .unwrap();
+    agents::activate(gateway, &uid("brief")).await.unwrap();
+    agents::chain(gateway, &uid("brief")).await.unwrap();
+    ok(&books.owner, "select pg_sleep(2.1)").await;
+    names!(
+        agents::chain(gateway, &uid("brief")).await,
+        AgentExpired,
+        "brief"
+    );
+    agents::chain(gateway, &worker).await.unwrap();
+
+    // An ancestor that expired alone, which the triggers never write.
+    tamper(
+        &books.owner,
+        &format!(
+            "update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+              where id = {}",
+            agent_id("boss")
+        ),
+    )
+    .await;
+    names!(agents::chain(gateway, &worker).await, AgentExpired, "boss");
+    names!(agents::chain(gateway, &boss).await, AgentExpired, "boss");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_chain_past_the_limit_is_refused(pool: PgPool) {
+    let books = empty(pool).await;
+    ok(
+        &books.steward,
+        root("0", false, "now() + interval '1 hour'"),
+    )
+    .await;
+    for depth in 1..MAX_CHAIN {
+        join(&books.gateway, &(depth - 1).to_string(), &depth.to_string()).await;
+    }
+    let deepest = uid(&(MAX_CHAIN - 1).to_string());
+    let chain = agents::chain(&books.gateway, &deepest).await.unwrap();
+    assert_eq!(chain.agents().len(), MAX_CHAIN);
+
+    tamper(
+        &books.owner,
+        &format!(
+            "alter table geekofio.agent drop constraint agent_depth_bounded;
+             insert into geekofio.agent (uid, parent_id, depth, expires_at)
+             select '{}', id, 8, expires_at from geekofio.agent where uid = '{}';
+             insert into geekofio.agent_activation (agent_id) values ({})",
+            text("8"),
+            text("7"),
+            agent_id("8")
+        ),
+    )
+    .await;
+    refuses!(
+        agents::chain(&books.gateway, &uid("8")).await,
+        StoreError::AgentTooDeep
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_damaged_registry_is_refused_and_not_guessed_at(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, worker) = (&books.gateway, uid("worker"));
+
+    let set = |change: &str, name: &str| {
+        format!(
+            "update geekofio.agent set {change} where uid = '{}'",
+            text(name)
+        )
+    };
+    // A cycle ends at the depth bound.
+    tamper(
+        &books.owner,
+        &format!(
+            "alter table geekofio.agent drop constraint agent_parent_is_older;
+             alter table geekofio.agent drop constraint agent_only_a_root_is_at_depth_0;
+             alter table geekofio.agent drop constraint agent_orchestrator_is_a_root;
+             {}",
+            set(&format!("parent_id = {}", agent_id("worker")), "boss")
+        ),
+    )
+    .await;
+    refuses!(
+        agents::chain(gateway, &worker).await,
+        StoreError::AgentTooDeep
+    );
+
+    tamper(
+        &books.owner,
+        &format!(
+            "alter table geekofio.agent drop constraint agent_parent_is_registered;
+             {}",
+            set("parent_id = 999", "boss")
+        ),
+    )
+    .await;
+    names!(agents::chain(gateway, &worker).await, AgentOrphan, "worker");
+
+    tamper(&books.owner, &set("parent_id = null", "boss")).await;
+    agents::chain(gateway, &worker).await.unwrap();
+
+    tamper(
+        &books.owner,
+        &format!(
+            "alter table geekofio.agent alter column orchestrator drop not null;
+             {}",
+            set("orchestrator = null", "boss")
+        ),
+    )
+    .await;
+    refuses!(
+        agents::chain(gateway, &worker).await,
+        StoreError::Database(sqlx::Error::ColumnDecode { .. })
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_the_canonical_spelling_of_an_agent_is_read(pool: PgPool) {
+    let books = org(pool).await;
+    for spelling in [
+        r#"Geekofio :: Agent :: "lead""#,
+        r#"Geekofio::Finding::"lead""#,
+        "lead",
+    ] {
+        tamper(
+            &books.owner,
+            &format!(
+                "update geekofio.agent set uid = '{spelling}'
+                  where id = (select parent_id from geekofio.agent where uid = '{}')",
+                text("worker")
+            ),
+        )
+        .await;
+        match agents::chain(&books.gateway, &uid("worker")).await {
+            Err(StoreError::AgentUid(named)) => assert_eq!(named, spelling),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unusual_id_reads_back_as_itself(pool: PgPool) {
+    let books = empty(pool).await;
+    let odd: EntityUid = geekofio_gateway::cedar_policy::EntityUid::from_type_name_and_id(
+        "Geekofio::Agent".parse().unwrap(),
+        geekofio_gateway::cedar_policy::EntityId::new("a \"b\" \\ \n \0 é '"),
+    );
+    agents::create_root(&books.steward, &odd, false, tomorrow())
+        .await
+        .unwrap();
+
+    let chain = agents::chain(&books.gateway, &odd).await.unwrap();
+    assert_eq!(chain.uids(), [odd]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_write_that_names_no_agent_is_an_error(pool: PgPool) {
+    let books = org(pool).await;
+    let (gateway, ghost) = (&books.gateway, uid("ghost"));
+    let finding: EntityUid = r#"Geekofio::Finding::"f""#.parse().unwrap();
+
+    names!(
+        agents::propose_subordinate(gateway, &ghost, &uid("x"), tomorrow()).await,
+        AgentUnknown,
+        "ghost"
+    );
+    names!(
+        agents::activate(gateway, &ghost).await,
+        AgentUnknown,
+        "ghost"
+    );
+    names!(agents::retire(gateway, &ghost).await, AgentUnknown, "ghost");
+    for result in [
+        agents::create_root(&books.steward, &finding, false, tomorrow()).await,
+        agents::propose_subordinate(gateway, &uid("lead"), &finding, tomorrow()).await,
+        agents::propose_subordinate(gateway, &finding, &uid("x"), tomorrow()).await,
+        agents::activate(gateway, &finding).await,
+        agents::retire(gateway, &finding).await,
+        agents::chain(gateway, &finding).await.map(drop),
+        agents::proposal(gateway, &finding).await.map(drop),
+    ] {
+        refuses!(result, StoreError::AgentUid(_));
+    }
+    let before_1970 = UNIX_EPOCH - Duration::from_secs(1);
+    refuses!(
+        agents::create_root(&books.steward, &uid("x"), false, before_1970).await,
+        StoreError::Period
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_reader_with_no_tables_or_no_grant_gets_an_error(pool: PgPool) {
+    let state = |result: Result<Chain, StoreError>| match result {
+        Err(StoreError::Database(error)) => code(&error),
+        other => panic!("{other:?}"),
+    };
+    // undefined_table
+    assert_eq!(
+        state(agents::chain(&pool, &uid("a")).await).as_deref(),
+        Some("42P01")
+    );
+    let books = org(pool).await;
+    let stranger = session(&books.owner, "set role pg_monitor").await;
+    assert_eq!(
+        state(agents::chain(&stranger, &uid("lead")).await).as_deref(),
+        Some(PERMISSION_DENIED)
+    );
+}
