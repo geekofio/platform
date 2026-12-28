@@ -1,4 +1,4 @@
-//! What the migration refuses to build on, and what it cannot be steered by.
+//! Migration refusals and planted names.
 
 mod common;
 
@@ -24,6 +24,8 @@ const PLANTED: &str = "
     create function public.planted() returns boolean language plpgsql as
       $$ begin raise exception 'a planted name was used'; end $$;
     create function public.quote_ident(name) returns text language sql as
+      $$ select public.planted()::text $$;
+    create function public.quote_ident(text) returns text language sql as
       $$ select public.planted()::text $$;
     create function public.format(text, text) returns text language sql as
       $$ select public.planted()::text $$;
@@ -62,6 +64,7 @@ const PLANTED: &str = "
     create domain public.text as pg_catalog.text check (false);
     create domain public.int8 as pg_catalog.int8 check (false);
     create domain public.timestamptz as pg_catalog.timestamptz check (false);
+    create domain public.oid as pg_catalog.oid check (false);
     create domain public.regclass as pg_catalog.regclass check (false);
     create table public.pg_roles ();
     create table public.pg_class ();
