@@ -165,3 +165,15 @@ impl Transport {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Transport, system_roots};
+    use crate::AddressPolicy;
+
+    #[test]
+    fn the_shipped_transport_dials_the_https_port() {
+        let transport = Transport::new(AddressPolicy::public(), system_roots()).unwrap();
+        assert_eq!(transport.port(), 443);
+    }
+}
