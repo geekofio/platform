@@ -69,8 +69,7 @@ $$;
 
 create trigger approval_decision_in_time before insert on geekofio.approval_decision
     for each row execute function geekofio.approval_decision_in_time();
--- An insert can wait on another transaction's row after the trigger above has passed, so
--- the same function runs again at commit.
+-- Runs again at commit, after any wait. `set constraints all immediate` moves it to the insert.
 create constraint trigger approval_decision_still_in_time after insert
     on geekofio.approval_decision deferrable initially deferred
     for each row execute function geekofio.approval_decision_in_time();
@@ -97,6 +96,7 @@ $$;
 
 create trigger approval_use_allowed before insert on geekofio.approval_use
     for each row execute function geekofio.approval_use_allowed();
+-- Runs again at commit, after any wait. `set constraints all immediate` moves it to the insert.
 create constraint trigger approval_use_still_allowed after insert
     on geekofio.approval_use deferrable initially deferred
     for each row execute function geekofio.approval_use_allowed();
