@@ -34,9 +34,18 @@ pub(crate) fn printable(text: &str) -> String {
 }
 
 /// [`printable`], with each backslash doubled so that no two strings read the same. Letters
-/// outside ASCII are escaped too, so none passes for another.
+/// outside ASCII are escaped, so none passes for another, and so are the spaces at either end,
+/// which would not be seen.
 pub(crate) fn escape(text: &str) -> String {
-    printable(&text.replace('\\', r"\\"))
+    let inner = text.trim_matches(' ');
+    let leading = text.len() - text.trim_start_matches(' ').len();
+    let trailing = text.len() - leading - inner.len();
+    format!(
+        "{}{}{}",
+        r"\u{20}".repeat(leading),
+        printable(&inner.replace('\\', r"\\")),
+        r"\u{20}".repeat(trailing)
+    )
 }
 
 /// Writes an escaped value beside its label, wrapped, each line behind a `| `. With a limit,
@@ -107,7 +116,9 @@ mod tests {
 
     #[test]
     fn only_printable_ascii_stands_for_itself() {
-        assert_eq!(escape(" az~\""), " az~\"");
+        assert_eq!(escape("a z~\""), "a z~\"");
+        assert_eq!(escape("  a b "), r"\u{20}\u{20}a b\u{20}");
+        assert_eq!(escape("  "), r"\u{20}\u{20}");
         assert_eq!(
             escape("\u{1f}\u{7f}\u{9b}\u{202e}\u{200b}\u{2028}é\n"),
             r"\u{1f}\u{7f}\u{9b}\u{202e}\u{200b}\u{2028}\u{e9}\u{a}"

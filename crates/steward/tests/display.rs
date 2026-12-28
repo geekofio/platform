@@ -88,6 +88,8 @@ async fn what_differs_reads_differently(pool: PgPool) {
         "p\u{430}y",
         r"pa\u{200b}y",
         "pay ",
+        "pay  ",
+        " pay",
     ];
     for spelling in spellings {
         planted(&pool, &[spelling], spelling, spelling, spelling).await;
@@ -97,8 +99,9 @@ async fn what_differs_reads_differently(pool: PgPool) {
         let out = done(&pool, &["show", &id.to_string()]).await;
         assert_clean(&out);
         let fields = ["chain", "action", "resource", "context"].map(|label| joined(&out, label));
+        // As the eye reads it, where a space at the end of a line is not there.
         for (place, field) in fields.into_iter().enumerate() {
-            assert!(seen.insert((place, field)), "{out}");
+            assert!(seen.insert((place, field.trim().to_owned())), "{out}");
         }
     }
 }
