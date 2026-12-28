@@ -2,8 +2,9 @@
 
 mod common;
 
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{Bundle, Server, hooked, ok};
@@ -17,7 +18,7 @@ fn authority() -> String {
         .pem()
 }
 
-fn refusal(path: &std::path::Path) -> Option<ConfigError> {
+fn refusal(path: &Path) -> Option<ConfigError> {
     Fetcher::new(Config::new(["a.test"], path)).err()
 }
 
@@ -126,6 +127,27 @@ fn a_bundle_that_cannot_be_read_is_refused() {
             "{path:?}: {error:?}"
         );
     }
+}
+
+// The gateway is configured with its host's bundle, so a stock one has to load whole.
+#[test]
+fn the_host_system_bundle_loads() {
+    let found = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).exists());
+    let Some(path) = found else {
+        assert_ne!(std::env::consts::OS, "linux", "no system bundle found");
+        return;
+    };
+    let fetcher = Fetcher::new(Config::new(["a.test"], path)).unwrap();
+    let count = fetcher.trust_anchors();
+    // Written past the harness's capture, so that a passing run shows it.
+    writeln!(std::io::stdout(), "{path}: {count} trust anchors").unwrap();
+    assert!(count > 50, "{path}: {count}");
 }
 
 const PORT: &str = "GEEKOFIO_TEST_PORT";
