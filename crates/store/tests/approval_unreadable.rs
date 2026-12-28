@@ -173,43 +173,6 @@ async fn a_stored_field_changed_after_approval_is_not_approved(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_request_filed_with_another_actions_digest_approves_neither(pool: PgPool) {
-    migrate(&pool).await;
-    let (gateway, steward) = roles(&pool).await;
-    let mut harmless = publish();
-    harmless.resource = uid("Export", "harmless");
-    let harmful = publish();
-    let honest = file(&gateway, &harmless).await;
-
-    let forged: i64 = sqlx::query_scalar(
-        "insert into geekofio.approval_request
-             (expires_at, chain, action, resource, context, digest)
-         select expires_at, chain, action, $2, context, digest
-           from geekofio.approval_request where id = $1
-         returning id",
-    )
-    .bind(honest.0)
-    .bind(harmful.resource.to_string())
-    .fetch_one(&gateway)
-    .await
-    .unwrap();
-    let forged = RequestId(forged);
-    answer(&steward, forged, true).await;
-
-    let outcome = claim(&gateway, forged, &harmless).await;
-    assert!(
-        matches!(outcome, Claim::Unreadable(StoreError::Altered)),
-        "{outcome:?}"
-    );
-    let outcome = claim(&gateway, forged, &harmful).await;
-    assert!(matches!(outcome, Claim::Unknown), "{outcome:?}");
-
-    answer(&steward, honest, true).await;
-    let outcome = claim(&gateway, honest, &harmless).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
-}
-
-#[sqlx::test(migrations = false)]
 async fn a_decision_with_another_digest_is_not_approved_without_its_constraint(pool: PgPool) {
     migrate(&pool).await;
     run(

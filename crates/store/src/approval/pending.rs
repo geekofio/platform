@@ -1,0 +1,100 @@
+//! What the steward is shown.
+
+use std::time::SystemTime;
+
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
+
+use super::{RequestId, stored};
+use crate::StoreError;
+use crate::time::from_micros;
+
+/// A request as the database holds it.
+#[derive(Debug)]
+pub struct Filed {
+    pub id: RequestId,
+    pub requested_at: SystemTime,
+    pub expires_at: SystemTime,
+    pub chain: Vec<String>,
+    pub action: String,
+    pub resource: String,
+    /// The context as JSON.
+    pub context: String,
+    /// What to hand back to `decide`.
+    pub digest: [u8; 32],
+}
+
+/// A request waiting for the steward.
+#[derive(Debug)]
+pub enum Pending {
+    Intact(Filed),
+    /// The fields are not what the digest was taken of, so `decide` refuses it.
+    Altered(Filed),
+    Unreadable(RequestId, StoreError),
+}
+
+// Times travel as text, because one the microsecond count cannot hold would fail the whole
+// list as an `int8`.
+const PENDING: &str = "
+    select
+        r.id,
+        pg_catalog.trunc(pg_catalog.extract('epoch', r.requested_at)
+            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.text,
+        pg_catalog.trunc(pg_catalog.extract('epoch', r.expires_at)
+            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.text,
+        r.chain, r.action, r.resource, r.context::pg_catalog.text, r.digest
+      from geekofio.approval_request r
+     where r.expires_at operator(pg_catalog.>) pg_catalog.clock_timestamp()
+       and not exists (
+           select from geekofio.approval_decision d
+            where d.request_id operator(pg_catalog.=) r.id)
+     order by r.id
+";
+
+/// The requests that are undecided and not expired, oldest first. A row that cannot be read
+/// takes its own place in the list.
+pub async fn pending(pool: &PgPool) -> Result<Vec<Pending>, StoreError> {
+    let rows = sqlx::query(PENDING).fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id = RequestId(row.try_get(0)?);
+            Ok(read(id, row).unwrap_or_else(|error| Pending::Unreadable(id, error)))
+        })
+        .collect()
+}
+
+fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
+    let time = |column| -> Result<SystemTime, StoreError> {
+        let micros: String = row.try_get(column)?;
+        micros
+            .parse()
+            .ok()
+            .and_then(from_micros)
+            .ok_or(StoreError::Time)
+    };
+    let filed = Filed {
+        id,
+        requested_at: time(1)?,
+        expires_at: time(2)?,
+        chain: row.try_get(3)?,
+        action: row.try_get(4)?,
+        resource: row.try_get(5)?,
+        context: row.try_get(6)?,
+        digest: row
+            .try_get::<Vec<u8>, _>(7)?
+            .try_into()
+            .map_err(|_| StoreError::Altered)?,
+    };
+    let rehashed = stored(
+        filed.chain.clone(),
+        filed.action.clone(),
+        filed.resource.clone(),
+        &filed.context,
+    )?
+    .digest();
+    Ok(if rehashed == filed.digest {
+        Pending::Intact(filed)
+    } else {
+        Pending::Altered(filed)
+    })
+}

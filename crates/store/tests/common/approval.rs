@@ -1,6 +1,6 @@
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use geekofio_store::StoreError;
-use geekofio_store::approval::{self, Claim, Proposal, RequestId};
+use geekofio_store::approval::{self, Claim, Filed, Pending, Proposal, RequestId};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -61,9 +61,25 @@ pub async fn file(pool: &PgPool, action: &Action) -> RequestId {
         .unwrap()
 }
 
-pub async fn digest_of(pool: &PgPool, id: RequestId) -> [u8; 32] {
+/// The pending requests, all of them intact.
+pub async fn intact(pool: &PgPool) -> Vec<Filed> {
     let pending = approval::pending(pool).await.unwrap();
-    pending.iter().find(|p| p.id == id).unwrap().digest
+    pending
+        .into_iter()
+        .map(|pending| match pending {
+            Pending::Intact(filed) => filed,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+pub async fn digest_of(pool: &PgPool, id: RequestId) -> [u8; 32] {
+    intact(pool)
+        .await
+        .iter()
+        .find(|filed| filed.id == id)
+        .unwrap()
+        .digest
 }
 
 pub async fn answer(pool: &PgPool, id: RequestId, approved: bool) {

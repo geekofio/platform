@@ -58,7 +58,7 @@ async fn the_charter_asks_for_approval_and_one_approval_is_one_use(pool: PgPool)
         context: &context,
     };
     let id = approval::request(&gateway, &proposal, DAY).await.unwrap();
-    let waiting = approval::pending(&steward).await.unwrap();
+    let waiting = intact(&steward).await;
     assert_eq!(waiting.len(), 1);
     approval::decide(&steward, id, true, &waiting[0].digest)
         .await
@@ -82,7 +82,7 @@ async fn the_steward_is_shown_what_was_filed(pool: PgPool) {
     let first = file(&gateway, &publish()).await;
     let second = file(&gateway, &publish()).await;
 
-    let waiting = approval::pending(&steward).await.unwrap();
+    let waiting = intact(&steward).await;
     let ids: Vec<_> = waiting.iter().map(|p| p.id).collect();
     assert_eq!(ids, [first, second]);
     let shown = &waiting[0];
@@ -113,10 +113,10 @@ async fn the_steward_is_shown_what_was_filed(pool: PgPool) {
     assert_eq!(shown.digest, waiting[1].digest);
 
     answer(&steward, first, false).await;
-    let left = approval::pending(&steward).await.unwrap();
+    let left = intact(&steward).await;
     assert_eq!(left.iter().map(|p| p.id).collect::<Vec<_>>(), [second]);
     expire(&pool, second).await;
-    assert!(approval::pending(&steward).await.unwrap().is_empty());
+    assert!(intact(&steward).await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]

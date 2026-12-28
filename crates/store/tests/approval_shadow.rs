@@ -18,6 +18,8 @@ const PLANTED: &str = "
       $$ select case when public.planted() then pg_catalog.now() end $$;
     create function public.extract(text, timestamptz) returns numeric language sql as
       $$ select case when public.planted() then 0::numeric end $$;
+    create function public.trunc(numeric) returns numeric language sql as
+      $$ select case when public.planted() then 0::numeric end $$;
 
     create function public.compare(int8, int8) returns boolean language sql as
       $$ select public.planted() $$;
@@ -81,7 +83,7 @@ async fn planted_names_change_nothing(pool: PgPool) {
     assert!(matches!(absent, Claim::Unknown), "{absent:?}");
 
     let id = file(&gateway, &action).await;
-    let waiting = approval::pending(&steward).await.unwrap();
+    let waiting = intact(&steward).await;
     assert_eq!(waiting.len(), 1);
     let outcome = claim(&gateway, id, &action).await;
     assert!(matches!(outcome, Claim::Pending), "{outcome:?}");

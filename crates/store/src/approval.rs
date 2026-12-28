@@ -2,15 +2,17 @@
 //! the gateway claims the approval once, when it carries the action out.
 
 mod digest;
+mod pending;
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use sqlx::PgPool;
 
 use crate::StoreError;
-use crate::time::{from_micros, interval};
+use crate::time::interval;
 use digest::Rendered;
+pub use pending::{Filed, Pending, pending};
 
 /// An action that needs a human decision.
 #[derive(Debug, Clone, Copy)]
@@ -39,21 +41,6 @@ pub const MAX_WAIT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestId(pub i64);
 
-/// A request waiting for the steward.
-#[derive(Debug)]
-pub struct Pending {
-    pub id: RequestId,
-    pub requested_at: SystemTime,
-    pub expires_at: SystemTime,
-    pub chain: Vec<String>,
-    pub action: String,
-    pub resource: String,
-    /// The context as JSON.
-    pub context: String,
-    /// What to hand back to `decide`.
-    pub digest: [u8; 32],
-}
-
 /// Whether the gateway may carry out a request. Only `Approved` says it may.
 #[derive(Debug)]
 #[must_use]
@@ -81,20 +68,10 @@ const DECIDE: &str = "
     insert into geekofio.approval_decision (request_id, approved, digest) values ($1, $2, $3)
 ";
 
-const PENDING: &str = "
-    select
-        r.id,
-        (pg_catalog.extract('epoch', r.requested_at)
-            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
-        (pg_catalog.extract('epoch', r.expires_at)
-            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
-        r.chain, r.action, r.resource, r.context::pg_catalog.text, r.digest
+const STORED: &str = "
+    select r.chain, r.action, r.resource, r.context::pg_catalog.text, r.digest
       from geekofio.approval_request r
-     where r.expires_at operator(pg_catalog.>) pg_catalog.clock_timestamp()
-       and not exists (
-           select from geekofio.approval_decision d
-            where d.request_id operator(pg_catalog.=) r.id)
-     order by r.id
+     where r.id operator(pg_catalog.=) $1
 ";
 
 const LOOK_UP: &str = "
@@ -152,36 +129,41 @@ pub async fn decide(
     approved: bool,
     digest: &[u8; 32],
 ) -> Result<(), StoreError> {
+    let mut transaction = pool.begin().await?;
+    let row: Option<StoredRow> = sqlx::query_as(STORED)
+        .bind(id.0)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    // With no row, the insert is what refuses.
+    if let Some((chain, action, resource, context, filed)) = row
+        && stored(chain, action, resource, &context)?.digest()[..] != filed[..]
+    {
+        return Err(StoreError::Altered);
+    }
     sqlx::query(DECIDE)
         .bind(id.0)
         .bind(approved)
         .bind(&digest[..])
-        .execute(pool)
+        .execute(&mut *transaction)
         .await?;
+    transaction.commit().await?;
     Ok(())
 }
 
-type PendingRow = (i64, i64, i64, Vec<String>, String, String, String, Vec<u8>);
+type StoredRow = (Vec<String>, String, String, String, Vec<u8>);
 
-/// The requests that are undecided and not expired, oldest first.
-pub async fn pending(pool: &PgPool) -> Result<Vec<Pending>, StoreError> {
-    let rows: Vec<PendingRow> = sqlx::query_as(PENDING).fetch_all(pool).await?;
-    rows.into_iter()
-        .map(
-            |(id, requested_at, expires_at, chain, action, resource, context, digest)| {
-                Ok(Pending {
-                    id: RequestId(id),
-                    requested_at: from_micros(requested_at).ok_or(StoreError::Time)?,
-                    expires_at: from_micros(expires_at).ok_or(StoreError::Time)?,
-                    chain,
-                    action,
-                    resource,
-                    context,
-                    digest: digest.try_into().map_err(|_| StoreError::Altered)?,
-                })
-            },
-        )
-        .collect()
+fn stored(
+    chain: Vec<String>,
+    action: String,
+    resource: String,
+    context: &str,
+) -> Result<Rendered, StoreError> {
+    Ok(Rendered {
+        chain,
+        action,
+        resource,
+        context: serde_json::from_str(context).map_err(|_| StoreError::Altered)?,
+    })
 }
 
 /// Uses up the approval of request `id`, if it has one for exactly this proposal. Call it
@@ -223,13 +205,7 @@ async fn try_claim(
         return Ok(Claim::Unknown);
     }
     // The steward judged the stored fields, so they must be what was digested.
-    let stored = Rendered {
-        chain,
-        action,
-        resource,
-        context: serde_json::from_str(&context).map_err(|_| StoreError::Altered)?,
-    };
-    if stored.digest() != wanted {
+    if stored(chain, action, resource, &context)?.digest() != wanted {
         return Err(StoreError::Altered);
     }
     if used {
