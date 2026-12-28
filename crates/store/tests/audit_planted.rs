@@ -29,6 +29,10 @@ const PLANTED: &str = "
       $$ select public.planted()::text::bytea $$;
     create function public.repeat(text, integer) returns text language sql as
       $$ select public.planted()::text $$;
+    create function public.starts_with(text, text) returns boolean language sql as
+      $$ select public.planted() $$;
+    create function public.array_position(text[], text) returns integer language sql as
+      $$ select public.planted()::text::integer $$;
     create function public.octet_length(bytea) returns integer language sql as
       $$ select 32 $$;
     create function public.quote_ident(text) returns text language sql as

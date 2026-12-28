@@ -1,6 +1,8 @@
 //! What the database itself refuses, whatever the Rust does.
 
 mod common;
+#[path = "../../audit/tests/common/reasons.rs"]
+mod reasons;
 
 use common::audit::{AS_GATEWAY, AS_STEWARD, append, assert_sound, count, raw_insert};
 use common::{code, migrate, run, session};
@@ -73,7 +75,7 @@ async fn a_multi_row_insert_cannot_leave_a_gap_or_a_fork(pool: PgPool) {
             "insert into geekofio.audit_entry
                 (sequence, time_micros, chain, action, resource, context, outcome,
                  previous_hash, hash)
-             select s, 1, '{{}}', 'a', 'r', '{{}}', 'allow',
+             select s, 1, '{{}}', 'a', 'r', '[[null,\"record\",0]]', 'allow',
                     decode(repeat(p, 32), 'hex'), decode(repeat(h, 32), 'hex')
                from (values {rows}) as row (s, p, h)"
         );
@@ -112,6 +114,96 @@ async fn two_uncommitted_appends_cannot_both_take_a_sequence(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn the_next_in_line_takes_a_sequence_that_was_rolled_back(pool: PgPool) {
+    migrate(&pool).await;
+    let first = session(&pool, AS_GATEWAY).await;
+    let second = session(&pool, AS_GATEWAY).await;
+
+    let mut open = first.begin().await.unwrap();
+    raw_insert(&mut *open, 0, &[0; 32], &HASH).await.unwrap();
+    let rollback = async {
+        run(&pool, "select pg_sleep(1)").await;
+        open.rollback().await.unwrap();
+    };
+    let zero = [0; 32];
+    let other = [9; 32];
+    let (accepted, ()) = tokio::join!(raw_insert(&second, 0, &zero, &other), rollback);
+
+    accepted.unwrap();
+    assert_eq!(count(&pool).await, 1);
+    raw_insert(&second, 1, &other, &HASH).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_null_in_any_column_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+    // The trigger refuses a NULL link or number first, so the columns are tried without it.
+    run(
+        &pool,
+        "alter table geekofio.audit_entry disable trigger audit_entry_follows",
+    )
+    .await;
+    let row = [
+        ("sequence", "0"),
+        ("time_micros", "1"),
+        ("chain", "'{}'"),
+        ("action", "'a'"),
+        ("resource", "'r'"),
+        ("context", r#"'[[null,"record",0]]'"#),
+        ("outcome", "'deny'"),
+        ("reason", "'empty_chain'"),
+        ("detail", "''::bytea"),
+        ("previous_hash", "decode(repeat('00', 32), 'hex')"),
+        ("hash", "decode(repeat('01', 32), 'hex')"),
+    ];
+    let insert = |null: &str| {
+        let columns = row.map(|(column, _)| column).join(", ");
+        let values = row
+            .map(|(column, value)| if column == null { "null" } else { value })
+            .join(", ");
+        let sql = format!("insert into geekofio.audit_entry ({columns}) values ({values})");
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool)
+    };
+
+    for (column, _) in row {
+        let error = insert(column).await.expect_err(column);
+        match column {
+            "reason" => assert_eq!(
+                refusal(Err(error)),
+                check("audit_entry_reason_only_for_deny")
+            ),
+            "detail" => assert_eq!(
+                refusal(Err(error)),
+                check("audit_entry_detail_only_for_deny")
+            ),
+            _ => {
+                assert_eq!(code(&error).as_deref(), Some("23502"), "{column}");
+                let message = error.as_database_error().unwrap().message();
+                assert!(message.contains(&format!("\"{column}\"")), "{message}");
+            }
+        }
+    }
+    insert("nothing").await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_database_knows_exactly_the_reason_codes(pool: PgPool) {
+    migrate(&pool).await;
+
+    let definition: String = sqlx::query_scalar(
+        "select pg_get_constraintdef(oid) from pg_constraint
+          where conname = 'audit_entry_reason_known'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let listed: Vec<_> = definition.split('\'').skip(1).step_by(2).collect();
+    let codes: Vec<_> = reasons::ALL.iter().map(|code| code.as_str()).collect();
+    assert_eq!(listed, codes);
+}
+
+#[sqlx::test(migrations = false)]
 async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
     migrate(&pool).await;
 
@@ -134,12 +226,16 @@ async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
             "1, 'deny', 'empty_chain', null",
             "audit_entry_detail_only_for_deny",
         ),
+        (
+            "1, 'deny', 'no_such_reason', ''::bytea",
+            "audit_entry_reason_known",
+        ),
     ] {
         let sql = format!(
             "insert into geekofio.audit_entry
                 (sequence, chain, action, resource, context, previous_hash, hash,
                  time_micros, outcome, reason, detail)
-             values (0, '{{}}', 'a', 'r', '{{}}', decode(repeat('00', 32), 'hex'),
+             values (0, '{{}}', 'a', 'r', '[[null,\"record\",0]]', decode(repeat('00', 32), 'hex'),
                      decode(repeat('01', 32), 'hex'), {values})"
         );
         let refused = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -147,6 +243,33 @@ async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
             .await
             .map(|_| ());
         assert_eq!(refusal(refused), check(constraint), "{values}");
+    }
+    for (chain, context, constraint) in [
+        ("'{}'", "'[]'", "audit_entry_context_is_a_record"),
+        ("'{}'", "'{}'", "audit_entry_context_is_a_record"),
+        (
+            "'{}'",
+            r#"'[[null,"set",0]]'"#,
+            "audit_entry_context_is_a_record",
+        ),
+        (
+            "array[null]::text[]",
+            r#"'[[null,"record",0]]'"#,
+            "audit_entry_chain_without_null",
+        ),
+    ] {
+        let sql = format!(
+            "insert into geekofio.audit_entry
+                (sequence, time_micros, chain, action, resource, context, outcome,
+                 previous_hash, hash)
+             values (0, 1, {chain}, 'a', 'r', {context}, 'allow',
+                     decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'))"
+        );
+        let refused = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .map(|_| ());
+        assert_eq!(refusal(refused), check(constraint), "{chain}, {context}");
     }
     assert_eq!(count(&pool).await, 0);
 }

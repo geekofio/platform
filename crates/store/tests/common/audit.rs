@@ -59,7 +59,7 @@ pub async fn raw_insert(
         "insert into geekofio.audit_entry
             (sequence, time_micros, chain, action, resource, context, outcome,
              previous_hash, hash)
-         values ($1, 1, '{}', 'a', 'r', '{}', 'allow', $2, $3)",
+         values ($1, 1, '{}', 'a', 'r', '[[null,\"record\",0]]', 'allow', $2, $3)",
     )
     .bind(sequence)
     .bind(previous_hash)

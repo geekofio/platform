@@ -24,6 +24,15 @@ create table geekofio.audit_entry (
         check ((reason is not null) operator(pg_catalog.=) (outcome operator(pg_catalog.=) 'deny')),
     constraint audit_entry_detail_only_for_deny
         check ((detail is not null) operator(pg_catalog.=) (outcome operator(pg_catalog.=) 'deny')),
+    constraint audit_entry_reason_known check (
+        reason operator(pg_catalog.=) any (array[
+            'lease_lapsed', 'empty_chain', 'invalid_request', 'invalid_entities',
+            'missing_entity', 'unreadable_value', 'evaluation_error', 'not_permitted'
+        ]::pg_catalog.text[])),
+    constraint audit_entry_context_is_a_record
+        check (pg_catalog.starts_with(context::pg_catalog.text, '[[null,"record",')),
+    constraint audit_entry_chain_without_null
+        check (pg_catalog.array_position(chain, null::pg_catalog.text) is null),
     constraint audit_entry_previous_hash_length
         check (pg_catalog.octet_length(previous_hash) operator(pg_catalog.=) 32),
     constraint audit_entry_hash_length
