@@ -59,24 +59,26 @@ fn decide(
     chain: &[EntityUid],
     action: &str,
     resource: &EntityUid,
-    context: Value,
+    context: Context,
     entities: Vec<Value>,
 ) -> Decision {
     engine.decide(&ActionRequest {
         chain,
         action: &geekofio("Action", action),
         resource,
-        context: &Context::from_json_value(context, None).unwrap(),
+        context: &context,
         entities: &Entities::from_json_value(Value::Array(entities), None).unwrap(),
         now: at(100),
         lease_expires_at: at(200),
     })
 }
 
+fn malformed(case: &Value, key: &str) -> ! {
+    panic!("{}: bad `{key}` in {case}", case["name"])
+}
+
 fn text<'a>(case: &'a Value, key: &str) -> &'a str {
-    case[key]
-        .as_str()
-        .unwrap_or_else(|| panic!("`{key}` is not a string in {case}"))
+    case[key].as_str().unwrap_or_else(|| malformed(case, key))
 }
 
 fn expected(case: &Value) -> Decision {
@@ -86,7 +88,7 @@ fn expected(case: &Value) -> Decision {
         ("deny", "deny") => Decision::Deny(DenyReason::NotPermitted {
             principal: geekofio("Agent", "a"),
         }),
-        other => panic!("malformed expectation {other:?} in {case}"),
+        _ => malformed(case, "permitted/autonomous"),
     }
 }
 
@@ -94,30 +96,49 @@ fn expected(case: &Value) -> Decision {
 fn run_case(engine: &Engine, case: &Value) -> Decision {
     let kind = text(case, "resource");
     let is_agent = kind == "Agent";
-    let resource_id = case.get("resourceId").map(|_| text(case, "resourceId"));
+    // jq's `//` takes null and false for absent, and its `has` refuses false.
+    let resource_id = match &case["resourceId"] {
+        Value::Null => None,
+        Value::Bool(false) if !is_agent => None,
+        Value::String(id) => Some(id.as_str()),
+        _ => malformed(case, "resourceId"),
+    };
     let orchestrator = case["orchestrator"]
         .as_bool()
-        .unwrap_or_else(|| panic!("`orchestrator` is not a bool in {case}"));
+        .unwrap_or_else(|| malformed(case, "orchestrator"));
 
     let mut agents = serde_json::Map::from_iter([("a".to_owned(), Value::Null)]);
-    if let Some(extra) = case.get("agents") {
-        agents.extend(extra.as_object().expect("`agents` is an object").clone());
+    match &case["agents"] {
+        Value::Null | Value::Bool(false) => {}
+        Value::Object(extra) => agents.extend(extra.clone()),
+        _ => malformed(case, "agents"),
     }
-    if let Some(id) = resource_id.filter(|_| is_agent) {
-        assert!(
-            agents.contains_key(id),
-            "{}: resourceId is not in agents",
-            text(case, "name")
-        );
+    if let Some(id) = resource_id.filter(|_| is_agent)
+        && !agents.contains_key(id)
+    {
+        malformed(case, "resourceId");
     }
 
     let mut entities: Vec<_> = agents
         .iter()
-        .map(|(id, parent)| agent_json(id, parent.as_str(), id == "a" && orchestrator))
+        .map(|(id, parent)| {
+            let parent = match parent {
+                Value::Null | Value::Bool(false) => None,
+                Value::String(parent) => Some(parent.as_str()),
+                _ => malformed(case, "agents"),
+            };
+            agent_json(id, parent, id == "a" && orchestrator)
+        })
         .collect();
     if !is_agent {
         entities.push(resource_json(kind, "r"));
     }
+
+    if !case["context"].is_object() {
+        malformed(case, "context");
+    }
+    let context = Context::from_json_value(case["context"].clone(), None)
+        .unwrap_or_else(|_| malformed(case, "context"));
 
     let default_id = if is_agent { "a" } else { "r" };
     decide(
@@ -125,9 +146,64 @@ fn run_case(engine: &Engine, case: &Value) -> Decision {
         &[geekofio("Agent", "a")],
         text(case, "action"),
         &geekofio(kind, resource_id.unwrap_or(default_id)),
-        case["context"].clone(),
+        context,
         entities,
     )
+}
+
+fn sample_case() -> Value {
+    json!({
+        "name": "sample", "orchestrator": false, "action": "retireSubordinate",
+        "resource": "Agent", "resourceId": "c", "agents": { "c": "a" }, "context": {},
+        "permitted": "allow", "autonomous": "allow",
+    })
+}
+
+fn panic_message(case: &Value) -> Option<String> {
+    let engine = charter_engine();
+    let run = || (expected(case), run_case(&engine, case));
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
+    payload.downcast_ref::<String>().cloned()
+}
+
+#[test]
+fn a_parent_of_null_or_false_is_no_parent() {
+    let engine = charter_engine();
+    for parent in [Value::Null, Value::Bool(false)] {
+        let mut case = sample_case();
+        case["agents"]["c"] = parent;
+        assert_eq!(run_case(&engine, &case), refused("a"));
+    }
+}
+
+#[test]
+fn a_malformed_case_panics_with_its_name() {
+    assert_eq!(panic_message(&sample_case()), None);
+
+    let bad = [
+        ("/agents/c", json!(1)),
+        ("/agents/c", json!(true)),
+        ("/agents/c", json!({})),
+        ("/agents", json!([])),
+        ("/action", json!(1)),
+        ("/resource", Value::Null),
+        ("/resourceId", json!(1)),
+        ("/resourceId", json!(false)),
+        ("/orchestrator", Value::Null),
+        ("/context", Value::Null),
+        ("/context", json!({ "layer": null })),
+        ("/permitted", Value::Null),
+        ("/autonomous", json!(true)),
+    ];
+    for (pointer, value) in bad {
+        let mut case = sample_case();
+        *case.pointer_mut(pointer).unwrap() = value;
+        let message = panic_message(&case);
+        assert!(
+            message.as_ref().is_some_and(|m| m.contains("sample")),
+            "{case}: {message:?}"
+        );
+    }
 }
 
 #[test]
@@ -174,7 +250,7 @@ fn decide_for_child(action: &str, kind: &str, id: &str, context: Value) -> Decis
         &[geekofio("Agent", "root"), geekofio("Agent", "child")],
         action,
         &geekofio(kind, id),
-        context,
+        Context::from_json_value(context, None).unwrap(),
         entities,
     )
 }
