@@ -3,12 +3,55 @@
 //! is two arrays deep however deep the value is.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use geekofio_audit::ContextValue;
+use serde::de::{Deserialize, Deserializer, Error, Visitor};
 use serde_json::Value;
 
 /// A record member's name, a tag and a scalar or a count of members.
-type Node = (Option<String>, String, Value);
+type Node = (Option<String>, String, Payload);
+
+// It has no object form, so no key that `serde_json` treats as its own is ever read.
+enum Payload {
+    Bool(bool),
+    Integer(i64),
+    Text(String),
+}
+
+impl<'de> Deserialize<'de> for Payload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(PayloadVisitor)
+    }
+}
+
+struct PayloadVisitor;
+
+impl Visitor<'_> for PayloadVisitor {
+    type Value = Payload;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a boolean, an integer or a string")
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Payload, E> {
+        Ok(Payload::Bool(value))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Payload, E> {
+        Ok(Payload::Integer(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Payload, E> {
+        i64::try_from(value)
+            .map(Payload::Integer)
+            .map_err(E::custom)
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Payload, E> {
+        Ok(Payload::Text(value.to_owned()))
+    }
+}
 
 pub(crate) fn encode(context: &BTreeMap<String, ContextValue>) -> String {
     let mut nodes = vec![node(None, "record", context.len())];
@@ -57,13 +100,13 @@ pub(crate) fn decode(text: &str, max_height: usize) -> Option<BTreeMap<String, C
     for (name, tag, payload) in nodes.into_iter().rev() {
         let mut height = 0;
         let value = match (tag.as_str(), payload) {
-            ("bool", Value::Bool(value)) => ContextValue::Bool(value),
-            ("long", Value::Number(value)) => ContextValue::Long(value.as_i64()?),
-            ("string", Value::String(value)) => ContextValue::String(value),
-            ("entity", Value::String(uid)) => ContextValue::Entity(uid),
-            ("extension", Value::String(value)) => ContextValue::Extension(value),
-            (tag @ ("set" | "record"), count) => {
-                let members = members(&mut built, &count)?;
+            ("bool", Payload::Bool(value)) => ContextValue::Bool(value),
+            ("long", Payload::Integer(value)) => ContextValue::Long(value),
+            ("string", Payload::Text(value)) => ContextValue::String(value),
+            ("entity", Payload::Text(uid)) => ContextValue::Entity(uid),
+            ("extension", Payload::Text(value)) => ContextValue::Extension(value),
+            (tag @ ("set" | "record"), Payload::Integer(count)) => {
+                let members = members(&mut built, count)?;
                 height = 1 + members.iter().map(|member| member.2).max().unwrap_or(0);
                 if height > max_height {
                     return None;
@@ -87,8 +130,8 @@ pub(crate) fn decode(text: &str, max_height: usize) -> Option<BTreeMap<String, C
 /// A finished value, under its name in a record, with the height of its sets and records.
 type Built = (Option<String>, ContextValue, usize);
 
-fn members(built: &mut Vec<Built>, count: &Value) -> Option<Vec<Built>> {
-    let count = usize::try_from(count.as_u64()?).ok()?;
+fn members(built: &mut Vec<Built>, count: i64) -> Option<Vec<Built>> {
+    let count = usize::try_from(count).ok()?;
     let first = built.len().checked_sub(count)?;
     Some(built.split_off(first))
 }
@@ -105,4 +148,37 @@ fn record(members: Vec<Built>) -> Option<BTreeMap<String, ContextValue>> {
         .into_iter()
         .map(|(name, value, _)| Some((name?, value)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_is_a_boolean_an_integer_or_a_string() {
+        let node = |payload: &str| {
+            serde_json::from_str::<Node>(&format!(r#"[null,"long",{payload}]"#)).is_ok()
+        };
+        for payload in ["true", "-1", "9223372036854775807", r#""1""#] {
+            assert!(node(payload), "{payload}");
+        }
+        for payload in [
+            r#"{"$serde_json::private::RawValue":"1"}"#,
+            r#"{"a":1}"#,
+            "[1]",
+            "null",
+            "1.0",
+            "9223372036854775808",
+        ] {
+            assert!(!node(payload), "{payload}");
+        }
+    }
+
+    #[test]
+    fn the_ends_of_a_long_read_back() {
+        let context: BTreeMap<_, _> = [i64::MIN, -1, i64::MAX]
+            .map(|long| (long.to_string(), ContextValue::Long(long)))
+            .into();
+        assert_eq!(decode(&encode(&context), 1), Some(context));
+    }
 }

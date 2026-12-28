@@ -155,8 +155,8 @@ async fn a_context_that_reads_one_way_and_shows_another_is_not_intact(pool: PgPo
     million.context = context(json!({ "amount": 1_000_000 }));
     let honest = file(&gateway, &million).await;
     // `serde_json::Value` reads this payload as the number under the key.
-    let disguised = r#"'[[null,"record",1],
-        ["amount","long",{"$serde_json::private::RawValue":"1000000"}]]'::json"#;
+    let disguised = r#"pg_catalog.replace(context::text,
+        '1000000', '{"$serde_json::private::RawValue":"1000000"}')::json"#;
     let forged = forge(&gateway, honest, "context", disguised).await;
 
     let pending = approval::pending(&steward).await.unwrap();
