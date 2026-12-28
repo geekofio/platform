@@ -16,6 +16,7 @@
 
 mod error;
 pub mod lease;
+pub mod ledger;
 
 pub use error::StoreError;
 

@@ -119,9 +119,49 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     assert_eq!(
         grants,
         [
+            grant("geekofio_gateway", "INSERT", "ledger_account.agent_uid"),
+            grant("geekofio_gateway", "INSERT", "ledger_account.parent_id"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "ledger_transaction.amount_cents"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "ledger_transaction.from_account_id"
+            ),
+            grant("geekofio_gateway", "INSERT", "ledger_transaction.kind"),
+            grant("geekofio_gateway", "INSERT", "ledger_transaction.memo"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "ledger_transaction.to_account_id"
+            ),
+            grant("geekofio_gateway", "SELECT", "ledger_account.*"),
+            grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "ledger_transaction.amount_cents"
+            ),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "ledger_transaction.from_account_id"
+            ),
+            grant("geekofio_steward", "INSERT", "ledger_transaction.kind"),
+            grant("geekofio_steward", "INSERT", "ledger_transaction.memo"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "ledger_transaction.to_account_id"
+            ),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
+            grant("geekofio_steward", "SELECT", "ledger_account.*"),
+            grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
             grant("geekofio_steward", "USAGE", "schema geekofio"),
         ]
