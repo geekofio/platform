@@ -12,6 +12,7 @@ pub const OPEN_DEFAULTS: &str = "
 /// A sequence keeps its count when the call's transaction rolls back.
 pub const CALLED: &str = "select is_called from public.planted_calls";
 
+// No `public.trigger`: migrations 0003 and 0004 write `returns trigger` unqualified.
 pub const PLANTED: &str = "
     create sequence public.planted_calls;
     grant usage on sequence public.planted_calls to public;

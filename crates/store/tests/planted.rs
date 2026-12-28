@@ -69,6 +69,23 @@ async fn in_public(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(IN_PUBLIC).fetch_all(pool).await.unwrap()
 }
 
+/// Whether a migration names the trigger type without its schema.
+fn returns_bare_trigger(sql: &str) -> bool {
+    let code: String = sql
+        .lines()
+        .map(|line| line.split("--").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let words: Vec<&str> = code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '"'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "returns" && pair[1].trim_matches('"') == "trigger")
+}
+
 /// Runs every file in the migrations directory as it is written, in order. `migrate` pins the
 /// search path, which would hide an unqualified name.
 fn migration_files() -> Vec<(i64, std::path::PathBuf)> {
@@ -186,6 +203,31 @@ async fn a_migration_that_leaves_an_object_in_public_is_seen(pool: PgPool) {
             "type public.widget[]"
         ]
     );
+}
+
+// 0003 and 0004 are applied, so their text is fixed.
+#[test]
+fn later_migrations_qualify_the_trigger_type() {
+    for (version, path) in migration_files() {
+        let sql = fs::read_to_string(&path).unwrap();
+        let bare = returns_bare_trigger(&sql);
+        assert!(version <= 9 || !bare, "{}", path.display());
+        assert!(bare || ![3, 4].contains(&version), "{}", path.display());
+    }
+    for sql in [
+        "create function f() returns trigger language plpgsql",
+        "RETURNS\n    Trigger",
+        "returns \"trigger\" language sql",
+    ] {
+        assert!(returns_bare_trigger(sql), "{sql}");
+    }
+    for sql in [
+        "create function f() returns pg_catalog.trigger language plpgsql",
+        "-- returns trigger\n",
+        "create trigger t before insert on u",
+    ] {
+        assert!(!returns_bare_trigger(sql), "{sql}");
+    }
 }
 
 /// Shows that the checks above can fail.
