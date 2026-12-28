@@ -42,7 +42,7 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres
     Ok(transaction)
 }
 
-/// [`begin`], where no statement waits longer than `patience` for a lock.
+/// [`begin`], where no single wait for a lock lasts longer than `patience`.
 pub(crate) async fn begin_bounded(
     pool: &PgPool,
     patience: Duration,
