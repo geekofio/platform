@@ -1,0 +1,28 @@
+//! The audit log's entries and their tamper check. The crate does no I/O and reads no clock.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing
+    )
+)]
+
+mod context;
+mod encode;
+mod entry;
+mod error;
+mod outcome;
+mod verify;
+
+pub use context::ContextValue;
+pub use entry::Entry;
+pub use error::AuditError;
+pub use outcome::{Outcome, ReasonCode};
+pub use verify::{Head, verify};
