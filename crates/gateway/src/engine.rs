@@ -5,6 +5,7 @@ use cedar_policy::{
     Authorizer, Context, Entities, EntityUid, PolicySet, Request, Schema, ValidationMode, Validator,
 };
 
+use crate::presence::require_present;
 use crate::{Decision, DenyReason, EngineError, PolicySetName};
 
 /// Everything one decision depends on, apart from the policies and schema.
@@ -15,7 +16,7 @@ pub struct ActionRequest<'a> {
     pub action: &'a EntityUid,
     pub resource: &'a EntityUid,
     pub context: &'a Context,
-    /// Must hold every principal in `chain` and `resource`, while actions come from the schema.
+    /// Must hold every principal in `chain`, `resource` and their ancestors, actions aside.
     pub entities: &'a Entities,
     pub now: SystemTime,
     pub lease_expires_at: SystemTime,
@@ -66,11 +67,8 @@ impl Engine {
                 },
             )?;
 
-        // `in` is false for an absent entity, with no error, so a group forbid would not match.
-        let mut required = request.chain.iter().chain([request.resource]);
-        if let Some(uid) = required.find(|uid| entities.get(uid).is_none()) {
-            return Err(DenyReason::MissingEntity { uid: uid.clone() }.into());
-        }
+        let roots = request.chain.iter().chain([request.resource]);
+        require_present(&entities, roots.cloned())?;
 
         let mut refused = None;
         let mut autonomous = true;

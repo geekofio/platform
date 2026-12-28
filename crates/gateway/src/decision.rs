@@ -24,7 +24,7 @@ pub enum DenyReason {
     InvalidEntities {
         message: String,
     },
-    /// A principal in the chain or the resource is not among the entities.
+    /// An entity the request depends on is not among the entities.
     MissingEntity {
         uid: EntityUid,
     },

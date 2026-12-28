@@ -17,6 +17,7 @@
 mod decision;
 mod engine;
 mod error;
+mod presence;
 
 pub use cedar_policy;
 pub use decision::{Decision, DenyReason};
