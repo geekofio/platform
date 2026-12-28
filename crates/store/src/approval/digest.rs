@@ -32,23 +32,6 @@ impl Request {
     }
 }
 
-/// Whether sets and records nest more than `MAX_DEPTH` deep. It loops, so it can be asked
-/// of any depth.
-pub(super) fn too_deep(context: &BTreeMap<String, ContextValue>) -> bool {
-    let mut pending: Vec<_> = context.values().map(|value| (value, 1)).collect();
-    while let Some((value, depth)) = pending.pop() {
-        match value {
-            ContextValue::Set(_) | ContextValue::Record(_) if depth > MAX_DEPTH => return true,
-            ContextValue::Set(items) => pending.extend(items.iter().map(|v| (v, depth + 1))),
-            ContextValue::Record(record) => {
-                pending.extend(record.values().map(|v| (v, depth + 1)));
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

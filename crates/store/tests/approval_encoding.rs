@@ -81,12 +81,9 @@ fn chained(agents: &[&str]) -> Action {
 async fn every_single_difference_changes_the_digest(pool: PgPool) {
     migrate(&pool).await;
     let owner = r#"Geekofio::Agent::"root""#;
-    let date = r#"datetime("2026-01-01")"#;
     let values = [
         json!(owner),
         json!({ "__entity": { "type": "Geekofio::Agent", "id": "root" } }),
-        json!(date),
-        json!({ "__extn": { "fn": "datetime", "arg": "2026-01-01" } }),
         json!([]),
         json!({}),
         json!([1]),

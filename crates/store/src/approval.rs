@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use geekofio_audit::record_context;
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
+use geekofio_gateway::{DenyReason, check_context};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::time::interval;
 use crate::{StoreError, context};
-use digest::{MAX_DEPTH, Request, too_deep};
+use digest::{MAX_DEPTH, Request};
 pub use pending::{Filed, Pending, pending};
 
 /// An action that needs a human decision.
@@ -28,10 +29,13 @@ pub struct Proposal<'a> {
 
 impl Proposal<'_> {
     fn to_request(self) -> Result<Request, StoreError> {
+        // Ahead of anything that recurses over the context.
+        check_context(self.context).map_err(|reason| match *reason {
+            DenyReason::ContextTooDeep { .. } => StoreError::Depth,
+            DenyReason::ContextTooLarge { .. } => StoreError::Size,
+            _ => StoreError::Context(reason),
+        })?;
         let context = record_context(self.context)?;
-        if too_deep(&context) {
-            return Err(StoreError::Depth);
-        }
         Ok(Request {
             chain: self.chain.iter().map(ToString::to_string).collect(),
             action: self.action.to_string(),
@@ -134,20 +138,9 @@ pub async fn request(
         .bind(&digest[..])
         .bind(interval(wait)?)
         .fetch_one(&mut *transaction)
-        .await
-        .map_err(refusal)?;
+        .await?;
     transaction.commit().await?;
     Ok(RequestId(id))
-}
-
-// The database holds the limit on the stored text, so only it says that a context is too long.
-fn refusal(error: sqlx::Error) -> StoreError {
-    let constraint = error.as_database_error().and_then(|e| e.constraint());
-    if constraint == Some("approval_request_context_at_most_1mib") {
-        StoreError::Size
-    } else {
-        error.into()
-    }
 }
 
 /// The steward's answer. `digest` is the one `pending` gave for what the steward was shown.

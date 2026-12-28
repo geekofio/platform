@@ -98,7 +98,7 @@ async fn the_steward_is_shown_what_was_filed(pool: PgPool) {
             r#"{"copies": 2, "note": "quarterly", "#,
             r#""owner": entity("Geekofio::Agent::\"root\""), "public": false, "#,
             r#""tags": ["finance", "q3"], "#,
-            r#""window": {"days": 7, "from": extension("datetime(\"2026-01-01\")")}}"#,
+            r#""window": {"days": 7, "from": "2026-01-01"}}"#,
         )
     );
     assert!(near(shown.requested_at, SystemTime::now()), "{shown:?}");

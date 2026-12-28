@@ -5,8 +5,9 @@ mod common;
 use common::approval::*;
 use common::{DAY, migrate, run, session};
 use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
+use geekofio_gateway::{DenyReason, MAX_CONTEXT_BYTES, check_context};
 use geekofio_store::StoreError;
-use geekofio_store::approval::{self, Claim};
+use geekofio_store::approval::{self, Claim, RequestId};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -85,6 +86,48 @@ async fn a_context_is_filed_only_as_deep_as_it_can_be_read_back(pool: PgPool) {
     assert!(intact(&pool).await.is_empty());
 }
 
+/// `depth` records around a number, built without the JSON parser's own limit.
+fn built_deep(depth: usize) -> Context {
+    let value = (0..depth).fold(RestrictedExpression::new_long(1), |inner, _| {
+        RestrictedExpression::new_record([("a".to_owned(), inner)]).unwrap()
+    });
+    Context::from_pairs([("deep".to_owned(), value)]).unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_built_context_too_deep_to_walk_is_refused_on_a_small_stack(pool: PgPool) {
+    migrate(&pool).await;
+    let options = pool.connect_options().as_ref().clone();
+
+    // Building and dropping the value recurses, so only the queue runs on a small stack.
+    let large = std::thread::Builder::new().stack_size(256 << 20);
+    let work = move || {
+        let mut action = publish();
+        action.context = built_deep(2_000);
+        std::thread::scope(|scope| {
+            let small = std::thread::Builder::new().stack_size(2 << 20);
+            let refuse = || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let pool = PgPool::connect_with(options).await.unwrap();
+                    let refused = approval::request(&pool, &action.proposal(), DAY).await;
+                    assert!(matches!(refused, Err(StoreError::Depth)), "{refused:?}");
+                    let outcome = claim(&pool, RequestId(1), &action).await;
+                    assert!(
+                        matches!(outcome, Claim::Unreadable(StoreError::Depth)),
+                        "{outcome:?}"
+                    );
+                });
+            };
+            small.spawn_scoped(scope, refuse).unwrap().join().unwrap();
+        });
+    };
+    large.spawn(work).unwrap().join().unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPool) {
     migrate(&pool).await;
@@ -115,19 +158,49 @@ async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPoo
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 }
 
+/// `count` distinct numbers of 20 digits, then `pad` bytes of text. The gateway counts 22
+/// for each number and 6 and the padding for the rest.
+fn of_long_numbers(count: i64, pad: usize) -> Value {
+    let numbers: Vec<_> = (0..count).map(|index| i64::MIN + index).collect();
+    json!({ "p": "x".repeat(pad), "v": numbers })
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_context_longer_than_the_database_takes_is_refused_by_name(pool: PgPool) {
+async fn the_largest_context_the_gateway_takes_is_filed(pool: PgPool) {
     migrate(&pool).await;
+    let count = 2_978;
+    let pad = MAX_CONTEXT_BYTES - 6 - 22 * 2_978;
     let mut action = publish();
-    // `[[null,"record",1],["a","string","..."]]` is 37 bytes around the string.
-    let text = |length: usize| context(json!({ "a": "x".repeat(length) }));
-    action.context = text(1_048_576 - 37);
+    action.context = context(of_long_numbers(count, pad));
+    assert_eq!(check_context(&action.context), Ok(()));
     let id = file(&pool, &action).await;
     answer(&pool, id, true).await;
     let outcome = claim(&pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 
-    action.context = text(1_048_576 - 36);
+    action.context = context(of_long_numbers(count, pad + 1));
+    let bytes = MAX_CONTEXT_BYTES + 1;
+    assert_eq!(
+        check_context(&action.context),
+        Err(Box::new(DenyReason::ContextTooLarge { bytes }))
+    );
     let refused = approval::request(&pool, &action.proposal(), DAY).await;
     assert!(matches!(refused, Err(StoreError::Size)), "{refused:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_context_holding_an_extension_value_is_not_filed(pool: PgPool) {
+    migrate(&pool).await;
+    let mut action = publish();
+    let ip = json!({ "__extn": { "fn": "ip", "arg": "::1" } });
+    action.context = context(json!({ "from": ip }));
+
+    let refused = approval::request(&pool, &action.proposal(), DAY).await;
+
+    let Err(StoreError::Context(reason)) = refused else {
+        panic!("{refused:?}");
+    };
+    let name = "from".to_owned();
+    assert_eq!(*reason, DenyReason::ContextExtension { name });
+    assert!(intact(&pool).await.is_empty());
 }

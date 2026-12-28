@@ -50,8 +50,10 @@ pub enum StoreError {
     Wait,
     #[error("the context nests sets and records more than 32 deep")]
     Depth,
-    #[error("the context is longer than 1 MiB")]
+    #[error("the context is larger than the gateway takes")]
     Size,
+    #[error("the gateway does not take this context: {0:?}")]
+    Context(Box<geekofio_gateway::DenyReason>),
     #[error("a stored request no longer matches its digest")]
     Altered,
     #[error("another writer held the audit log for too long")]
