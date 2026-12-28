@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use common::{Server, client, config, ok};
 use geekofio_fetch::{Config, ConfigError, FetchError, Fetcher, MAX_URL_BYTES, USER_AGENT};
 
@@ -121,6 +123,38 @@ fn entries_that_are_not_host_names_are_refused() {
         let mut config = Config::new(["a.test"]);
         set(&mut config);
         assert_eq!(Fetcher::new(config).err(), Some(ConfigError::Concurrency));
+    }
+}
+
+// Each case runs in a child of this test binary, so no other test sees the variable.
+#[test]
+fn certificate_variables_in_the_environment_are_refused() {
+    const CASE: &str = "GEEKOFIO_TEST_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        let expected = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .find(|name| *name == case)
+            .map(ConfigError::RootsOverridden);
+        assert_eq!(Fetcher::new(Config::new(["a.test"])).err(), expected);
+        return;
+    }
+    for case in ["SSL_CERT_FILE", "SSL_CERT_DIR", "neither"] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "certificate_variables_in_the_environment_are_refused",
+            ])
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .env(CASE, case);
+        if case != "neither" {
+            child.env(case, "");
+        }
+        let output = child.output().unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{case}: {report}");
+        assert!(report.contains("1 passed"), "{case}: {report}");
     }
 }
 

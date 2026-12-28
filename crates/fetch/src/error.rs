@@ -9,6 +9,8 @@ pub enum ConfigError {
     Host(String),
     #[error("a concurrency cap is zero or too large")]
     Concurrency,
+    #[error("{0} is set, which would change the trusted certificates")]
+    RootsOverridden(&'static str),
     #[error("no root certificate could be loaded")]
     Roots,
 }

@@ -52,7 +52,14 @@ fn redirect(url: &Url, status: StatusCode, headers: &HeaderMap) -> Result<Option
 }
 
 impl Fetcher {
+    /// Trusts the system's root certificates. Refuses to build while `SSL_CERT_FILE` or
+    /// `SSL_CERT_DIR` is set, since either one replaces them.
     pub fn new(config: Config) -> Result<Self, ConfigError> {
+        for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            if std::env::var_os(name).is_some() {
+                return Err(ConfigError::RootsOverridden(name));
+            }
+        }
         let transport = Transport::new(AddressPolicy::public(), transport::system_roots())?;
         Self::build(config, transport)
     }
