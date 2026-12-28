@@ -76,7 +76,8 @@ async fn a_write_waits_for_the_disk_when_the_session_would_not(pool: PgPool) {
 
     for (default, kept) in [
         ("off", "on"),
-        ("local", "local"),
+        ("local", "on"),
+        ("remote_write", "on"),
         ("remote_apply", "remote_apply"),
     ] {
         let gateway = session(&books.owner, AS_GATEWAY).await;

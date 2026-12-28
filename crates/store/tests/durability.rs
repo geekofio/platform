@@ -168,8 +168,13 @@ async fn writes_run_at_read_committed_in_a_serializable_session(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn writes_keep_a_setting_that_waits_for_less_than_a_replica(pool: PgPool) {
-    settings(pool, "set synchronous_commit = local", "local").await;
+async fn writes_wait_for_a_standby_when_the_session_waits_for_this_disk_only(pool: PgPool) {
+    settings(pool, "set synchronous_commit = local", "on").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn writes_wait_for_a_flush_when_the_session_waits_for_a_standby_to_write(pool: PgPool) {
+    settings(pool, "set synchronous_commit = remote_write", "on").await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -208,6 +213,24 @@ async fn migration_settings(pool: PgPool, setup: &'static str) -> Vec<(String, S
 async fn a_migration_waits_for_the_disk_when_the_session_would_not(pool: PgPool) {
     let seen = migration_settings(pool, "set synchronous_commit = off").await;
     assert_eq!(seen, [("on".to_owned(), "session".to_owned())]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migration_raises_a_setting_that_waits_for_less(pool: PgPool) {
+    for setup in [
+        "set synchronous_commit = local",
+        "set synchronous_commit = remote_write",
+    ] {
+        run(
+            &pool,
+            "drop event trigger if exists note; drop function if exists public.note_ddl;
+                    drop table if exists public.seen;
+                    drop schema if exists geekofio, geekofio_migrations cascade",
+        )
+        .await;
+        let seen = migration_settings(pool.clone(), setup).await;
+        assert_eq!(seen, [("on".to_owned(), "session".to_owned())], "{setup}");
+    }
 }
 
 #[sqlx::test(migrations = false)]

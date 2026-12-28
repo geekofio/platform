@@ -17,16 +17,16 @@ const LOCK_NOT_AVAILABLE: &str = "55P03";
 /// How long a bounded write waits for a lock, unless it has a reason to wait longer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
-// With `synchronous_commit` off, a crash can lose a write that was reported as made. Any other
-// value stays, since `remote_apply` waits for more than `on` does. It is set even when nothing
-// changes, so that a configuration reload cannot change it before the commit.
+// Below `on`, a crash or a failover can lose a write that was reported as made. `remote_apply`
+// stays, since it waits for more than `on` does. The value is set even when it does not
+// change, so that a configuration reload cannot change it before the commit.
 macro_rules! durable {
     ($local:literal) => {
         concat!(
             "select pg_catalog.set_config('synchronous_commit',
                 case when pg_catalog.current_setting('synchronous_commit')
-                          operator(pg_catalog.=) 'off'
-                     then 'on' else pg_catalog.current_setting('synchronous_commit') end, ",
+                          operator(pg_catalog.=) 'remote_apply'
+                     then 'remote_apply' else 'on' end, ",
             $local,
             ")"
         )

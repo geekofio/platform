@@ -169,6 +169,7 @@ async fn a_commit_waits_for_the_disk(pool: PgPool) {
     for setting in [
         "set synchronous_commit = off",
         "set synchronous_commit = local",
+        "set synchronous_commit = remote_write",
         "set synchronous_commit = remote_apply",
     ] {
         append(&session(&pool, setting).await).await;
@@ -178,7 +179,7 @@ async fn a_commit_waits_for_the_disk(pool: PgPool) {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(seen, ["on", "local", "remote_apply"]);
+    assert_eq!(seen, ["on", "on", "on", "remote_apply"]);
 }
 
 #[sqlx::test(migrations = false)]
