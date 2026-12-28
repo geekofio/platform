@@ -84,6 +84,9 @@ impl Gateway {
     }
 
     /// Decides what `agent` asks, logs the decision, and permits, holds or refuses it.
+    ///
+    /// Drive the future to its end. Dropped part way, it can leave a proposed subordinate
+    /// registered, which only a [`Permit`] may start.
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
         let (chain, logged) = self.decide(agent, &call, Stage::Call).await?;
         match &logged.decision {
