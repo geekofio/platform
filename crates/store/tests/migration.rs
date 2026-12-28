@@ -164,6 +164,8 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
         "create role passed_through; grant pg_write_all_data to passed_through;
          grant passed_through to geekofio_gateway"
             .to_owned(),
+        "grant geekofio_steward to geekofio_gateway with inherit false".to_owned(),
+        "grant geekofio_steward to geekofio_gateway with set false".to_owned(),
         // Owning the database makes a role a member of `pg_database_owner`.
         format!("alter database \"{database}\" owner to geekofio_gateway"),
     ] {
