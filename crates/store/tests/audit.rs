@@ -128,6 +128,37 @@ async fn what_is_appended_is_what_is_read_back(pool: PgPool) {
     assert_eq!(verify(&entries, &head), Ok(()));
 }
 
+// Rows already written are read by this exact form.
+#[sqlx::test(migrations = false)]
+async fn the_context_column_has_one_form(pool: PgPool) {
+    migrate(&pool).await;
+    let mut case = Case::new(&["a"]);
+    let ip = json!({ "fn": "ip", "arg": "10.0.0.1" });
+    let who = json!({ "type": "Agent", "id": "a" });
+    case.context = Context::from_json_value(
+        json!({ "b": [2, 1], "a": { "d": true, "c": "x" }, "e": { "__extn": ip }, "f": { "__entity": who } }),
+        None,
+    )
+    .unwrap();
+
+    audit::append(&pool, &request(&case), &Decision::Allow)
+        .await
+        .unwrap();
+
+    let stored: String = sqlx::query_scalar("select context::text from geekofio.audit_entry")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        concat!(
+            r#"[[null,"record",4],["a","record",2],["c","string","x"],["d","bool",true],"#,
+            r#"["b","set",2],[null,"long",1],[null,"long",2],"#,
+            r#"["e","extension","ip(\"10.0.0.1\")"],["f","entity","Agent::\"a\""]]"#,
+        )
+    );
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_nul_in_a_denial_is_still_logged(pool: PgPool) {
     migrate(&pool).await;

@@ -272,4 +272,10 @@ async fn an_append_does_not_wait_for_ever(pool: PgPool) {
         assert_eq!(assert_sound(&pool).await.count, 1);
     }
     assert_eq!(append(&gateway).await.sequence, 1);
+    // The limit ends with the append's own transaction.
+    let left: String = sqlx::query_scalar("select current_setting('lock_timeout')")
+        .fetch_one(&gateway)
+        .await
+        .unwrap();
+    assert_eq!(left, "0");
 }
