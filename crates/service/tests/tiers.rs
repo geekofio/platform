@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use geekofio_service::{ApprovalRefusal, Call};
+use geekofio_store::approval::RequestId;
 use sqlx::PgPool;
 
 /// Everything a decision could write besides the log.
@@ -34,6 +35,18 @@ fn resource(call: &Call) -> String {
 
 fn action(call: &Call) -> String {
     format!("Geekofio::Action::\"{}\"", call.action())
+}
+
+/// How an entry names the approval it claims.
+fn named(id: RequestId) -> String {
+    format!(r#"["approvalRequest","long",{}]"#, id.0)
+}
+
+async fn assert_unclaimed(world: &World, id: RequestId, why: &str) {
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("unclaimed"), "{row:?}");
+    assert_eq!(row.detail(), format!("request {}: {why}", id.0));
+    assert!(row.context.contains(&named(id)));
 }
 
 #[sqlx::test(migrations = false)]
@@ -108,27 +121,40 @@ async fn every_approval_action_is_held_and_claimed_once(pool: PgPool) {
 
             let early = world.claim(agent, call.clone(), id).await;
             assert_eq!(unclaimed(early), ApprovalRefusal::Pending);
+            assert_unclaimed(&world, id, "pending").await;
             world.answer(id, true).await;
             let permit = permitted(world.claim(agent, call.clone(), id).await);
-            let row = world.last().await;
+            let log = world.log().await;
+            let [.., verdict, row] = log.as_slice() else {
+                panic!("{log:?}");
+            };
+            assert_eq!(verdict.outcome, "needs_approval");
+            assert!(!verdict.context.contains("approvalRequest"));
+            // The permit names the entry that says it was given, and for which approval.
+            assert_eq!(row.outcome, "allow");
+            assert!(row.context.contains(&named(id)), "{row:?}");
+            assert_eq!(row.action, action(&call));
+            assert_eq!(row.chain, chain_of(agent));
             assert_eq!(permit.sequence(), u64::try_from(row.sequence).unwrap());
             assert_eq!(permit.hash().to_vec(), row.hash);
             assert_eq!(permit.call(), &call);
-            assert_eq!(row.outcome, "needs_approval");
 
             let again = world.claim(agent, call.clone(), id).await;
             assert_eq!(unclaimed(again), ApprovalRefusal::AlreadyUsed);
+            assert_unclaimed(&world, id, "already used").await;
 
             let refused = held(world.call(agent, call.clone()).await);
             world.answer(refused, false).await;
             let outcome = world.claim(agent, call.clone(), refused).await;
             assert_eq!(unclaimed(outcome), ApprovalRefusal::Refused);
+            assert_unclaimed(&world, refused, "refused").await;
 
             let late = held(world.call(agent, call.clone()).await);
             world.answer(late, true).await;
             world.expire_request(late).await;
             let outcome = world.claim(agent, call.clone(), late).await;
             assert_eq!(unclaimed(outcome), ApprovalRefusal::Expired);
+            assert_unclaimed(&world, late, "expired").await;
         }
     }
     assert_eq!(world.count("geekofio.approval_use").await, 9);
@@ -156,6 +182,7 @@ async fn an_approval_is_for_one_agent_and_one_call(pool: PgPool) {
     let missing = geekofio_store::approval::RequestId(id.0 + 100);
     let outcome = world.claim("lead", publish("q3"), missing).await;
     assert_eq!(unclaimed(outcome), ApprovalRefusal::Unknown);
+    assert_unclaimed(&world, missing, "unknown").await;
     allowed(world.claim("lead", publish("q3"), id).await);
     world.finish().await;
 }

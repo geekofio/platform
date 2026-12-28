@@ -16,7 +16,7 @@ use geekofio_store::approval::{self, Filed, Pending, RequestId};
 use geekofio_store::ledger::{self, Account, Cents};
 use geekofio_store::{agents, audit, lease};
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const THRESHOLD: i64 = 500;
@@ -211,6 +211,42 @@ impl World {
         self.log().await.pop().expect("an entry")
     }
 
+    /// Another session that holds the table until it commits.
+    pub async fn hold_table(&self, table: &str, mode: &str) -> Transaction<'static, Postgres> {
+        self.hold(format!("lock table geekofio.{table} in {mode} mode"))
+            .await
+    }
+
+    /// Another session that holds the lock every append to the log takes.
+    pub async fn hold_log(&self) -> Transaction<'static, Postgres> {
+        self.hold("select pg_advisory_xact_lock(7450479463790048372)".to_owned())
+            .await
+    }
+
+    pub async fn hold(&self, sql: String) -> Transaction<'static, Postgres> {
+        let mut held = self.owner.begin().await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held
+    }
+
+    /// Returns once `sessions` wait for a lock in a statement that names `what`.
+    pub async fn until_waiting(&self, sessions: i64, what: &str) {
+        let waiting = format!(
+            "pg_stat_activity where datname = current_database()
+               and wait_event_type = 'Lock' and query like '%{what}%'"
+        );
+        for _ in 0..300 {
+            if self.count(&waiting).await == sessions {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{sessions} sessions did not wait in {what}");
+    }
+
     /// The log grew by exactly `entries`.
     pub async fn tally(&self, entries: i64) {
         self.decided.set(self.decided.get() + entries);
@@ -233,7 +269,9 @@ impl World {
 
     pub async fn claim(&self, agent: &str, call: Call, id: RequestId) -> Outcome {
         let outcome = self.gateway.claim(&uid(agent), call, id).await.unwrap();
-        self.tally(1).await;
+        // A claim that gets as far as the queue logs what came of it.
+        let queued = !matches!(outcome, Outcome::Refused(Refusal::Denied(_)));
+        self.tally(if queued { 2 } else { 1 }).await;
         outcome
     }
 
@@ -280,8 +318,8 @@ impl World {
         .await;
     }
 
-    /// The log is whole from its start and from every head taken on the way, and holds one
-    /// entry for each call and claim.
+    /// The log is whole from its start and from every head taken on the way, and holds
+    /// exactly the entries the calls and claims account for.
     pub async fn finish(&self) {
         assert_eq!(self.count("geekofio.audit_entry").await, self.decided.get());
         let head = audit::head(&self.books).await.unwrap();

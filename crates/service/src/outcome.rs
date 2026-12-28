@@ -1,5 +1,8 @@
 //! What a call comes to.
 
+use std::fmt;
+use std::time::SystemTime;
+
 use geekofio_audit::Entry;
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::EntityUid;
@@ -20,9 +23,9 @@ pub enum Outcome {
 /// Why a call was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The log's entry records this reason.
+    /// The log's last entry for the call records this reason.
     Denied(DenyReason),
-    /// The log's entry records what the policies answered, not that the claim failed.
+    /// The log records the policies' answer and then an `unclaimed` entry.
     Approval(ApprovalRefusal),
 }
 
@@ -36,10 +39,24 @@ pub enum ApprovalRefusal {
     AlreadyUsed,
     /// No request with this id is for this agent, this call and the records as they are.
     Unknown,
-    Unreadable(String),
 }
 
-/// Leave to carry out one call, once. It names the log's entry for the decision.
+/// As the log's detail words it.
+impl fmt::Display for ApprovalRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pending => "pending",
+            Self::Refused => "refused",
+            Self::Expired => "expired",
+            Self::AlreadyUsed => "already used",
+            Self::Unknown => "unknown",
+        })
+    }
+}
+
+/// Leave to carry out one call, once. It names the log's entry that permits it.
+///
+/// An executor must not act on it at or after [`Permit::valid_until`].
 ///
 /// Nothing outside this crate can make one:
 ///
@@ -67,6 +84,18 @@ pub enum ApprovalRefusal {
 /// ```compile_fail
 /// let permit = geekofio_service::Permit::default();
 /// ```
+///
+/// Nor call its constructor:
+///
+/// ```compile_fail
+/// use geekofio_service::{Call, Permit};
+///
+/// fn forge(entry: &geekofio_audit::Entry) -> Permit {
+///     let agent = r#"Geekofio::Agent::"a""#.parse().unwrap();
+///     let call = Call::ReadTask { task: "t".to_owned() };
+///     Permit::new(agent, call, entry, std::time::SystemTime::now())
+/// }
+/// ```
 #[derive(Debug)]
 #[must_use]
 pub struct Permit {
@@ -74,11 +103,18 @@ pub struct Permit {
     call: Call,
     sequence: u64,
     hash: [u8; 32],
+    valid_until: SystemTime,
 }
 
 impl Permit {
-    pub(crate) fn new(agent: EntityUid, call: Call, entry: &Entry) -> Self {
+    pub(crate) fn new(
+        agent: EntityUid,
+        call: Call,
+        entry: &Entry,
+        valid_until: SystemTime,
+    ) -> Self {
         Self {
+            valid_until,
             agent,
             call,
             sequence: entry.sequence,
@@ -104,6 +140,19 @@ impl Permit {
     #[must_use]
     pub fn hash(&self) -> [u8; 32] {
         self.hash
+    }
+
+    /// The earlier of the lease's expiry and those of the agents the call depends on, by
+    /// the database's clock, as read after the last write.
+    #[must_use]
+    pub fn valid_until(&self) -> SystemTime {
+        self.valid_until
+    }
+
+    /// Whether it may still be acted on at `time`.
+    #[must_use]
+    pub fn good_at(&self, time: SystemTime) -> bool {
+        time < self.valid_until
     }
 
     /// Uses the permit up, giving who may do what.

@@ -21,7 +21,9 @@
 mod call;
 mod error;
 mod gateway;
+mod logged;
 mod outcome;
+mod recheck;
 mod request;
 
 pub use call::{Call, MAX_AGENT_UID_CHARS, MAX_ID_BYTES};

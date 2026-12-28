@@ -10,7 +10,7 @@ use geekofio_store::ledger::LedgerError;
 pub enum ServiceError {
     #[error("the decision could not be logged: {0}")]
     Log(#[source] StoreError),
-    #[error("the approval request could not be filed: {0}")]
+    #[error("the approval queue would not take a request or answer a claim: {0}")]
     Approval(#[source] StoreError),
     /// The refusal is in the log, and the proposed subordinate is still registered.
     #[error("a refused proposal could not be retired: {0}")]

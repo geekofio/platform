@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{ApprovalRefusal, Call};
+use geekofio_service::{ApprovalRefusal, Call, ServiceError};
 use geekofio_store::ledger::{self, Cents};
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
@@ -215,20 +215,29 @@ async fn a_claim_reads_and_decides_everything_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn an_unreadable_approval_permits_nothing(pool: PgPool) {
+async fn an_unreadable_approval_is_an_error_and_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     let id = held(world.call("lead", create("new", BIG)).await);
     world.answer(id, true).await;
     world
         .sql("revoke select on geekofio.approval_decision from geekofio_gateway")
         .await;
-    let outcome = world.claim("lead", create("new", BIG), id).await;
-    let refusal = unclaimed(outcome);
+    let error = world
+        .gateway
+        .claim(&uid("lead"), create("new", BIG), id)
+        .await
+        .unwrap_err();
     assert!(
-        matches!(&refusal, ApprovalRefusal::Unreadable(why) if why.contains("permission denied")),
-        "{refusal:?}"
+        matches!(&error, ServiceError::Approval(cause)
+            if cause.to_string().contains("permission denied")),
+        "{error:?}"
     );
+    world.tally(2).await;
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("unclaimed"));
+    assert!(row.detail().contains("unreadable: "), "{}", row.detail());
     assert!(waits(&world, "new").await);
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
     world
         .sql("grant select on geekofio.approval_decision to geekofio_gateway")
         .await;

@@ -8,7 +8,7 @@ use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::Outcome;
 use geekofio_store::{agents, lease};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
 async fn without_a_current_lease_nothing_is_permitted(pool: PgPool) {
@@ -154,36 +154,13 @@ async fn a_subordinate_that_may_not_act_is_not_funded_or_retired(pool: PgPool) {
     world.finish().await;
 }
 
-/// Holds the lease's table, which the pipeline reads after the chain.
-async fn hold_the_lease(world: &World) -> Transaction<'static, Postgres> {
-    let mut held = world.owner.begin().await.unwrap();
-    sqlx::query("lock table geekofio.steward_check_in in access exclusive mode")
-        .execute(&mut *held)
-        .await
-        .unwrap();
-    held
-}
-
-async fn until_the_pipeline_waits(world: &World) {
-    for _ in 0..300 {
-        let waits = world
-            .count(
-                "pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-            )
-            .await;
-        if waits > 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("nothing waited for the lock");
-}
-
 /// Changes the registry once the pipeline has read the chain and before it decides.
 async fn call_around(world: &World, change: impl Future<Output = ()>) -> Outcome {
-    let held = hold_the_lease(world).await;
+    let held = world
+        .hold_table("steward_check_in", "access exclusive")
+        .await;
     let (outcome, ()) = tokio::join!(world.call("worker", read_task()), async {
-        until_the_pipeline_waits(world).await;
+        world.until_waiting(1, "steward_check_in").await;
         change.await;
         held.commit().await.unwrap();
     });

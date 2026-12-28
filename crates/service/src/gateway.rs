@@ -1,19 +1,19 @@
 //! The pipeline. The order is the point: nothing is permitted, held or claimed unless its
-//! decision is already in the log.
+//! decision is already in the log, and nothing is permitted on records read before the last
+//! write.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
-use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
-use geekofio_store::approval::{self, Claim, Proposal, RequestId};
-use geekofio_store::lease::LeaseReading;
-use geekofio_store::{agents, audit, lease};
+use geekofio_gateway::{Decision, DenyReason, Engine};
+use geekofio_store::approval::{self, Claim, RequestId};
+use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::call::check_length;
 use crate::error::registry;
-use crate::request::{Asked, Draft, Records, Stage, to_context};
+use crate::logged::{Logged, Subject};
+use crate::request::{Asked, Draft, Records, Stage};
 use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
 
 #[derive(Debug, Clone, Copy)]
@@ -26,51 +26,8 @@ pub struct Config {
 
 pub struct Gateway {
     engine: Engine,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     config: Config,
-}
-
-/// A decision that is in the log.
-struct Logged {
-    entry: Entry,
-    decision: Decision,
-    action: EntityUid,
-    resource: EntityUid,
-    record: Context,
-    registered: Option<EntityUid>,
-}
-
-/// What the request the engine judges and the one the log records have in common.
-struct Subject<'a> {
-    chain: &'a [EntityUid],
-    action: &'a EntityUid,
-    resource: &'a EntityUid,
-    reading: &'a LeaseReading,
-}
-
-impl<'a> Subject<'a> {
-    fn request(&self, context: &'a Context, entities: &'a Entities) -> ActionRequest<'a> {
-        ActionRequest {
-            chain: self.chain,
-            action: self.action,
-            resource: self.resource,
-            context,
-            entities,
-            now: self.reading.now,
-            lease_expires_at: self.reading.expires_at,
-        }
-    }
-}
-
-impl Logged {
-    fn proposal<'a>(&'a self, chain: &'a [EntityUid]) -> Proposal<'a> {
-        Proposal {
-            chain,
-            action: &self.action,
-            resource: &self.resource,
-            context: &self.record,
-        }
-    }
 }
 
 impl Gateway {
@@ -85,65 +42,126 @@ impl Gateway {
 
     /// Decides what `agent` asks, logs the decision, and permits, holds or refuses it.
     ///
-    /// Drive the future to its end. Dropped part way, it can leave a proposed subordinate
-    /// registered, which only a [`Permit`] may start.
+    /// Drive the future to its end. Dropped part way, or cut off from the database, it can
+    /// leave any of these:
+    /// - a proposed subordinate registered, with no entry in the log
+    /// - a `needs_approval` entry with no request in the queue
+    /// - a filed request whose id the agent never gets, which the steward may still approve
+    /// - an `allow` entry with no permit
+    /// - a refused proposal not yet retired
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
-        let (chain, logged) = self.decide(agent, &call, Stage::Call).await?;
+        let logged = self.decide(agent, &call, Stage::Call).await?;
+        let registered = logged.registered.as_ref();
         match &logged.decision {
-            Decision::Allow => Ok(Outcome::Permitted(Permit::new(
-                agent.clone(),
-                call,
-                &logged.entry,
-            ))),
+            Decision::Allow => match self
+                .recheck(agent, &call, &logged, None, registered)
+                .await?
+            {
+                Ok(until) => Ok(Outcome::Permitted(Permit::new(
+                    agent.clone(),
+                    call,
+                    &logged.entry,
+                    until,
+                ))),
+                Err(reason) => Ok(refused(reason)),
+            },
             Decision::NeedsApproval => {
-                let proposal = logged.proposal(&chain);
+                let proposal = logged.proposal();
                 match approval::request(&self.pool, &proposal, self.config.approval_wait).await {
                     Ok(id) => Ok(Outcome::Held(id)),
                     Err(error) => {
                         // The filing error is the one to report.
-                        let _ = self.withdraw(logged.registered.as_ref()).await;
+                        let _ = self.withdraw(registered).await;
                         Err(ServiceError::Approval(error))
                     }
                 }
             }
             Decision::Deny(reason) => {
-                self.withdraw(logged.registered.as_ref()).await?;
-                Ok(Outcome::Refused(Refusal::Denied(reason.clone())))
+                self.withdraw(registered).await?;
+                Ok(refused(reason.clone()))
             }
         }
     }
 
     /// Uses the steward's approval of request `id`, which [`Gateway::call`] filed for this
     /// agent and call. Everything is read and decided again first.
+    ///
+    /// The approval is used up before the permit's entry is written, so an error after that
+    /// spends it and permits nothing. Dropped part way, or cut off from the database, a
+    /// claim can leave any of these:
+    /// - a spent approval with no permit
+    /// - for a create, a proposed subordinate that can then never start
+    /// - an `allow` entry with no permit
+    /// - a refused or expired proposal not yet retired
     pub async fn claim(
         &self,
         agent: &EntityUid,
         call: Call,
         id: RequestId,
     ) -> Result<Outcome, ServiceError> {
-        let (chain, logged) = self.decide(agent, &call, Stage::Claim).await?;
+        let logged = self.decide(agent, &call, Stage::Claim).await?;
         if let Decision::Deny(reason) = &logged.decision {
-            return Ok(Outcome::Refused(Refusal::Denied(reason.clone())));
+            return Ok(refused(reason.clone()));
         }
-        let refusal = match approval::claim(&self.pool, id, &logged.proposal(&chain)).await {
-            Claim::Approved => {
-                let permit = Permit::new(agent.clone(), call, &logged.entry);
-                return Ok(Outcome::Permitted(permit));
-            }
-            Claim::Pending => ApprovalRefusal::Pending,
-            Claim::Refused => ApprovalRefusal::Refused,
-            Claim::Expired => ApprovalRefusal::Expired,
-            Claim::AlreadyUsed => ApprovalRefusal::AlreadyUsed,
-            Claim::Unknown => ApprovalRefusal::Unknown,
-            Claim::Unreadable(error) => ApprovalRefusal::Unreadable(error.to_string()),
+        // The subordinate that no permit can start once its request is over.
+        let held = matches!(call, Call::CreateSubordinate { .. }).then_some(&logged.resource);
+        let answered = match approval::claim(&self.pool, id, &logged.proposal()).await {
+            Claim::Approved => return self.claimed(agent, call, id, &logged, held).await,
+            Claim::Pending => Ok(ApprovalRefusal::Pending),
+            Claim::Refused => Ok(ApprovalRefusal::Refused),
+            Claim::Expired => Ok(ApprovalRefusal::Expired),
+            Claim::AlreadyUsed => Ok(ApprovalRefusal::AlreadyUsed),
+            Claim::Unknown => Ok(ApprovalRefusal::Unknown),
+            Claim::Unreadable(error) => Err(error),
         };
-        // These two are final, so a subordinate held on this request never starts.
-        if matches!(call, Call::CreateSubordinate { .. })
-            && matches!(refusal, ApprovalRefusal::Refused | ApprovalRefusal::Expired)
-        {
-            self.withdraw(Some(&logged.resource)).await?;
+        let why = match &answered {
+            Ok(refusal) => refusal.to_string(),
+            Err(error) => format!("unreadable: {error}"),
+        };
+        let request = id.0;
+        let decision = Decision::Deny(DenyReason::Unclaimed { request, why });
+        let appended = self.append(&logged, Some(id), &decision).await;
+        if matches!(
+            answered,
+            Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired)
+        ) {
+            self.withdraw(held).await?;
         }
-        Ok(Outcome::Refused(Refusal::Approval(refusal)))
+        appended?;
+        match answered {
+            Ok(refusal) => Ok(Outcome::Refused(Refusal::Approval(refusal))),
+            Err(error) => Err(ServiceError::Approval(error)),
+        }
+    }
+
+    /// Logs and permits a claim whose approval has just been used up.
+    async fn claimed(
+        &self,
+        agent: &EntityUid,
+        call: Call,
+        id: RequestId,
+        logged: &Logged,
+        held: Option<&EntityUid>,
+    ) -> Result<Outcome, ServiceError> {
+        if let Err(reason) = self.recheck(agent, &call, logged, Some(id), held).await? {
+            return Ok(refused(reason));
+        }
+        let entry = match self.append(logged, Some(id), &Decision::Allow).await {
+            Ok(entry) => entry,
+            Err(error) => {
+                // The log's error is the one to report.
+                let _ = self.withdraw(held).await;
+                return Err(error);
+            }
+        };
+        // That write can wait for the log, so everything is read once more.
+        match self.recheck(agent, &call, logged, Some(id), held).await? {
+            Ok(until) => {
+                let permit = Permit::new(agent.clone(), call, &entry, until);
+                Ok(Outcome::Permitted(permit))
+            }
+            Err(reason) => Ok(refused(reason)),
+        }
     }
 
     /// Reads the records, asks the engine and appends its answer to the log. A refusal
@@ -153,7 +171,7 @@ impl Gateway {
         agent: &EntityUid,
         call: &Call,
         stage: Stage,
-    ) -> Result<(Vec<EntityUid>, Logged), ServiceError> {
+    ) -> Result<Logged, ServiceError> {
         let records = Records {
             pool: &self.pool,
             approval_threshold_cents: self.config.approval_threshold_cents,
@@ -165,62 +183,42 @@ impl Gateway {
         };
         let asked = records.gather(agent, call, stage, &mut draft).await;
         let reading = lease::read(&self.pool).await;
+        // Read again, so that a retirement or an expiry during the other reads is seen.
         let asked = match asked {
-            Ok(asked) => self.still_acting(agent, reading.now).await.map(|()| asked),
+            Ok(asked) => agents::chain(&self.pool, agent)
+                .await
+                .map(|_| asked)
+                .map_err(registry),
             Err(reason) => Err(reason),
         };
         if draft.chain.is_empty() {
             draft.chain = self.claimed_chain(agent).await;
         }
 
-        let action = call.action_uid().map_err(ServiceError::Name)?;
-        let resource = call.logged_resource().map_err(ServiceError::Name)?;
-        let record = to_context(draft.record).map_err(ServiceError::Name)?;
-
         let subject = Subject {
-            chain: &draft.chain,
-            action: &action,
-            resource: &resource,
-            reading: &reading,
+            chain: draft.chain,
+            action: call.action_uid().map_err(ServiceError::Name)?,
+            resource: call.logged_resource().map_err(ServiceError::Name)?,
+            reading,
         };
         let decision = match asked.and_then(entities) {
             Ok((context, entities)) => self.engine.decide(&subject.request(&context, &entities)),
             Err(reason) => Decision::Deny(*reason),
         };
-        let none = Entities::empty();
-        let appended = audit::append(&self.pool, &subject.request(&record, &none), &decision).await;
-        let entry = match appended {
-            Ok(entry) => entry,
+        match subject.append(&self.pool, &draft.record, &decision).await {
+            Ok(entry) => Ok(Logged::new(
+                subject,
+                draft.record,
+                draft.registered,
+                entry,
+                decision,
+            )?),
             Err(error) => {
                 // The log's error is the one to report.
                 let _ = self.withdraw(draft.registered.as_ref()).await;
-                return Err(ServiceError::Log(error));
+                Err(error)
             }
-        };
-        let logged = Logged {
-            entry,
-            decision,
-            action,
-            resource,
-            record,
-            registered: draft.registered,
-        };
-        Ok((draft.chain, logged))
-    }
-
-    /// Reads the chain again, last of all, so that a retirement or an expiry during the
-    /// other reads is seen.
-    async fn still_acting(
-        &self,
-        agent: &EntityUid,
-        now: SystemTime,
-    ) -> Result<(), Box<DenyReason>> {
-        let chain = agents::chain(&self.pool, agent).await.map_err(registry)?;
-        if now >= chain.valid_until() {
-            let agent = agent.to_string();
-            return Err(DenyReason::ExpiredAgent { agent }.into());
         }
-        Ok(())
     }
 
     /// The chain to log when no chain may act: the registry's line, or else the agent the
@@ -235,14 +233,20 @@ impl Gateway {
     }
 
     /// Retires a proposed subordinate that must not start.
-    async fn withdraw(&self, proposed: Option<&EntityUid>) -> Result<(), ServiceError> {
-        match proposed {
-            Some(agent) => agents::retire(&self.pool, agent)
-                .await
-                .map_err(ServiceError::Retire),
-            None => Ok(()),
+    pub(crate) async fn withdraw(&self, proposed: Option<&EntityUid>) -> Result<(), ServiceError> {
+        let Some(agent) = proposed else {
+            return Ok(());
+        };
+        match agents::retire(&self.pool, agent).await {
+            // Another call or claim got there first.
+            Ok(()) | Err(StoreError::AgentRetired(_)) => Ok(()),
+            Err(error) => Err(ServiceError::Retire(error)),
         }
     }
+}
+
+fn refused(reason: DenyReason) -> Outcome {
+    Outcome::Refused(Refusal::Denied(reason))
 }
 
 fn entities(asked: Asked) -> Result<(Context, Entities), Box<DenyReason>> {
