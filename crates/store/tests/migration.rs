@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use sqlx::migrate::MigrateError;
 
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
+const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
 
 /// Gives the migration's revoke loop something to take back.
 const OPEN_DEFAULTS: &str = "
@@ -43,6 +44,23 @@ const PLANTED: &str = "
       returns setof record language plpgsql as
       $$ begin raise exception 'a planted name was used'; end $$;
 
+    create function public.cardinality(text[]) returns integer language sql as
+      $$ select public.planted()::int $$;
+    create function public.array_ndims(text[]) returns integer language sql as
+      $$ select public.planted()::int $$;
+    create function public.array_position(text[], text) returns integer language sql as
+      $$ select public.planted()::int $$;
+    create function public.octet_length(bytea) returns integer language sql as
+      $$ select public.planted()::int $$;
+
+    create function public.compare(int4, int4) returns boolean language sql as
+      $$ select public.planted() $$;
+    create function public.compare(int8, int8) returns boolean language sql as
+      $$ select public.planted() $$;
+    create operator public.= (leftarg = int4, rightarg = int4, function = public.compare);
+    create operator public.= (leftarg = int8, rightarg = int8, function = public.compare);
+    create operator public.> (leftarg = int4, rightarg = int4, function = public.compare);
+
     create function public.compare(name, text) returns boolean language sql as
       $$ select public.planted() $$;
     create function public.compare(name, name) returns boolean language sql as
@@ -62,6 +80,9 @@ const PLANTED: &str = "
         leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
 
     create domain public.text as pg_catalog.text check (false);
+    create domain public.bool as pg_catalog.bool check (false);
+    create domain public.bytea as pg_catalog.bytea check (false);
+    create domain public.jsonb as pg_catalog.jsonb check (false);
     create domain public.int8 as pg_catalog.int8 check (false);
     create domain public.timestamptz as pg_catalog.timestamptz check (false);
     create domain public.record as pg_catalog.int4 check (false);
@@ -122,6 +143,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
 
     // The migrator's own bookkeeping is unqualified, so the file runs by itself.
     run(&shadowed, MIGRATION).await;
+    run(&shadowed, APPROVAL).await;
 
     assert_lease_works(&shadowed).await;
 }

@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod approval;
 mod error;
 pub mod lease;
 pub mod ledger;

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod approval;
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
 
