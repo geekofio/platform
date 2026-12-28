@@ -4,10 +4,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{DAY, check_in, decide, migrate, run, session};
+use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
+use sqlx::migrate::MigrateError;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// Everything sqlx leaves unqualified, under its own name in `public`, and temporary types
@@ -174,15 +175,14 @@ async fn an_emptied_record_is_refused(pool: PgPool) {
     assert_unrecorded(&pool).await;
 }
 
+// The key sqlx derives from the database's name.
+const HOLD_THE_LOCK: &str = "
+    select pg_advisory_lock(1026731422 * crc32(convert_to(current_database(), 'UTF8')))
+";
+
 #[sqlx::test(migrations = false)]
 async fn a_held_lock_ends_the_wait(pool: PgPool) {
-    // The key sqlx derives from the database's name.
-    let holder = session(
-        &pool,
-        "select pg_advisory_lock(
-             1026731422 * crc32(convert_to(current_database(), 'UTF8')))",
-    )
-    .await;
+    let holder = session(&pool, HOLD_THE_LOCK).await;
 
     let run = tokio::time::timeout(Duration::from_secs(90), geekofio_store::migrate(&pool));
     let error = run.await.expect("the wait had no end").unwrap_err();
@@ -191,6 +191,21 @@ async fn a_held_lock_ends_the_wait(pool: PgPool) {
     assert!(!has_lease_schema(&pool).await);
     holder.close().await;
     migrate(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn another_failure_to_take_the_lock_is_not_called_busy(pool: PgPool) {
+    let _holder = session(&pool, HOLD_THE_LOCK).await;
+    // Gives up well before the lock timeout would.
+    let caller = session(&pool, "set statement_timeout = '2s'").await;
+
+    let error = geekofio_store::migrate(&caller).await.unwrap_err();
+
+    let StoreError::Migrate(MigrateError::Execute(cause)) = &error else {
+        panic!("{error}");
+    };
+    // query_canceled
+    assert_eq!(code(cause).as_deref(), Some("57014"), "{cause}");
 }
 
 /// What another role could leave behind, how to take it away, and what the refusal says.
