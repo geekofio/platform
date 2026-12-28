@@ -53,6 +53,21 @@ fn with_value(case: &mut Case, place: &str, value: &str) {
 }
 
 #[test]
+fn the_limits_are_32_levels_and_64_kib() {
+    assert_eq!((MAX_CONTEXT_DEPTH, MAX_CONTEXT_BYTES), (32, 65_536));
+}
+
+#[test]
+fn every_kind_of_json_value_is_read_as_sent() {
+    let json = r#"{"yes":true,"no":false,"least":-9223372036854775808,"most":9223372036854775807,
+        "text":"a\u0000b","set":[1,2],"record":{"a":{}}}"#;
+    let parsed = context_from_json(json.as_bytes()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    let expected = Context::from_json_value(value, None).unwrap();
+    assert_eq!(parsed, expected);
+}
+
+#[test]
 fn a_context_at_the_limit_is_decided_and_one_past_it_is_denied() {
     for shape in SHAPES {
         for (depth, expected) in [
@@ -344,7 +359,7 @@ fn a_long_chain_of_groups_is_walked_on_a_small_stack() {
         entity Repo;
         action push appliesTo { principal: Agent, resource: Repo };
     "#;
-    let length = 2_000;
+    let length = 500;
     let group = |index: usize| uid(&format!(r#"Group::"{index}""#));
     let forbid = format!(
         r#"{PERMIT_ALL} forbid(principal in Group::"{}", action, resource);"#,

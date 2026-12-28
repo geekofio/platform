@@ -22,12 +22,12 @@ impl Shape {
 
     /// JSON for `depth` sets and records around a number.
     pub fn json(self, depth: usize) -> String {
-        (0..depth)
-            .rev()
-            .fold("1".to_owned(), |inner, level| match self.is_set(level) {
-                true => format!("[{inner}]"),
-                false => format!(r#"{{"a":{inner}}}"#),
-            })
+        // Joined once at the end, so a deep one costs time in its length.
+        let open = |level| if self.is_set(level) { "[" } else { r#"{"a":"# };
+        let close = |level| if self.is_set(level) { "]" } else { "}" };
+        let opening: String = (0..depth).map(open).collect();
+        let closing: String = (0..depth).rev().map(close).collect();
+        format!("{opening}1{closing}")
     }
 
     /// The schema type of `json(depth)`, with every record attribute required.

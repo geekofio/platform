@@ -131,3 +131,15 @@ impl<'de> Visitor<'de> for Tree {
         Ok(Value::Object(object))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every kind of JSON is accepted, so no error asks what was expected.
+    #[test]
+    fn the_reader_says_it_expects_json() {
+        let expected: &dyn serde::de::Expected = &Tree;
+        assert_eq!(expected.to_string(), "JSON");
+    }
+}
