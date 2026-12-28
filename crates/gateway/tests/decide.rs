@@ -405,3 +405,20 @@ fn missing_ancestor_in_the_chain_denies() {
     ]);
     assert_eq!(case.decide(&engine), missing(agent("root")));
 }
+
+#[test]
+fn autonomous_evaluation_error_on_a_later_principal_denies() {
+    let autonomous = r#"
+        permit(principal == Agent::"child", action, resource);
+        forbid(principal == Agent::"child", action, resource)
+        when { context.size + 9223372036854775807 > 0 };
+    "#;
+    let engine = Engine::new(OVERFLOW_SCHEMA, PERMIT_ALL, autonomous).unwrap();
+    match overflow_case(&["root", "child"]).decide(&engine) {
+        Decision::Deny(DenyReason::EvaluationError { set, principal, .. }) => {
+            assert_eq!(set, PolicySetName::Autonomous);
+            assert_eq!(principal, agent("child"));
+        }
+        other => panic!("expected an evaluation error, got {other:?}"),
+    }
+}
