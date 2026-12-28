@@ -16,7 +16,7 @@ pub struct ActionRequest<'a> {
     pub action: &'a EntityUid,
     pub resource: &'a EntityUid,
     pub context: &'a Context,
-    /// Must hold every principal in `chain`, `resource` and their ancestors, actions aside.
+    /// Must hold `chain`, `resource` and every entity they or `context` lead to, actions aside.
     pub entities: &'a Entities,
     pub now: SystemTime,
     pub lease_expires_at: SystemTime,
@@ -68,7 +68,7 @@ impl Engine {
             )?;
 
         let roots = request.chain.iter().chain([request.resource]);
-        require_present(&entities, roots.cloned())?;
+        require_present(&entities, request.context, roots.cloned())?;
 
         let mut refused = None;
         let mut autonomous = true;

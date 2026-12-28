@@ -28,6 +28,10 @@ pub enum DenyReason {
     MissingEntity {
         uid: EntityUid,
     },
+    /// An attribute, tag or context value that cannot be read for entity references.
+    UnreadableValue {
+        name: String,
+    },
     /// Cedar skips a policy that errors, so the response cannot be trusted.
     EvaluationError {
         set: PolicySetName,
