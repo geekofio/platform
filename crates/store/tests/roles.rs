@@ -87,7 +87,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     .await;
     migrate(&pool).await;
 
-    let grants: Vec<(String, String, String)> = sqlx::query_as(
+    let grants: Vec<(String, String, String, bool)> = sqlx::query_as(
         "with acls as (
             select 'schema ' || nspname as target, (aclexplode(nspacl)).*, nspowner as owner
               from pg_namespace where nspname = 'geekofio'
@@ -99,7 +99,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
               from pg_attribute join pg_class on pg_class.oid = attrelid
              where relnamespace = 'geekofio'::regnamespace
          )
-         select coalesce(rolname, 'public')::text, privilege_type, target::text
+         select coalesce(rolname, 'public')::text, privilege_type, target::text, is_grantable
            from acls left join pg_roles on pg_roles.oid = grantee
           where grantee <> owner
           order by 1, 2, 3",
@@ -109,7 +109,12 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     .unwrap();
 
     let grant = |role: &str, privilege: &str, target: &str| {
-        (role.to_owned(), privilege.to_owned(), target.to_owned())
+        (
+            role.to_owned(),
+            privilege.to_owned(),
+            target.to_owned(),
+            false,
+        )
     };
     assert_eq!(
         grants,
