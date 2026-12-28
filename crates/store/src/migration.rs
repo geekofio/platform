@@ -30,14 +30,20 @@ const DISTRUST: &str = "
         when current_user operator(pg_catalog.=) 'geekofio_gateway'
             then 'geekofio_gateway must not own it'
         when exists (select from space s, me where s.nspowner operator(pg_catalog.<>) me.oid)
-            then 'another role owns its schema'
+            then (select pg_catalog.format(
+                'role %I owns its schema; run migrate as that role, or drop '
+                'geekofio_migrations if that was a failed first run',
+                pg_catalog.pg_get_userbyid(s.nspowner)) from space s)
         when exists (
             select from space s cross join lateral pg_catalog.aclexplode(s.nspacl) a
              where a.grantee operator(pg_catalog.<>) s.nspowner
                and a.privilege_type operator(pg_catalog.=) 'CREATE')
             then 'another role can create objects in its schema'
         when exists (select from record t, me where t.relowner operator(pg_catalog.<>) me.oid)
-            then 'another role owns its table'
+            then (select pg_catalog.format(
+                'role %I owns its table; run migrate as that role, or drop '
+                'geekofio_migrations if that was a failed first run',
+                pg_catalog.pg_get_userbyid(t.relowner)) from record t)
         when exists (
             select from (
                 select t.relacl as acl, t.relowner as owner from record t
@@ -105,7 +111,9 @@ const REVOKE: &str = "
 const ISOLATION: &str = "set default_transaction_isolation = 'read committed'";
 
 /// Creates the roles, tables and grants. Run it as the database's owner, with the right
-/// to create roles.
+/// to create roles, and always as the same role: the first to run it owns the record. After a
+/// failed first run by another role, drop `geekofio_migrations`.
+/// Superusers and members of `pg_write_all_data` can write the record and are trusted.
 pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     // Detached, so that the settings made here never reach another caller of the pool.
     let mut connection = pool.acquire().await?.detach();

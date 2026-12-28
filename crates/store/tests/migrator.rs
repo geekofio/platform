@@ -179,7 +179,8 @@ const UNSAFE: [(&str, &str, &str); 11] = [
     (
         "alter schema geekofio_migrations owner to pg_monitor",
         "alter schema geekofio_migrations owner to current_user",
-        "another role owns its schema",
+        "role pg_monitor owns its schema; run migrate as that role, or drop \
+         geekofio_migrations if that was a failed first run",
     ),
     (
         "grant create on schema geekofio_migrations to pg_monitor",
@@ -194,7 +195,8 @@ const UNSAFE: [(&str, &str, &str); 11] = [
     (
         "alter table geekofio_migrations._sqlx_migrations owner to pg_monitor",
         "alter table geekofio_migrations._sqlx_migrations owner to current_user",
-        "another role owns its table",
+        "role pg_monitor owns its table; run migrate as that role, or drop \
+         geekofio_migrations if that was a failed first run",
     ),
     (
         "create function public.note() returns trigger language plpgsql as
