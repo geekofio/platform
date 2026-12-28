@@ -27,6 +27,15 @@ pub enum EngineError {
     Schema(#[source] Box<CedarSchemaError>),
     #[error("the schema has warnings: {warnings:?}")]
     SchemaWarnings { warnings: Vec<SchemaWarning> },
+    #[error("an entity in the schema nests required record attributes too far")]
+    SchemaNesting,
+    #[error("the schema uses the extension type `{name}`")]
+    SchemaExtension { name: String },
+    #[error("the {set} policy set calls the extension function `{function}`")]
+    Extension {
+        set: PolicySetName,
+        function: String,
+    },
     #[error("the {set} policy set does not parse: {source}")]
     Parse {
         set: PolicySetName,

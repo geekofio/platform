@@ -7,8 +7,9 @@ use cedar_policy::{
     Validator,
 };
 
+use crate::limits::{check_context, check_entities};
 use crate::presence::require_present;
-use crate::{Decision, DenyReason, EngineError, PolicySetName};
+use crate::{Decision, DenyReason, EngineError, PolicySetName, trusted};
 
 /// Everything one decision depends on, apart from the policies and schema.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +43,12 @@ impl Engine {
         if !warnings.is_empty() {
             return Err(EngineError::SchemaWarnings { warnings });
         }
+        if let Some(name) = trusted::in_schema(&schema) {
+            return Err(EngineError::SchemaExtension { name });
+        }
+        if trusted::nests_too_far(&schema) {
+            return Err(EngineError::SchemaNesting);
+        }
         let validator = Validator::new(schema.clone());
         let permitted = load(&validator, PolicySetName::Permitted, permitted)?;
         let autonomous = load(&validator, PolicySetName::Autonomous, autonomous)?;
@@ -55,12 +62,17 @@ impl Engine {
         })
     }
 
+    /// Context JSON an agent supplied must have been read by [`crate::context_from_json`].
+    /// Cedar runs an extension call while it builds a context, and that cannot be seen here.
     pub fn decide(&self, request: &ActionRequest<'_>) -> Decision {
         self.judge(request)
             .unwrap_or_else(|reason| Decision::Deny(*reason))
     }
 
     fn judge(&self, request: &ActionRequest<'_>) -> Result<Decision, Box<DenyReason>> {
+        // Ahead of everything, so that nothing below or in the log meets an unbounded value.
+        check_context(request.context)?;
+        check_entities(request.entities)?;
         if request.now >= request.lease_expires_at {
             return Err(DenyReason::LeaseLapsed.into());
         }
@@ -68,7 +80,7 @@ impl Engine {
             return Err(DenyReason::EmptyChain.into());
         }
 
-        // Built up front, so an invalid request is reported ahead of anything about the entities.
+        // Built up front, so an invalid request is reported ahead of invalid or missing entities.
         let requests = request
             .chain
             .iter()
@@ -182,6 +194,9 @@ fn load(validator: &Validator, set: PolicySetName, source: &str) -> Result<Polic
     })?;
     if policies.templates().next().is_some() {
         return Err(EngineError::Template { set });
+    }
+    if let Some(function) = trusted::in_policies(&policies) {
+        return Err(EngineError::Extension { set, function });
     }
     let result = validator.validate(&policies, ValidationMode::Strict);
     if !result.validation_passed() {

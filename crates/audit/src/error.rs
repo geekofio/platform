@@ -10,6 +10,8 @@ pub enum AuditError {
     TimeBeforeEpoch { sequence: u64 },
     #[error("the time of entry {sequence} does not fit in 64 bits of microseconds")]
     TimeOverflow { sequence: u64 },
+    #[error("the context of entry {sequence} is past the limits, and the decision does not say so")]
+    UnrecordableContext { sequence: u64 },
     #[error("the context value `{name}` cannot be read")]
     UnreadableContext { name: String },
     #[error("entry {sequence} is numbered {found}")]

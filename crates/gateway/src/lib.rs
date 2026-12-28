@@ -17,9 +17,14 @@
 mod decision;
 mod engine;
 mod error;
+mod json;
+mod limits;
 mod presence;
+mod trusted;
 
 pub use cedar_policy;
 pub use decision::{Decision, DenyReason};
 pub use engine::{ActionRequest, Engine};
 pub use error::{EngineError, PolicySetName};
+pub use json::context_from_json;
+pub use limits::{MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH, check_context};

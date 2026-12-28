@@ -181,4 +181,20 @@ mod tests {
             .into();
         assert_eq!(decode(&encode(&context), 1), Some(context));
     }
+
+    // The engine refuses such a context, and the column's format does not depend on that.
+    #[test]
+    fn a_context_far_deeper_than_json_parsers_go_round_trips() {
+        // The type itself recurses, and needs more than a test thread's stack.
+        let deep = || {
+            let value = (0..1000).fold(ContextValue::Long(1), |inner, level| match level % 2 {
+                0 => ContextValue::Set([inner].into()),
+                _ => ContextValue::Record([("a".to_owned(), inner)].into()),
+            });
+            let context = BTreeMap::from([("deep".to_owned(), value)]);
+            assert_eq!(decode(&encode(&context), usize::MAX), Some(context));
+        };
+        let thread = std::thread::Builder::new().stack_size(64 << 20);
+        thread.spawn(deep).unwrap().join().unwrap();
+    }
 }

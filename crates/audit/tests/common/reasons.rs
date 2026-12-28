@@ -20,4 +20,10 @@ pub const ALL: &[ReasonCode] = listed!(
     UnreadableValue,
     EvaluationError,
     NotPermitted,
+    ContextTooDeep,
+    ContextTooLarge,
+    ContextExtension,
+    InvalidContext,
+    EntityTooDeep,
+    EntityExtension,
 );

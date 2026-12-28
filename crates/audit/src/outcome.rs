@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use geekofio_gateway::{Decision, DenyReason};
+use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH};
 
 use crate::AuditError;
 
@@ -23,6 +23,12 @@ pub enum ReasonCode {
     UnreadableValue,
     EvaluationError,
     NotPermitted,
+    ContextTooDeep,
+    ContextTooLarge,
+    ContextExtension,
+    InvalidContext,
+    EntityTooDeep,
+    EntityExtension,
 }
 
 impl ReasonCode {
@@ -37,6 +43,12 @@ impl ReasonCode {
             Self::UnreadableValue => "unreadable_value",
             Self::EvaluationError => "evaluation_error",
             Self::NotPermitted => "not_permitted",
+            Self::ContextTooDeep => "context_too_deep",
+            Self::ContextTooLarge => "context_too_large",
+            Self::ContextExtension => "context_extension",
+            Self::InvalidContext => "invalid_context",
+            Self::EntityTooDeep => "entity_too_deep",
+            Self::EntityExtension => "entity_extension",
         }
     }
 }
@@ -55,6 +67,12 @@ impl FromStr for ReasonCode {
             "unreadable_value" => Ok(Self::UnreadableValue),
             "evaluation_error" => Ok(Self::EvaluationError),
             "not_permitted" => Ok(Self::NotPermitted),
+            "context_too_deep" => Ok(Self::ContextTooDeep),
+            "context_too_large" => Ok(Self::ContextTooLarge),
+            "context_extension" => Ok(Self::ContextExtension),
+            "invalid_context" => Ok(Self::InvalidContext),
+            "entity_too_deep" => Ok(Self::EntityTooDeep),
+            "entity_extension" => Ok(Self::EntityExtension),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -103,5 +121,22 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
             )
         }
         DenyReason::NotPermitted { principal } => (ReasonCode::NotPermitted, principal.to_string()),
+        DenyReason::ContextTooDeep { depth } => (
+            ReasonCode::ContextTooDeep,
+            format!("depth {depth}, the limit is {MAX_CONTEXT_DEPTH}"),
+        ),
+        DenyReason::ContextTooLarge { bytes } => (
+            ReasonCode::ContextTooLarge,
+            format!("{bytes} bytes, the limit is {MAX_CONTEXT_BYTES}"),
+        ),
+        DenyReason::ContextExtension { name } => (ReasonCode::ContextExtension, name.clone()),
+        DenyReason::InvalidContext { message } => (ReasonCode::InvalidContext, message.clone()),
+        DenyReason::EntityTooDeep { uid, depth } => (
+            ReasonCode::EntityTooDeep,
+            format!("{uid}: depth {depth}, the limit is {MAX_CONTEXT_DEPTH}"),
+        ),
+        DenyReason::EntityExtension { uid, name } => {
+            (ReasonCode::EntityExtension, format!("{uid}: {name}"))
+        }
     }
 }

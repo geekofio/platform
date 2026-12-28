@@ -42,7 +42,7 @@ pub fn base_context() -> Value {
         "public": false,
         "tags": ["finance", "q3"],
         "owner": { "__entity": { "type": "Geekofio::Agent", "id": "root" } },
-        "window": { "days": 7, "from": { "__extn": { "fn": "datetime", "arg": "2026-01-01" } } },
+        "window": { "days": 7, "from": "2026-01-01" },
     })
 }
 

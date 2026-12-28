@@ -9,7 +9,10 @@ use common::audit::{AS_GATEWAY, append, assert_sound, request};
 use common::{DAY, charter_engine, check_in, migrate, near, run, session};
 use geekofio_audit::{ContextValue, Entry, Head, Outcome, ReasonCode, verify};
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
-use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
+use geekofio_gateway::{
+    ActionRequest, Decision, DenyReason, Engine, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH,
+    context_from_json,
+};
 use geekofio_store::{StoreError, audit, lease};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -56,6 +59,9 @@ fn decisions() -> Vec<(Case, Decision)> {
     lapsed.lease_expires_at = lapsed.now;
     add(&open, lapsed);
     add(&open, Case::new(&[]));
+    let mut invalid_request = Case::new(&["a"]);
+    invalid_request.context = Context::from_json_value(json!({ "unexpected": 1 }), None).unwrap();
+    add(&open, invalid_request);
     let mut unexpected = Case::new(&["a"]);
     unexpected.context = every_kind_of_value();
     add(&open, unexpected);
@@ -71,7 +77,43 @@ fn decisions() -> Vec<(Case, Decision)> {
     add(&open, invalid);
     let overflow = Engine::new(case::OVERFLOW_SCHEMA, case::OVERFLOWING_FORBID, permit).unwrap();
     add(&overflow, case::overflow_case(&["a"]));
+    for case in refused() {
+        add(&open, case);
+    }
+    // Text the engine could not read has no context to log.
+    let Err(unread) = context_from_json(b"{") else {
+        panic!("half an object was read");
+    };
+    all.push((Case::new(&["a"]), Decision::Deny(*unread)));
     all
+}
+
+/// One request for each refusal that limits or extension values give.
+fn refused() -> Vec<Case> {
+    let deep = (0..=MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
+    let ip = json!({ "__extn": { "fn": "ip", "arg": "10.0.0.1" } });
+    let long = json!("x".repeat(MAX_CONTEXT_BYTES));
+    let context = |value: &Value| {
+        let mut case = Case::new(&["a"]);
+        case.context = Context::from_json_value(json!({ "v": value }), None).unwrap();
+        case
+    };
+    let attribute = |value: &Value| {
+        let entity = |kind: &str, id: &str| json!({ "uid": { "type": kind, "id": id }, "attrs": {}, "parents": [] });
+        let mut resource = entity("Repo", "octo-org/example");
+        resource["attrs"] = json!({ "v": value });
+        let mut case = Case::new(&["a"]);
+        case.entities =
+            Entities::from_json_value(json!([entity("Agent", "a"), resource]), None).unwrap();
+        case
+    };
+    vec![
+        context(&deep),
+        context(&long),
+        context(&ip),
+        attribute(&deep),
+        attribute(&ip),
+    ]
 }
 
 fn reason(entry: &Entry) -> Option<ReasonCode> {
@@ -108,14 +150,27 @@ async fn what_is_appended_is_what_is_read_back(pool: PgPool) {
             Some(LeaseLapsed),
             Some(EmptyChain),
             Some(InvalidRequest),
+            Some(ContextExtension),
             Some(MissingEntity),
             Some(InvalidEntities),
             Some(EvaluationError),
+            Some(ContextTooDeep),
+            Some(ContextTooLarge),
+            Some(ContextExtension),
+            Some(EntityTooDeep),
+            Some(EntityExtension),
+            Some(InvalidContext),
         ]
     );
     assert_eq!(entries[0].outcome, Outcome::Allow);
     assert_eq!(entries[1].outcome, Outcome::NeedsApproval);
-    let rich = &entries[5].context;
+    let deep = &entries[10];
+    assert!(deep.context.is_empty());
+    let Outcome::Deny { detail, .. } = &deep.outcome else {
+        panic!("not a denial");
+    };
+    assert_eq!(detail, "depth 33, the limit is 32");
+    let rich = &entries[6].context;
     assert_eq!(rich["least"], ContextValue::Long(i64::MIN));
     assert_ne!(rich["address"], rich["addressText"]);
     assert_ne!(rich["who"], rich["whoText"]);
@@ -182,48 +237,23 @@ async fn a_nul_in_a_denial_is_still_logged(pool: PgPool) {
     assert_sound(&pool).await;
 }
 
-/// A thousand sets and records, one inside the other.
-fn a_thousand_deep() -> Context {
-    let value = (0..1000).fold(json!(1), |inner, level| match level % 2 {
-        0 => Value::Array(vec![inner]),
-        _ => Value::Object([("a".to_owned(), inner)].into_iter().collect()),
-    });
-    Context::from_json_value(json!({ "deep": value }), None).unwrap()
-}
-
 #[sqlx::test(migrations = false)]
-async fn a_context_far_deeper_than_json_parsers_go_is_written(pool: PgPool) {
+async fn json_nested_as_deep_as_its_size_allows_is_refused_and_logged(pool: PgPool) {
     migrate(&pool).await;
-    let options = pool.connect_options().as_ref().clone();
+    let depth = 30_000;
+    let json = format!(r#"{{"v":{}{}}}"#, "[".repeat(depth), "]".repeat(depth));
 
-    // Cedar and the entry's own type recurse, and need more than a test thread's stack.
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let pool = PgPool::connect_with(options).await.unwrap();
-                let shut = case::engine("forbid(principal, action, resource);", case::PERMIT_ALL);
-                let mut case = Case::new(&["a"]);
-                case.context = a_thousand_deep();
-                let decision = case.decide(&shut);
-                assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
-                let request = request(&case);
-
-                let entry = audit::append(&pool, &request, &decision).await.unwrap();
-
-                let time = UNIX_EPOCH + Duration::from_micros(entry.time_micros);
-                let expected = Entry::record(None, time, &request, &decision).unwrap();
-                assert_eq!(entry, expected);
-                assert_eq!(assert_sound(&pool).await.hash, entry.hash);
-            });
-        })
-        .unwrap()
-        .join()
+    // A test thread's stack is the ordinary one.
+    let Err(refusal) = context_from_json(json.as_bytes()) else {
+        panic!("the context was read");
+    };
+    let case = Case::new(&["a"]);
+    let entry = audit::append(&pool, &request(&case), &Decision::Deny(*refusal))
+        .await
         .unwrap();
+
+    assert_eq!(reason(&entry), Some(ReasonCode::ContextTooDeep));
+    assert_eq!(assert_sound(&pool).await.hash, entry.hash);
 }
 
 #[sqlx::test(migrations = false)]
