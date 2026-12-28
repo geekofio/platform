@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 
+# Each run on main gets its own group, so none is cancelled or replaced while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # No debuginfo makes each build faster to link and the cache smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -35,10 +44,89 @@ jobs:
           git -C charter fetch --tags --quiet || { echo "cannot fetch the charter's tags"; exit 1; }
           git -C charter describe --tags --exact-match || { echo "charter is not at a release tag"; exit 1; }
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deps
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+
+  # A pull request mutates the lines it changes, in shards. A push to main mutates all of
+  # the two crates without I/O, the store being too slow to mutate in full. A mutant is
+  # tested by its own package's tests only, so each crate has to catch its own.
+  mutants:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0, 1, 2, 3]' || '[0]') }}
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          # The merge commit's first parent is the base branch.
+          fetch-depth: 2
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deps
+          save-if: "false"
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
+      # Building in place is what lets the mutants reuse the cached dependencies.
+      - id: mutants
+        env:
+          SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
+        run: |
+          args=(--in-place --test-tool nextest --cargo-arg=--locked)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+            cargo mutants "${args[@]}" --workspace --in-diff "$RUNNER_TEMP/pr.diff" \
+              --shard "$SHARD" --sharding round-robin
+          else
+            cargo mutants "${args[@]}" --package geekofio-gateway --package geekofio-audit
+          fi
+      # A run with nothing to mutate succeeds and writes no mutants.out, which counts as zeros.
+      - name: put the mutant counts in the job summary
+        if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
+        env:
+          OUTCOME: ${{ steps.mutants.outcome }}
+        run: |
+          {
+            if [ "$OUTCOME" != success ] && [ ! -s mutants.out/missed.txt ] && [ ! -s mutants.out/timeout.txt ]; then
+              echo "No mutant results: cargo mutants stopped before testing any."
+              exit 0
+            fi
+            echo "| crate | caught | missed | timeout | unviable |"
+            echo "| --- | --- | --- | --- | --- |"
+            for dir in crates/*/; do
+              row="| $dir |"
+              for outcome in caught missed timeout unviable; do
+                count=$(cat "mutants.out/$outcome.txt" 2>/dev/null | grep -c "^$dir" || true)
+                row="$row $count |"
+              done
+              echo "$row"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deny:
     runs-on: ubuntu-latest
