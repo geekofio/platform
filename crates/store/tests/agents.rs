@@ -6,7 +6,7 @@ mod agent;
 mod books;
 mod common;
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use agent::*;
 use books::*;
@@ -136,13 +136,9 @@ async fn a_retired_or_proposed_ancestor_stops_everyone_below(pool: PgPool) {
 async fn expiry_is_judged_by_the_databases_clock(pool: PgPool) {
     let books = org(pool).await;
     let (gateway, boss, worker) = (&books.gateway, uid("boss"), uid("worker"));
-    let soon = SystemTime::now() + Duration::from_secs(2);
-    agents::propose_subordinate(gateway, &worker, &uid("brief"), soon)
-        .await
-        .unwrap();
-    agents::activate(gateway, &uid("brief")).await.unwrap();
+    join(gateway, "worker", "brief").await;
     agents::chain(gateway, &uid("brief")).await.unwrap();
-    ok(&books.owner, "select pg_sleep(2.1)").await;
+    expire(&books.owner, "brief").await;
     names!(
         agents::chain(gateway, &uid("brief")).await,
         AgentExpired,
@@ -151,15 +147,7 @@ async fn expiry_is_judged_by_the_databases_clock(pool: PgPool) {
     agents::chain(gateway, &worker).await.unwrap();
 
     // An ancestor that expired alone, which the triggers never write.
-    tamper(
-        &books.owner,
-        &format!(
-            "update geekofio.agent set expires_at = created_at + interval '1 microsecond'
-              where id = {}",
-            agent_id("boss")
-        ),
-    )
-    .await;
+    expire(&books.owner, "boss").await;
     names!(agents::chain(gateway, &worker).await, AgentExpired, "boss");
     names!(agents::chain(gateway, &boss).await, AgentExpired, "boss");
 }

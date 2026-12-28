@@ -123,6 +123,16 @@ pub async fn tamper(owner: &PgPool, sql: &str) {
     ok(owner, format!("{off} {sql}; {on}")).await;
 }
 
+/// Puts an agent's expiry in the past, without a test having to outrun a short one.
+pub async fn expire(owner: &PgPool, name: &str) {
+    let sql = format!(
+        "update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+          where id = {}",
+        agent_id(name)
+    );
+    tamper(owner, &sql).await;
+}
+
 /// Every trigger on the registry's own tables.
 pub const TRIGGERS: [(&str, &str); 9] = [
     ("agent", "agent_authorise"),

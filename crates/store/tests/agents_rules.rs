@@ -61,8 +61,15 @@ async fn an_agent_cannot_be_its_own_ancestor(pool: PgPool) {
         "alter table geekofio.agent disable trigger agent_authorise",
     )
     .await;
-    let cycle = pair(next_id(&books.owner).await + 1);
     let older = Some("agent_parent_is_older");
+    let next = next_id(&books.owner).await;
+    let own = format!(
+        "insert into geekofio.agent (uid, parent_id, depth, expires_at)
+         values ('x', {}, 1, {IN_AN_HOUR})",
+        next
+    );
+    refused(&books.owner, own, CHECK_VIOLATION, older).await;
+    let cycle = pair(next_id(&books.owner).await + 1);
     refused(&books.owner, cycle, CHECK_VIOLATION, older).await;
 }
 
@@ -134,11 +141,7 @@ async fn there_is_at_most_one_orchestrator(pool: PgPool) {
          values ('a', true, {IN_AN_HOUR}), ('b', true, {IN_AN_HOUR})"
     );
     refused(&books.steward, pair, UNIQUE_VIOLATION, one).await;
-    ok(
-        &books.steward,
-        root("y", true, "clock_timestamp() + interval '1 second'"),
-    )
-    .await;
+    ok(&books.steward, root("y", true, IN_AN_HOUR)).await;
     refused(
         &books.steward,
         root("z", true, IN_AN_HOUR),
@@ -148,7 +151,7 @@ async fn there_is_at_most_one_orchestrator(pool: PgPool) {
     .await;
 
     // An expired orchestrator can act no more, so it can be replaced.
-    ok(&books.owner, "select pg_sleep(1.1)").await;
+    expire(&books.owner, "y").await;
     ok(&books.steward, root("z", true, IN_AN_HOUR)).await;
 }
 
@@ -241,13 +244,9 @@ async fn nothing_is_registered_under_a_parent_that_cannot_act(pool: PgPool) {
     inactive(gateway, child("y", "worker")).await;
     ok(gateway, child("y", "peer")).await;
 
-    ok(
-        &books.steward,
-        root("brief", false, "now() + interval '1 second'"),
-    )
-    .await;
+    ok(&books.steward, root("brief", false, IN_AN_HOUR)).await;
     ok(gateway, child("early", "brief")).await;
-    ok(&books.owner, "select pg_sleep(1.1)").await;
+    expire(&books.owner, "brief").await;
     inactive(gateway, child_of_id("z", &agent_id("brief"))).await;
 }
 
@@ -282,6 +281,58 @@ async fn the_whole_line_above_a_parent_is_checked(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_line_that_reaches_no_root_takes_nothing(pool: PgPool) {
+    let books = org(pool).await;
+    ok(&books.gateway, child("pending", "worker")).await;
+    // A walk that did not end would be cancelled here rather than refused.
+    let gateway = session(
+        &books.owner,
+        "set role geekofio_gateway; set statement_timeout = '10s'",
+    )
+    .await;
+    tamper(
+        &books.owner,
+        "alter table geekofio.agent drop constraint agent_parent_is_registered;
+         alter table geekofio.agent drop constraint agent_parent_is_older",
+    )
+    .await;
+
+    // A parent that is not there, then a cycle.
+    for parent in ["0".to_owned(), agent_id("worker")] {
+        let change = format!(
+            "update geekofio.agent set parent_id = {parent} where id = {}",
+            agent_id("lead")
+        );
+        tamper(&books.owner, &change).await;
+        inactive(&gateway, child_of_id("x", &agent_id("worker"))).await;
+        unactivatable(&gateway, activation("pending")).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_a_root_is_at_depth_0(pool: PgPool) {
+    let books = org(pool).await;
+    // The trigger sets the depth, and the constraint stands behind it.
+    ok(
+        &books.owner,
+        "alter table geekofio.agent disable trigger agent_authorise",
+    )
+    .await;
+    let row = |name: &str, parent: &str, depth: i32| {
+        format!(
+            "insert into geekofio.agent (uid, parent_id, depth, expires_at)
+             values ('{name}', {parent}, {depth}, {IN_AN_HOUR})"
+        )
+    };
+    let rule = Some("agent_only_a_root_is_at_depth_0");
+    for sql in [row("x", &agent_id("boss"), 0), row("x", "null", 1)] {
+        refused(&books.owner, sql, CHECK_VIOLATION, rule).await;
+    }
+    ok(&books.owner, row("x", &agent_id("boss"), 1)).await;
+    ok(&books.owner, row("y", "null", 0)).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn only_a_live_proposal_is_activated(pool: PgPool) {
     let books = org(pool).await;
     let gateway = &books.gateway;
@@ -304,18 +355,9 @@ async fn only_a_live_proposal_is_activated(pool: PgPool) {
     ok(gateway, retirement("peer")).await;
     unactivatable(gateway, activation("orphaned")).await;
 
-    let soon = "insert into geekofio.agent (uid, parent_id, expires_at)
-                select 'soon', id, now() + interval '1 second' from geekofio.agent
-                 where uid = 'Geekofio::Agent::\"lead\"'";
-    ok(gateway, soon).await;
-    ok(&books.owner, "select pg_sleep(1.1)").await;
-    unactivatable(
-        gateway,
-        "insert into geekofio.agent_activation (agent_id)
-         select id from geekofio.agent where uid = 'soon'"
-            .to_owned(),
-    )
-    .await;
+    ok(gateway, child("soon", "lead")).await;
+    expire(&books.owner, "soon").await;
+    unactivatable(gateway, activation("soon")).await;
     ok(gateway, activation("brief")).await;
 }
 
