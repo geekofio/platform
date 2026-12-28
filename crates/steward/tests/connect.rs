@@ -236,6 +236,13 @@ async fn the_url_is_never_printed(pool: PgPool) {
     }
     let output = run(args(&["status"]), Some(no_database.into())).await;
     assert!(output.err.contains("SQLSTATE 3D000"), "{output:?}");
+    // Each is refused before anything is sent.
+    let far = format!("postgres://u:{secret}@db.invalid/d?sslmode=disable");
+    let unbundled = format!("postgres://u:{secret}@db.invalid/d");
+    for url in [far, unbundled] {
+        let output = run(args(&["status"]), Some(url.into())).await;
+        says_nothing_secret(&output, secret, USAGE);
+    }
     // An unencoded slash moves the password into another part of the URL.
     let mangled = format!("postgres://u:1/{secret}@127.0.0.1:1/db");
     let output = run(args(&["status"]), Some(mangled.into())).await;

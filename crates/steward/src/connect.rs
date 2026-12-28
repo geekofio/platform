@@ -2,14 +2,14 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::Setup;
 use crate::failure::Failure;
+use crate::target;
 
 /// The environment variable that holds the database URL.
 pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
@@ -19,7 +19,6 @@ const ROLE: &str = "geekofio_steward";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 // No message here holds the URL, any part of it or an error that might quote it.
-
 pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<String, Failure> {
     let url = match file {
         Some(file) => std::fs::read_to_string(file).map_err(|error| {
@@ -42,9 +41,8 @@ pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<Str
 
 /// A pool of one connection on which `current_user` is the steward's role. `assume` runs on
 /// each connection ahead of the check.
-pub(crate) async fn open(url: &str, setup: Setup) -> Result<PgPool, Failure> {
-    let options = PgConnectOptions::from_str(url)
-        .map_err(|_| Failure::Usage("the database URL cannot be read".to_owned()))?;
+pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Result<PgPool, Failure> {
+    let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let mut first = tokio::time::timeout(PATIENCE, PgConnection::connect_with(&options))
         .await

@@ -2,14 +2,20 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
+use std::sync::Arc;
 
 use common::store::approval::{AS_GATEWAY, context, file, publish};
 use common::*;
 use geekofio_steward::URL_VARIABLE;
+use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::{ServerConfig, ServerConnection};
 use sqlx::PgPool;
 
 fn binary(url: Option<&str>, line: &[&str]) -> (i32, String, String) {
@@ -155,4 +161,138 @@ async fn it_reads_and_writes_the_database_in_its_environment(pool: PgPool) {
     assert!(err.contains("add --yes"), "{err}");
     let (code, out, _) = binary(url, &["stop", "--yes"]);
     assert_eq!(code, 0, "{out}");
+}
+
+/// Stands in for a server that asks for the password in clear, and returns what it was told.
+fn told(listener: TcpListener) -> (Vec<String>, String) {
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut message = |skip: usize| {
+        let mut head = [0; 4];
+        socket.read_exact(&mut head[skip..]).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(head) as usize - 4];
+        socket.read_exact(&mut body).unwrap();
+        body
+    };
+    // The startup message: a version, then names and values, each ended by a zero.
+    let startup = message(0);
+    let words = startup[4..]
+        .split(|&byte| byte == 0)
+        .filter(|word| !word.is_empty())
+        .map(|word| String::from_utf8(word.to_vec()).unwrap())
+        .collect();
+    socket.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 3]).unwrap();
+    let mut kind = [0];
+    socket.read_exact(&mut kind).unwrap();
+    assert_eq!(&kind, b"p");
+    let mut head = [0; 4];
+    socket.read_exact(&mut head).unwrap();
+    let mut password = vec![0; u32::from_be_bytes(head) as usize - 4];
+    socket.read_exact(&mut password).unwrap();
+    password.pop();
+    (words, String::from_utf8(password).unwrap())
+}
+
+#[test]
+fn nothing_comes_from_libpqs_variables_or_its_password_file() {
+    let home = std::env::temp_dir().join(format!("steward-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let passwords = home.join(".pgpass");
+    std::fs::write(&passwords, "*:*:*:*:from-the-password-file\n").unwrap();
+    std::fs::set_permissions(&passwords, PermissionsExt::from_mode(0o600)).unwrap();
+
+    for (rest, expected_password) in [("", ""), (":given", "given")] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("postgres://alice{rest}@127.0.0.1:{port}/?sslmode=disable");
+        let server = std::thread::spawn(move || told(listener));
+        let status = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"))
+            .arg("status")
+            .env(URL_VARIABLE, url)
+            .env("HOME", &home)
+            .env("PGPASSFILE", &passwords)
+            .env("PGHOST", "nowhere.invalid")
+            .env("PGPORT", "1")
+            .env("PGUSER", "mallory")
+            .env("PGPASSWORD", "from-the-environment")
+            .env("PGDATABASE", "elsewhere")
+            .env("PGSSLMODE", "verify-full")
+            .env("PGSSLROOTCERT", "/nonexistent")
+            .env("PGAPPNAME", "planted")
+            .output()
+            .unwrap()
+            .status;
+        assert_eq!(status.code(), Some(3));
+        let (words, password) = server.join().unwrap();
+        assert_eq!(password, expected_password);
+        let value = |name| {
+            let at = words.iter().position(|word| word == name)?;
+            words.get(at + 1).map(String::as_str)
+        };
+        assert_eq!(value("user"), Some("alice"), "{words:?}");
+        assert_eq!(value("database"), Some("alice"), "{words:?}");
+        assert_eq!(value("application_name"), Some("geekofio-steward"));
+        assert_eq!(value("options"), None, "{words:?}");
+    }
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_variable_that_cannot_be_overridden_stops_the_run() {
+    let output = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"))
+        .arg("status")
+        .env(URL_VARIABLE, "postgres://u@127.0.0.1:1/d")
+        .env("PGOPTIONS", "-c search_path=elsewhere")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(err.contains("unset PGOPTIONS"), "{err}");
+}
+
+/// Answers one TLS connection as `localhost`, and says whether the program went through with it.
+fn serves(listener: TcpListener, certified: CertifiedKey<KeyPair>) -> bool {
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut request = [0; 8];
+    socket.read_exact(&mut request).unwrap();
+    socket.write_all(b"S").unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key.into())
+        .unwrap();
+    let mut session = ServerConnection::new(Arc::new(config)).unwrap();
+    let mut stream = rustls::Stream::new(&mut session, &mut socket);
+    stream.read_exact(&mut [0; 4]).is_ok()
+}
+
+#[test]
+fn verify_full_checks_the_certificate_and_the_name() {
+    let certified = |name: &str| generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+    let bundle = std::env::temp_dir().join(format!("steward-tls-{}", std::process::id()));
+    for (served, trusted, goes_on) in [
+        ("localhost", true, true),
+        ("localhost", false, false),
+        ("elsewhere.invalid", true, false),
+    ] {
+        let server = certified(served);
+        let root = if trusted {
+            server.cert.pem()
+        } else {
+            certified(served).cert.pem()
+        };
+        std::fs::write(&bundle, root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("postgres://u@localhost:{port}/d?sslmode=verify-full");
+        let server = std::thread::spawn(move || serves(listener, server));
+        let path = bundle.to_str().unwrap();
+        let line = ["--root-certificates", path, "status"];
+        let (code, _, err) = binary(Some(&url), &line);
+        assert_eq!(code, 3, "{err}");
+        assert_eq!(server.join().unwrap(), goes_on, "{served} {trusted}: {err}");
+    }
+    std::fs::remove_file(&bundle).unwrap();
 }

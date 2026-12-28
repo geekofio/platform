@@ -24,6 +24,7 @@ mod parse;
 mod report;
 mod requests;
 mod status;
+mod target;
 mod text;
 
 use std::ffi::OsString;
@@ -114,7 +115,7 @@ pub async fn run_into(
     let mut report = Report::new(setup.columns, screen);
     let done = async {
         let url = connect::url(cli.url_file.as_deref(), url)?;
-        let pool = connect::open(&url, setup).await?;
+        let pool = connect::open(&url, cli.root_certificates.as_deref(), setup).await?;
         let command = dispatch(&pool, cli.command, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,

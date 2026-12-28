@@ -897,11 +897,15 @@ dependencies = [
  "geekofio-audit",
  "geekofio-gateway",
  "geekofio-store",
+ "percent-encoding",
+ "rcgen",
  "rustix",
+ "rustls",
  "serde_json",
  "sqlx",
  "time",
  "tokio",
+ "url",
 ]
 
 [[package]]

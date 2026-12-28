@@ -11,6 +11,8 @@ use crate::parse;
 /// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
 /// an argument. The login must be allowed to `set role geekofio_steward`.
 ///
+/// A database on another machine is reached only with full TLS verification.
+///
 /// A command that writes says what it will do, and does it only with --yes.
 ///
 /// Exit codes: 0 done, 1 refused or nothing done, 2 usage, 3 the database could not be
@@ -21,6 +23,11 @@ pub(crate) struct Cli {
     /// Read the database URL from this file.
     #[arg(long, global = true, value_name = "PATH")]
     pub url_file: Option<PathBuf>,
+
+    /// A PEM bundle of root certificates to check the server against. A database on another
+    /// machine needs it.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub root_certificates: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,
