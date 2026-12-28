@@ -13,6 +13,8 @@ pub enum StoreError {
     Time,
     #[error("a request cannot wait longer than 30 days")]
     Wait,
+    #[error("the context nests sets and records more than 32 deep")]
+    Depth,
     #[error("the context value `{0}` cannot be read")]
     Context(String),
     #[error("a stored request no longer matches its digest")]

@@ -12,6 +12,10 @@ use crate::StoreError;
 
 const DOMAIN: &[u8] = b"geekofio.approval.request.v1\0";
 
+// A stored context has to parse again, and `serde_json` stops at 128 levels of JSON. A
+// record takes two.
+const MAX_DEPTH: usize = 32;
+
 /// A request as it is stored.
 pub(super) struct Rendered {
     pub chain: Vec<String>,
@@ -68,27 +72,36 @@ pub(super) fn context_value(context: &Context) -> Result<Value, StoreError> {
         let Some(value) = context.get(&name) else {
             return Err(StoreError::Context(name));
         };
-        record.insert(name, value_of(&value));
+        record.insert(name, value_of(&value, 0)?);
     }
     Ok(Value::Object(record))
 }
 
-fn value_of(value: &EvalResult) -> Value {
-    match value {
+/// `depth` counts the sets and records around `value`.
+fn value_of(value: &EvalResult, depth: usize) -> Result<Value, StoreError> {
+    let inner = depth + 1;
+    if matches!(value, EvalResult::Set(_) | EvalResult::Record(_)) && inner > MAX_DEPTH {
+        return Err(StoreError::Depth);
+    }
+    Ok(match value {
         EvalResult::Bool(value) => Value::from(*value),
         EvalResult::Long(value) => Value::from(*value),
         EvalResult::String(value) => Value::from(value.as_str()),
         EvalResult::EntityUid(uid) => json!({ "entity": uid.to_string() }),
-        EvalResult::Set(set) => set.iter().map(value_of).collect(),
+        EvalResult::Set(set) => Value::Array(
+            set.iter()
+                .map(|item| value_of(item, inner))
+                .collect::<Result<_, _>>()?,
+        ),
         EvalResult::Record(record) => {
-            let fields: Map<_, _> = record
+            let fields = record
                 .iter()
-                .map(|(name, value)| (name.clone(), value_of(value)))
-                .collect();
+                .map(|(name, value)| Ok((name.clone(), value_of(value, inner)?)))
+                .collect::<Result<Map<_, _>, StoreError>>()?;
             json!({ "record": fields })
         }
         EvalResult::ExtensionValue(value) => json!({ "extension": value }),
-    }
+    })
 }
 
 #[cfg(test)]

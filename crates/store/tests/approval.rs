@@ -371,3 +371,34 @@ async fn writes_wait_for_the_disk_when_the_session_would_not(pool: PgPool) {
         ]
     );
 }
+
+/// A context holding `depth` records or sets, one inside another.
+fn nested(depth: usize, record: bool) -> Value {
+    let mut value = json!(1);
+    for _ in 0..depth {
+        value = if record {
+            json!({ "a": value })
+        } else {
+            json!([value])
+        };
+    }
+    json!({ "deep": value })
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_context_is_filed_only_as_deep_as_it_can_be_read_back(pool: PgPool) {
+    migrate(&pool).await;
+    for record in [true, false] {
+        let mut action = publish();
+        action.context = context(nested(32, record));
+        let id = file(&pool, &action).await;
+        answer(&pool, id, true).await;
+        let outcome = claim(&pool, id, &action).await;
+        assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+
+        action.context = context(nested(33, record));
+        let refused = approval::request(&pool, &action.proposal(), DAY).await;
+        assert!(matches!(refused, Err(StoreError::Depth)), "{refused:?}");
+    }
+    assert!(intact(&pool).await.is_empty());
+}
