@@ -6,7 +6,7 @@ mod agent;
 mod books;
 mod common;
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent::*;
 use books::*;
@@ -150,6 +150,52 @@ async fn expiry_is_judged_by_the_databases_clock(pool: PgPool) {
     expire(&books.owner, "boss").await;
     names!(agents::chain(gateway, &worker).await, AgentExpired, "boss");
     names!(agents::chain(gateway, &boss).await, AgentExpired, "boss");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_chain_is_valid_until_the_first_expiry_in_it(pool: PgPool) {
+    let books = empty(pool).await;
+    let (gateway, boss, sub) = (&books.gateway, uid("boss"), uid("sub"));
+    let micros = |time: SystemTime| {
+        let micros = time.duration_since(UNIX_EPOCH).unwrap().as_micros();
+        UNIX_EPOCH + Duration::from_micros(micros.try_into().unwrap())
+    };
+    let long = micros(tomorrow());
+    let short = long - Duration::from_secs(3600);
+    agents::create_root(&books.steward, &boss, false, long)
+        .await
+        .unwrap();
+    agents::propose_subordinate(gateway, &boss, &sub, short)
+        .await
+        .unwrap();
+    let now = || async {
+        let now: i64 =
+            sqlx::query_scalar("select (extract(epoch from clock_timestamp()) * 1000000)::int8")
+                .fetch_one(&books.owner)
+                .await
+                .unwrap();
+        UNIX_EPOCH + Duration::from_micros(now.try_into().unwrap())
+    };
+
+    let proposal = agents::proposal(gateway, &sub).await.unwrap();
+    assert_eq!(proposal.valid_until(), short);
+    agents::activate(gateway, &sub).await.unwrap();
+    let before = now().await;
+    let chain = agents::chain(gateway, &sub).await.unwrap();
+    let after = now().await;
+    assert_eq!(chain.valid_until(), short);
+    assert!((before..=after).contains(&chain.read_at()));
+    let root = agents::chain(gateway, &boss).await.unwrap();
+    assert_eq!(root.valid_until(), long);
+
+    // An ancestor that expires first, which the triggers never write.
+    let sooner = format!(
+        "update geekofio.agent set expires_at = expires_at - interval '2 hours' where id = {}",
+        agent_id("boss")
+    );
+    tamper(&books.owner, &sooner).await;
+    let chain = agents::chain(gateway, &sub).await.unwrap();
+    assert_eq!(chain.valid_until(), long - Duration::from_secs(7200));
 }
 
 #[sqlx::test(migrations = false)]

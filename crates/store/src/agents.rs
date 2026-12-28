@@ -12,7 +12,7 @@ use sqlx::query::Query;
 use sqlx::{PgPool, Postgres};
 
 use crate::StoreError;
-use crate::time::interval;
+use crate::time::{from_micros, interval};
 
 /// The most agents a chain can hold, the root included.
 pub const MAX_CHAIN: usize = 8;
@@ -26,25 +26,40 @@ pub struct Agent {
     pub orchestrator: bool,
 }
 
-/// An agent and all above it, read at one moment.
+/// An agent and all above it, read at one moment. A chain is read for one decision, and must
+/// be refused from `valid_until` on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chain(Vec<Agent>);
+pub struct Chain {
+    agents: Vec<Agent>,
+    read_at: SystemTime,
+    valid_until: SystemTime,
+}
 
 impl Chain {
     /// From the root down. Never empty.
     pub fn agents(&self) -> &[Agent] {
-        &self.0
+        &self.agents
     }
 
     pub fn uids(&self) -> Vec<EntityUid> {
-        self.0.iter().map(|agent| agent.uid.clone()).collect()
+        self.agents.iter().map(|agent| agent.uid.clone()).collect()
+    }
+
+    /// The database's clock at the read.
+    pub fn read_at(&self) -> SystemTime {
+        self.read_at
+    }
+
+    /// The earliest expiry of any agent in the chain.
+    pub fn valid_until(&self) -> SystemTime {
+        self.valid_until
     }
 
     /// Each agent as a Cedar entity whose parent is the one above it.
     pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
         let mut above = None;
-        let mut entities = Vec::with_capacity(self.0.len());
-        for agent in &self.0 {
+        let mut entities = Vec::with_capacity(self.agents.len());
+        for agent in &self.agents {
             let flag = RestrictedExpression::new_bool(agent.orchestrator);
             let entity = Entity::new(
                 agent.uid.clone(),
@@ -59,7 +74,8 @@ impl Chain {
     }
 }
 
-/// A subordinate that may not act yet, with all above it. It has no chain of principals.
+/// A subordinate that may not act yet, with all above it. It has no chain of principals, and
+/// like a chain it is read for one decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal(Chain);
 
@@ -67,6 +83,14 @@ impl Proposal {
     /// The proposed subordinate and all above it, for a request whose resource it is.
     pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
         self.0.entities()
+    }
+
+    pub fn read_at(&self) -> SystemTime {
+        self.0.read_at()
+    }
+
+    pub fn valid_until(&self) -> SystemTime {
+        self.0.valid_until()
     }
 }
 
@@ -110,8 +134,10 @@ const RETIRE: &str = "
     select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
 ";
 
+// Times travel as microseconds since 1970.
 const LINE: &str = "
-    with recursive line as (
+    with recursive clock as materialized (select pg_catalog.clock_timestamp() as now),
+    line as (
         select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, 1 as steps
           from geekofio.agent a
          where a.uid operator(pg_catalog.=) $1
@@ -131,8 +157,12 @@ const LINE: &str = "
            exists (
                select from geekofio.agent_retirement r
                 where r.agent_id operator(pg_catalog.=) l.id) as retired,
-           l.expires_at operator(pg_catalog.>) pg_catalog.clock_timestamp() as unexpired
-      from line l
+           l.expires_at operator(pg_catalog.>) c.now as unexpired,
+           (pg_catalog.extract('epoch', l.expires_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as expires,
+           (pg_catalog.extract('epoch', c.now)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as read
+      from line l, clock c
      order by l.steps desc
 ";
 
@@ -144,6 +174,8 @@ struct Row {
     activated: bool,
     retired: bool,
     unexpired: bool,
+    expires: i64,
+    read: i64,
 }
 
 /// Registers an agent with no parent. The pool must hold the steward's role.
@@ -209,6 +241,8 @@ async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain,
     }
     let last = rows.len().saturating_sub(1);
     let mut agents = Vec::with_capacity(rows.len());
+    let mut read_at = None;
+    let mut valid_until: Option<SystemTime> = None;
     for (place, row) in rows.into_iter().enumerate() {
         let awaited = proposed && place == last;
         if row.retired {
@@ -223,12 +257,22 @@ async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain,
         if !awaited && !row.activated {
             return Err(StoreError::AgentProposed(row.uid));
         }
+        let expires = from_micros(row.expires).ok_or(StoreError::Time)?;
+        valid_until = Some(valid_until.map_or(expires, |earliest| earliest.min(expires)));
+        read_at = from_micros(row.read);
         agents.push(Agent {
             uid: parse(row.uid)?,
             orchestrator: row.orchestrator,
         });
     }
-    Ok(Chain(agents))
+    let (Some(read_at), Some(valid_until)) = (read_at, valid_until) else {
+        return Err(StoreError::Time);
+    };
+    Ok(Chain {
+        agents,
+        read_at,
+        valid_until,
+    })
 }
 
 /// The text an agent is stored under.
