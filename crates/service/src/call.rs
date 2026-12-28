@@ -202,6 +202,7 @@ pub(crate) fn agent_uid(id: &str) -> Result<EntityUid, Box<DenyReason>> {
     if id.is_empty() {
         return Err(invalid("the identifier is empty".to_owned()));
     }
+    check_bytes(id)?;
     let uid = entity_uid(AGENT, id)?;
     check_length(&uid)?;
     Ok(uid)
@@ -219,10 +220,23 @@ pub(crate) fn check_actor(agent: &EntityUid) -> Result<(), Box<DenyReason>> {
 
 /// Whether a uid is short enough to be an agent's, and so to be written into the log.
 pub(crate) fn check_length(uid: &EntityUid) -> Result<(), Box<DenyReason>> {
+    check_bytes(uid.id().unescaped())?;
     let chars = uid.to_string().chars().count();
     if chars > MAX_AGENT_UID_CHARS {
         return Err(invalid(format!(
             "an agent's uid is {chars} characters, the limit is {MAX_AGENT_UID_CHARS}"
+        )));
+    }
+    Ok(())
+}
+
+/// No character takes more than 4 bytes, so a longer id cannot fit, and it is refused
+/// before anything is built from it or escapes it.
+fn check_bytes(id: &str) -> Result<(), Box<DenyReason>> {
+    let (bytes, most) = (id.len(), 4 * MAX_AGENT_UID_CHARS);
+    if bytes > most {
+        return Err(invalid(format!(
+            "an agent's id is {bytes} bytes, the limit is {most}"
         )));
     }
     Ok(())

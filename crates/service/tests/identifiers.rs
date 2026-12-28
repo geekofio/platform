@@ -122,3 +122,21 @@ async fn the_acting_agents_uid_is_checked_before_it_is_logged(pool: PgPool) {
     assert_eq!(world.last().await.chain, [stranger.to_string()]);
     world.finish().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_id_far_too_long_is_refused_before_it_is_escaped(pool: PgPool) {
+    let world = World::new(pool).await;
+    let most = 4 * MAX_AGENT_UID_CHARS;
+    for (bytes, detail) in [
+        (most, "an agent's uid is 1043 characters, the limit is 256"),
+        (most + 1, "an agent's id is 1025 bytes, the limit is 1024"),
+    ] {
+        let id = "a".repeat(bytes);
+        assert_invalid(&world, "lead", create(&id, 1), detail).await;
+        let reason = denied(world.call(&id, read_task()).await);
+        let message = detail.to_owned();
+        assert_eq!(reason, DenyReason::InvalidIdentifier { message });
+        assert_eq!(world.last().await.chain, Vec::<String>::new());
+    }
+    world.finish().await;
+}
