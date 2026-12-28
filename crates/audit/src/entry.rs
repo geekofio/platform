@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use geekofio_gateway::{ActionRequest, Decision};
+use geekofio_gateway::{ActionRequest, Decision, DenyReason, check_context};
 
 use crate::context::record_context;
 use crate::{AuditError, ContextValue, Outcome, encode};
@@ -52,13 +52,23 @@ impl Entry {
         let time_micros = u64::try_from(since_epoch.as_micros())
             .map_err(|_| AuditError::TimeOverflow { sequence })?;
 
+        // Recording a context recurses, so one past the limits goes in empty, under the
+        // denial that says so, and under no other decision.
+        let context = match check_context(request.context) {
+            Err(reason) if past_the_limits(&reason) => match decision {
+                Decision::Deny(denied) if past_the_limits(denied) => BTreeMap::new(),
+                _ => return Err(AuditError::UnrecordableContext { sequence }),
+            },
+            _ => record_context(request.context)?,
+        };
+
         let mut entry = Self {
             sequence,
             time_micros,
             chain: request.chain.iter().map(ToString::to_string).collect(),
             action: request.action.to_string(),
             resource: request.resource.to_string(),
-            context: record_context(request.context)?,
+            context,
             outcome: Outcome::from(decision),
             previous_hash,
             hash: [0; 32],
@@ -72,4 +82,11 @@ impl Entry {
     pub fn computed_hash(&self) -> [u8; 32] {
         encode::hash(self)
     }
+}
+
+fn past_the_limits(reason: &DenyReason) -> bool {
+    matches!(
+        reason,
+        DenyReason::ContextTooDeep { .. } | DenyReason::ContextTooLarge { .. }
+    )
 }

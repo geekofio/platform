@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 const DOMAIN: &[u8] = b"geekofio.approval.request.v2\0";
 
 /// How many sets and records can sit one inside another in a context.
-pub(super) const MAX_DEPTH: usize = 32;
+pub(super) const MAX_DEPTH: usize = geekofio_gateway::MAX_CONTEXT_DEPTH;
 
 /// A request as it is stored.
 pub(super) struct Request {

@@ -816,6 +816,8 @@ name = "geekofio-gateway"
 version = "0.1.0"
 dependencies = [
  "cedar-policy",
+ "cedar-policy-core",
+ "serde",
  "serde_json",
  "thiserror",
 ]

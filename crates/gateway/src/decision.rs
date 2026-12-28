@@ -15,6 +15,27 @@ pub enum Decision {
 pub enum DenyReason {
     LeaseLapsed,
     EmptyChain,
+    /// `depth` is how far it was seen to go.
+    ContextTooDeep {
+        depth: usize,
+    },
+    ContextTooLarge {
+        bytes: usize,
+    },
+    ContextExtension {
+        name: String,
+    },
+    InvalidContext {
+        message: String,
+    },
+    EntityTooDeep {
+        uid: EntityUid,
+        depth: usize,
+    },
+    EntityExtension {
+        uid: EntityUid,
+        name: String,
+    },
     /// The action, resource, context or a principal does not match the schema.
     InvalidRequest {
         principal: EntityUid,
