@@ -82,11 +82,7 @@ impl<'de> Visitor<'de> for Tree {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JSON")
-    }
-
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+        formatter.write_str("JSON with no null and no fraction, which Cedar lacks")
     }
 
     fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
@@ -98,10 +94,6 @@ impl<'de> Visitor<'de> for Tree {
     }
 
     fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
         Ok(value.into())
     }
 
@@ -129,17 +121,5 @@ impl<'de> Visitor<'de> for Tree {
             object.insert(name, map.next_value_seed(self)?);
         }
         Ok(Value::Object(object))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Every kind of JSON is accepted, so no error asks what was expected.
-    #[test]
-    fn the_reader_says_it_expects_json() {
-        let expected: &dyn serde::de::Expected = &Tree;
-        assert_eq!(expected.to_string(), "JSON");
     }
 }

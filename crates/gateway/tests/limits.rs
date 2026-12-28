@@ -165,6 +165,9 @@ fn brackets_inside_strings_are_not_nesting() {
         let json = format!(r#"{{"s":"{}{text}"}}"#, "[".repeat(100));
         assert!(context_from_json(json.as_bytes()).is_ok(), "{json}");
     }
+    // An escaped quote does not end its string.
+    let json = format!(r#"{{"s":"\"{}"}}"#, "[".repeat(100));
+    assert!(context_from_json(json.as_bytes()).is_ok(), "{json}");
     // A string that ends in a backslash does not hide what follows it.
     let json = format!(r#"{{"s":"\\","v":{}{}}}"#, "[".repeat(100), "]".repeat(100));
     assert_eq!(refusal(&json), too_deep(100));
@@ -346,6 +349,12 @@ fn json_that_is_not_a_context_is_refused() {
             matches!(reason, DenyReason::InvalidContext { .. }),
             "{json:?}: {reason:?}"
         );
+    }
+    for json in [r#"{"a":null}"#, r#"{"a":1.5}"#] {
+        let DenyReason::InvalidContext { message } = refusal(json) else {
+            panic!("{json} was not refused as JSON");
+        };
+        assert!(message.contains("no null and no fraction"), "{message}");
     }
     let kept = context_from_json(br#"{"a":{"b":1},"b":9223372036854775807}"#).unwrap();
     assert!(kept.get("a").is_some() && kept.get("b").is_some());
