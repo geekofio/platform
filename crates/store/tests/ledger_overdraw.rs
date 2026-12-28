@@ -1,0 +1,225 @@
+//! No agent's budget goes below zero, one transaction at a time or many at once.
+
+#[path = "common/ledger.rs"]
+mod books;
+mod common;
+
+use books::*;
+use common::code;
+use geekofio_store::ledger::{self, LedgerError};
+use sqlx::PgPool;
+
+#[sqlx::test(migrations = false)]
+async fn one_cent_over_is_refused_on_every_way_out(pool: PgPool) {
+    let books = funded(pool).await;
+    ok(&books.gateway, insert("delegate", "root", "a", "40")).await;
+
+    for (kind, from, to, holds) in [
+        ("delegate", "root", "c", 60),
+        ("cost", "root", "cost", 60),
+        ("simulated_pay", "root", "simulated_pay", 60),
+        ("return", "a", "root", 40),
+    ] {
+        for amount in [holds + 1, i64::MAX] {
+            refused(
+                &books.gateway,
+                insert(kind, from, to, &amount.to_string()),
+                CHECK_VIOLATION,
+                Some(OVERDRAW),
+            )
+            .await;
+        }
+        let mut transaction = books.gateway.begin().await.unwrap();
+        let all = insert(kind, from, to, &holds.to_string());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(all))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.rollback().await.unwrap();
+    }
+    assert_eq!(assert_balanced(&books.owner).await, 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_grandchild_is_bounded_by_what_its_parent_was_given(pool: PgPool) {
+    let books = funded(pool).await;
+    let pool = &books.gateway;
+
+    assert_overdraws(ledger::delegate(pool, "root", "a", cents(101), "").await);
+    ledger::delegate(pool, "root", "a", cents(60), "")
+        .await
+        .unwrap();
+    assert_overdraws(ledger::delegate(pool, "a", "b", cents(61), "").await);
+    ledger::delegate(pool, "a", "b", cents(40), "")
+        .await
+        .unwrap();
+
+    assert_overdraws(ledger::record_cost(pool, "b", cents(41), "").await);
+    assert_overdraws(ledger::record_simulated_pay(pool, "b", cents(41), "").await);
+    assert_overdraws(ledger::give_back(pool, "b", "a", cents(41), "").await);
+    assert_overdraws(ledger::delegate(pool, "a", "b", cents(21), "").await);
+    assert_overdraws(ledger::record_cost(pool, "a", cents(21), "").await);
+    ledger::record_cost(pool, "b", cents(40), "").await.unwrap();
+    ledger::record_cost(pool, "a", cents(20), "").await.unwrap();
+
+    assert_eq!(held(pool, "root").await, 40);
+    assert_eq!(held(pool, "cost").await, 60);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_second_spend_waits_for_the_first_and_then_overdraws(pool: PgPool) {
+    let books = funded(pool).await;
+    let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
+
+    let mut first = spenders.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("cost", "root", "cost", "60")))
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let commit = async {
+        until_blocked(&books.owner).await;
+        first.commit().await.unwrap();
+    };
+    let second = ledger::record_cost(&spenders, "root", cents(60), "");
+    let (second, ()) = tokio::join!(second, commit);
+
+    assert_overdraws(second);
+    assert_eq!(held(&books.owner, "root").await, 40);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stricter_isolation_level_refuses_the_second_spend_too(pool: PgPool) {
+    let books = funded(pool).await;
+
+    for level in ["repeatable read", "serializable"] {
+        let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
+        let begin = format!("begin isolation level {level}");
+        let spend = insert("cost", "root", "cost", "30");
+        let mut first = spenders
+            .begin_with(sqlx::AssertSqlSafe(begin.clone()))
+            .await
+            .unwrap();
+        let mut second = spenders
+            .begin_with(sqlx::AssertSqlSafe(begin))
+            .await
+            .unwrap();
+        for transaction in [&mut first, &mut second] {
+            sqlx::raw_sql("select count(*) from geekofio.ledger_account")
+                .execute(&mut **transaction)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(spend.clone()))
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        let commit = async {
+            until_blocked(&books.owner).await;
+            first.commit().await.unwrap();
+        };
+        let blocked = sqlx::raw_sql(sqlx::AssertSqlSafe(spend)).execute(&mut *second);
+        let (refusal, ()) = tokio::join!(blocked, commit);
+
+        // serialization_failure
+        assert_eq!(
+            code(&refusal.unwrap_err()).as_deref(),
+            Some("40001"),
+            "{level}"
+        );
+    }
+    assert_eq!(held(&books.owner, "root").await, 40);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
+    let books = tree(pool).await;
+    let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
+
+    for round in 0..200 {
+        ledger::fund(&books.steward, "root", cents(100), "")
+            .await
+            .unwrap();
+
+        let (first, second) = tokio::join!(
+            ledger::record_cost(&spenders, "root", cents(60), ""),
+            ledger::delegate(&spenders, "root", "a", cents(60), ""),
+        );
+
+        let (won, lost) = if first.is_ok() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert!(won.is_ok(), "round {round}: {won:?}");
+        assert_overdraws(lost);
+        assert_eq!(held(&books.owner, "root").await, 40, "round {round}");
+        ledger::record_cost(&spenders, "root", cents(40), "")
+            .await
+            .unwrap();
+    }
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_crowd_of_spends_takes_only_what_is_there(pool: PgPool) {
+    let books = funded(pool).await;
+    let spenders = pool_of(&books.owner, AS_GATEWAY, 8).await;
+    let spend = || ledger::record_cost(&spenders, "root", cents(30), "");
+
+    let results = tokio::join!(
+        spend(),
+        spend(),
+        spend(),
+        spend(),
+        spend(),
+        spend(),
+        spend(),
+        spend()
+    );
+    let results = [
+        results.0, results.1, results.2, results.3, results.4, results.5, results.6, results.7,
+    ];
+
+    let won = results.iter().filter(|r| r.is_ok()).count();
+    let lost = results
+        .iter()
+        .filter(|r| matches!(r, Err(LedgerError::WouldOverdraw)))
+        .count();
+    assert_eq!((won, lost), (3, 5), "{results:?}");
+    assert_eq!(held(&books.owner, "root").await, 10);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_return_locks_the_older_account_first(pool: PgPool) {
+    let books = funded(pool).await;
+    ok(&books.gateway, insert("delegate", "root", "a", "40")).await;
+    let lock = |name: &str, wait: &str| {
+        sqlx::AssertSqlSafe(format!(
+            "select 1 from geekofio.ledger_account where id = {} for no key update {wait}",
+            id(name)
+        ))
+    };
+
+    let mut holder = books.owner.begin().await.unwrap();
+    sqlx::raw_sql(lock("root", ""))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let probe = async {
+        until_blocked(&books.owner).await;
+        // A return that took the child first would hold it here, and the two could deadlock.
+        sqlx::raw_sql(lock("a", "nowait"))
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        holder.commit().await.unwrap();
+    };
+    let back = ledger::give_back(&books.gateway, "a", "root", cents(1), "");
+    let (back, ()) = tokio::join!(back, probe);
+
+    back.unwrap();
+}

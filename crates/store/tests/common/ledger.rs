@@ -1,0 +1,178 @@
+#![allow(dead_code)]
+
+use geekofio_store::ledger::{self, Account, Cents, LedgerError};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, PgPool};
+
+use crate::common::{code, migrate, session};
+
+pub const AS_GATEWAY: &str = "set role geekofio_gateway";
+pub const AS_STEWARD: &str = "set role geekofio_steward";
+
+pub const CHECK_VIOLATION: &str = "23514";
+pub const NOT_NULL_VIOLATION: &str = "23502";
+pub const FOREIGN_KEY_VIOLATION: &str = "23503";
+pub const UNIQUE_VIOLATION: &str = "23505";
+pub const PERMISSION_DENIED: &str = "42501";
+pub const OUT_OF_RANGE: &str = "22003";
+
+pub const ROUTE: &str = "ledger_transaction_route";
+pub const OVERDRAW: &str = "ledger_account_balance_not_negative";
+
+/// The agents `tree` opens: `root` over `a` and `c`, `a` over `b`, and a second root `other`.
+pub const AGENTS: [&str; 5] = ["root", "a", "b", "c", "other"];
+pub const SYSTEM: [&str; 3] = ["funding", "cost", "simulated_pay"];
+
+pub struct Books {
+    pub owner: PgPool,
+    pub gateway: PgPool,
+    pub steward: PgPool,
+}
+
+pub fn cents(amount: i64) -> Cents {
+    Cents::new(amount).unwrap()
+}
+
+/// Migrates and opens the agents, all empty.
+pub async fn tree(pool: PgPool) -> Books {
+    migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let steward = session(&pool, AS_STEWARD).await;
+    for (agent, parent) in [
+        ("root", None),
+        ("a", Some("root")),
+        ("b", Some("a")),
+        ("c", Some("root")),
+        ("other", None),
+    ] {
+        ledger::open_account(&gateway, agent, parent).await.unwrap();
+    }
+    Books {
+        owner: pool,
+        gateway,
+        steward,
+    }
+}
+
+/// `tree`, with 100 cents held by `root`.
+pub async fn funded(pool: PgPool) -> Books {
+    let books = tree(pool).await;
+    ledger::fund(&books.steward, "root", cents(100), "month")
+        .await
+        .unwrap();
+    books
+}
+
+/// The id of an account named by agent uid or system kind.
+pub fn id(name: &str) -> String {
+    format!(
+        "(select x.id from geekofio.ledger_account x where coalesce(x.agent_uid, x.kind) = '{name}')"
+    )
+}
+
+pub fn insert(kind: &str, from: &str, to: &str, amount: &str) -> String {
+    format!(
+        "insert into geekofio.ledger_transaction
+             (kind, from_account_id, to_account_id, amount_cents, memo)
+         values ('{kind}', {}, {}, {amount}, 'raw')",
+        id(from),
+        id(to)
+    )
+}
+
+pub async fn execute(pool: &PgPool, sql: impl Into<String>) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(AssertSqlSafe(sql.into()))
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
+pub async fn ok(pool: &PgPool, sql: impl Into<String>) {
+    let sql = sql.into();
+    execute(pool, sql.clone()).await.expect(&sql);
+}
+
+/// The statement fails with this SQLSTATE and, if one is named, this constraint.
+pub async fn refused(pool: &PgPool, sql: impl Into<String>, state: &str, constraint: Option<&str>) {
+    let sql = sql.into();
+    let error = execute(pool, sql.clone()).await.expect_err(&sql);
+    assert_eq!(code(&error).as_deref(), Some(state), "{sql}: {error}");
+    if let Some(constraint) = constraint {
+        let named = error.as_database_error().and_then(|e| e.constraint());
+        assert_eq!(named, Some(constraint), "{sql}: {error}");
+    }
+}
+
+pub async fn denied(pool: &PgPool, sql: impl Into<String>) {
+    refused(pool, sql, PERMISSION_DENIED, None).await;
+}
+
+pub async fn held(pool: &PgPool, name: &str) -> i64 {
+    let account = match name {
+        "funding" => Account::Funding,
+        "cost" => Account::Cost,
+        "simulated_pay" => Account::SimulatedPay,
+        agent => Account::Agent(agent),
+    };
+    ledger::balance(pool, account).await.unwrap()
+}
+
+/// Every balance equals its history, and all of them sum to zero. Returns the transaction count.
+pub async fn assert_balanced(pool: &PgPool) -> i64 {
+    let (wrong, total, rows): (i64, i64, i64) = sqlx::query_as(
+        "select
+            (select count(*) from geekofio.ledger_account a
+              where a.balance <>
+                    coalesce((select sum(amount_cents) from geekofio.ledger_transaction
+                               where to_account_id = a.id), 0)
+                  - coalesce((select sum(amount_cents) from geekofio.ledger_transaction
+                               where from_account_id = a.id), 0)),
+            (select sum(balance)::int8 from geekofio.ledger_account),
+            (select count(*) from geekofio.ledger_transaction)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((wrong, total), (0, 0));
+    rows
+}
+
+pub async fn pool_of(pool: &PgPool, setup: &'static str, connections: u32) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(connections)
+        .min_connections(connections)
+        .after_connect(move |connection, _| {
+            Box::pin(async move {
+                sqlx::raw_sql(setup).execute(connection).await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap()
+}
+
+/// Returns once a session in this database waits for a lock.
+pub async fn until_blocked(pool: &PgPool) {
+    for _ in 0..1000 {
+        let waiting: bool = sqlx::query_scalar(
+            "select exists (select from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        execute(pool, "select pg_sleep(0.01)").await.unwrap();
+    }
+    panic!("nothing waited for a lock");
+}
+
+pub fn assert_overdraws<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
+    assert!(
+        matches!(result, Err(LedgerError::WouldOverdraw)),
+        "{result:?}"
+    );
+}
