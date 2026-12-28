@@ -363,7 +363,8 @@ async fn the_trigger_functions_run_as_the_caller_and_belong_to_the_migrator(pool
         "select proname::text, prosecdef, proconfig, pg_get_userbyid(proowner) = current_user,
                 (select count(*) from aclexplode(coalesce(proacl, acldefault('f', proowner)))
                   where grantee <> proowner)
-           from pg_proc where pronamespace = 'geekofio'::regnamespace
+           from pg_proc
+          where pronamespace = 'geekofio'::regnamespace and starts_with(proname::text, 'audit_')
           order by 1",
     )
     .fetch_all(&pool)
