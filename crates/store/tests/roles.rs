@@ -308,11 +308,21 @@ async fn the_auditor_can_read_the_audit_log_and_nothing_else(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert!(
-        others
-            .iter()
-            .any(|(name, _)| name.ends_with("steward_check_in"))
-    );
+    // The lease, approvals, ledger and registry are all there to be tried.
+    for table in [
+        "steward_check_in",
+        "approval_request",
+        "approval_decision",
+        "approval_use",
+        "ledger_account",
+        "ledger_transaction",
+        "agent",
+        "agent_activation",
+        "agent_retirement",
+    ] {
+        let table = format!("geekofio.{table}");
+        assert!(others.iter().any(|(name, _)| *name == table), "{table}");
+    }
     for (name, sequence) in others {
         let statements: &[&str] = if sequence {
             &["select * from ", "select pg_catalog.nextval('"]
