@@ -391,3 +391,32 @@ async fn two_claims_of_a_refused_create_both_answer(pool: PgPool) {
     assert_never_starts(&world, "new").await;
     world.finish().await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_dropped_call_leaves_what_it_had_written(pool: PgPool) {
+    let world = World::new(pool).await;
+    let lead = uid("lead");
+
+    // A decision with no request in the queue.
+    let queue = world.hold_table("approval_request", "exclusive").await;
+    tokio::select! {
+        outcome = world.gateway.call(&lead, publish()) => panic!("{outcome:?}"),
+        () = world.until_waiting(1, "approval_request") => {}
+    }
+    queue.commit().await.unwrap();
+    world.tally(1).await;
+    assert_eq!(world.last().await.outcome, "needs_approval");
+
+    // A proposal with no decision.
+    let log = world.hold_log().await;
+    tokio::select! {
+        outcome = world.gateway.call(&lead, create("new", 1)) => panic!("{outcome:?}"),
+        () = world.until_waiting(1, LOG) => {}
+    }
+    log.commit().await.unwrap();
+    assert!(agents::proposal(&world.books, &uid("new")).await.is_ok());
+
+    allowed(world.call("lead", read_task()).await);
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    world.finish().await;
+}
