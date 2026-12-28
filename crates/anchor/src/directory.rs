@@ -20,7 +20,8 @@ pub struct Directory {
 }
 
 impl Directory {
-    /// The directory must already exist: an unmounted volume is not an empty store.
+    /// The directory is never created. Make it a subdirectory of the mounted volume, so
+    /// that it is missing, not empty, when the volume is not mounted.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
