@@ -3,7 +3,7 @@
 mod common;
 
 use common::audit::case::{self, Case};
-use common::audit::{append, assert_sound, request, try_append};
+use common::audit::{append, assert_sound, rehash, request, try_append};
 use common::{migrate, run};
 use geekofio_audit::{AuditError, ContextValue, Entry, Head, Outcome, ReasonCode};
 use geekofio_gateway::Decision;
@@ -52,31 +52,6 @@ async fn execute(pool: &PgPool, sql: String) {
         .await
         .unwrap();
     assert_eq!(done.rows_affected(), 1);
-}
-
-/// What a forger who recomputes every hash from `from` on leaves behind.
-async fn rehash(pool: &PgPool, forged: &mut [Entry], from: usize, keep: Option<&str>) {
-    for index in from..forged.len() {
-        let previous = forged[index - 1].hash;
-        let entry = &mut forged[index];
-        let altered = index == from;
-        if !(altered && keep == Some("previous_hash")) {
-            entry.previous_hash = previous;
-        }
-        if !(altered && keep == Some("hash")) {
-            entry.hash = entry.computed_hash();
-        }
-        let done = sqlx::query(
-            "update geekofio.audit_entry set previous_hash = $1, hash = $2 where sequence = $3",
-        )
-        .bind(entry.previous_hash.as_slice())
-        .bind(entry.hash.as_slice())
-        .bind(i64::try_from(entry.sequence).unwrap())
-        .execute(pool)
-        .await
-        .unwrap();
-        assert_eq!(done.rows_affected(), 1);
-    }
 }
 
 struct Alteration {

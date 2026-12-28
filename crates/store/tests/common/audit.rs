@@ -69,6 +69,31 @@ pub async fn raw_insert(
     Ok(())
 }
 
+/// What a forger who recomputes every hash from `from` on leaves behind.
+pub async fn rehash(pool: &PgPool, forged: &mut [Entry], from: usize, keep: Option<&str>) {
+    for index in from..forged.len() {
+        let previous = forged[index - 1].hash;
+        let entry = &mut forged[index];
+        let altered = index == from;
+        if !(altered && keep == Some("previous_hash")) {
+            entry.previous_hash = previous;
+        }
+        if !(altered && keep == Some("hash")) {
+            entry.hash = entry.computed_hash();
+        }
+        let done = sqlx::query(
+            "update geekofio.audit_entry set previous_hash = $1, hash = $2 where sequence = $3",
+        )
+        .bind(entry.previous_hash.as_slice())
+        .bind(entry.hash.as_slice())
+        .bind(i64::try_from(entry.sequence).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+}
+
 /// Several connections to the test's database, each running `setup` first.
 pub async fn sessions(pool: &PgPool, size: u32, setup: &'static str) -> PgPool {
     PgPoolOptions::new()
