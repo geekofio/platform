@@ -1,92 +1,10 @@
-use std::collections::HashSet;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod common;
 
-use geekofio_gateway::cedar_policy::{
-    Authorizer, Context, Entities, Entity, EntityUid, PolicySet, Request, Schema,
-};
-use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine, PolicySetName};
+use std::time::Duration;
 
-const PERMIT_ALL: &str = "permit(principal, action, resource);";
-
-fn uid(source: &str) -> EntityUid {
-    source.parse().unwrap()
-}
-
-fn agent(id: &str) -> EntityUid {
-    uid(&format!(r#"Agent::"{id}""#))
-}
-
-fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds)
-}
-
-fn entity(uid: EntityUid, parents: &[EntityUid]) -> Entity {
-    Entity::new_no_attrs(uid, HashSet::from_iter(parents.iter().cloned()))
-}
-
-fn store(entities: impl IntoIterator<Item = Entity>) -> Entities {
-    Entities::from_entities(entities, None).unwrap()
-}
-
-struct Case {
-    chain: Vec<EntityUid>,
-    action: EntityUid,
-    resource: EntityUid,
-    context: Context,
-    entities: Entities,
-    now: SystemTime,
-    lease_expires_at: SystemTime,
-}
-
-impl Case {
-    fn new(chain: &[&str]) -> Self {
-        let chain: Vec<_> = chain.iter().map(|id| agent(id)).collect();
-        let resource = uid(r#"Repo::"octo-org/example""#);
-        let entities = store(
-            chain
-                .iter()
-                .chain([&resource])
-                .map(|uid| entity(uid.clone(), &[])),
-        );
-        Self {
-            chain,
-            action: uid(r#"Action::"push""#),
-            resource,
-            context: Context::empty(),
-            entities,
-            now: at(100),
-            lease_expires_at: at(200),
-        }
-    }
-
-    fn decide(&self, engine: &Engine) -> Decision {
-        engine.decide(&ActionRequest {
-            chain: &self.chain,
-            action: &self.action,
-            resource: &self.resource,
-            context: &self.context,
-            entities: &self.entities,
-            now: self.now,
-            lease_expires_at: self.lease_expires_at,
-        })
-    }
-}
-
-const SCHEMA: &str = r#"
-    entity Agent;
-    entity Repo;
-    action push appliesTo { principal: Agent, resource: Repo };
-"#;
-
-fn engine(permitted: &str, autonomous: &str) -> Engine {
-    Engine::new(SCHEMA, permitted, autonomous).unwrap()
-}
-
-fn not_permitted(id: &str) -> Decision {
-    Decision::Deny(DenyReason::NotPermitted {
-        principal: agent(id),
-    })
-}
+use common::*;
+use geekofio_gateway::cedar_policy::{Authorizer, Entities, PolicySet, Request, Schema};
+use geekofio_gateway::{Decision, DenyReason, Engine, PolicySetName};
 
 #[test]
 fn allows_when_both_sets_permit() {
@@ -133,28 +51,6 @@ fn forbid_in_autonomous_needs_approval() {
         Case::new(&["root"]).decide(&engine),
         Decision::NeedsApproval
     );
-}
-
-const OVERFLOW_SCHEMA: &str = r#"
-    entity Agent;
-    entity Repo;
-    action push appliesTo {
-        principal: Agent,
-        resource: Repo,
-        context: { size: Long }
-    };
-"#;
-
-const OVERFLOWING_FORBID: &str = r#"
-    permit(principal, action, resource);
-    forbid(principal, action, resource)
-    when { context.size + 9223372036854775807 > 0 };
-"#;
-
-fn overflow_case(chain: &[&str]) -> Case {
-    let mut case = Case::new(chain);
-    case.context = Context::from_json_value(serde_json::json!({ "size": 1 }), None).unwrap();
-    case
 }
 
 #[test]
@@ -331,79 +227,6 @@ fn forbid_on_an_action_group_applies_without_caller_supplied_actions() {
         case.decide(&engine),
         Decision::Deny(DenyReason::InvalidEntities { .. })
     ));
-}
-
-const GROUP_SCHEMA: &str = r#"
-    entity Group;
-    entity Agent in [Group];
-    entity Repo;
-    action push appliesTo { principal: Agent, resource: Repo };
-"#;
-
-const GROUP_FORBID: &str = r#"
-    permit(principal, action, resource);
-    forbid(principal in Group::"x", action, resource);
-"#;
-
-fn group_engine() -> Engine {
-    Engine::new(GROUP_SCHEMA, GROUP_FORBID, PERMIT_ALL).unwrap()
-}
-
-fn missing(uid: EntityUid) -> Decision {
-    Decision::Deny(DenyReason::MissingEntity { uid })
-}
-
-#[test]
-fn forbid_on_a_group_denies_a_member() {
-    let mut case = Case::new(&["root"]);
-    case.entities = store([
-        entity(agent("root"), &[uid(r#"Group::"x""#)]),
-        entity(case.resource.clone(), &[]),
-    ]);
-    assert_eq!(case.decide(&group_engine()), not_permitted("root"));
-}
-
-#[test]
-fn missing_principal_denies_where_cedar_would_allow() {
-    let mut case = Case::new(&["root"]);
-    case.entities = store([entity(case.resource.clone(), &[])]);
-
-    let request = Request::new(
-        agent("root"),
-        case.action.clone(),
-        case.resource.clone(),
-        case.context.clone(),
-        None,
-    )
-    .unwrap();
-    let policies: PolicySet = GROUP_FORBID.parse().unwrap();
-    let response = Authorizer::new().is_authorized(&request, &policies, &case.entities);
-    assert_eq!(
-        response.decision(),
-        geekofio_gateway::cedar_policy::Decision::Allow
-    );
-    assert_eq!(response.diagnostics().errors().count(), 0);
-
-    assert_eq!(case.decide(&group_engine()), missing(agent("root")));
-}
-
-#[test]
-fn missing_resource_denies() {
-    let engine = engine(PERMIT_ALL, PERMIT_ALL);
-    let mut case = Case::new(&["root"]);
-    case.entities = store([entity(agent("root"), &[])]);
-    assert_eq!(case.decide(&engine), missing(case.resource.clone()));
-}
-
-#[test]
-fn missing_ancestor_in_the_chain_denies() {
-    let engine = engine(PERMIT_ALL, PERMIT_ALL);
-    let mut case = Case::new(&["root", "child"]);
-    case.entities = store([
-        entity(agent("child"), &[]),
-        entity(case.resource.clone(), &[]),
-    ]);
-    assert_eq!(case.decide(&engine), missing(agent("root")));
 }
 
 #[test]
