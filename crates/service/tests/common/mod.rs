@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use charter::charter_engine;
 use geekofio_audit::{Anchor, Head};
-use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::EntityUid;
+use geekofio_gateway::{DenyReason, Engine};
 use geekofio_service::{ApprovalRefusal, Call, Config, Gateway, Outcome, Permit, Refusal};
 use geekofio_store::approval::{self, Filed, Pending, RequestId};
 use geekofio_store::ledger::{self, Account, Cents};
@@ -63,6 +63,20 @@ impl Row {
     }
 }
 
+/// The charter's policies with one action forbidden besides, so that a policy refuses a
+/// call that everything ahead of the engine lets by.
+pub fn gateway_forbidding(pool: PgPool, action: &str) -> Gateway {
+    let forbid = format!("forbid (principal, action == Geekofio::Action::\"{action}\", resource);");
+    let set = |name| format!("{}\n{forbid}", charter::charter_file(name));
+    let engine = Engine::new(
+        &charter::charter_file("schema.cedarschema"),
+        &set("permitted.cedar"),
+        &set("autonomous.cedar"),
+    )
+    .unwrap();
+    Gateway::new(engine, pool, config())
+}
+
 pub struct World {
     pub owner: PgPool,
     pub books: PgPool,
@@ -87,12 +101,15 @@ pub async fn session(pool: &PgPool, role: &'static str, connections: u32) -> PgP
         .unwrap()
 }
 
-pub fn gateway_over(pool: PgPool) -> Gateway {
-    let config = Config {
+fn config() -> Config {
+    Config {
         approval_threshold_cents: THRESHOLD,
         approval_wait: DAY,
-    };
-    Gateway::new(charter_engine(), pool, config)
+    }
+}
+
+pub fn gateway_over(pool: PgPool) -> Gateway {
+    Gateway::new(charter_engine(), pool, config())
 }
 
 impl World {
@@ -194,11 +211,11 @@ impl World {
         self.log().await.pop().expect("an entry")
     }
 
-    /// Every call adds exactly one entry.
-    pub async fn tally(&self) {
-        self.decided.set(self.decided.get() + 1);
+    /// The log grew by exactly `entries`.
+    pub async fn tally(&self, entries: i64) {
+        self.decided.set(self.decided.get() + entries);
         assert_eq!(self.count("geekofio.audit_entry").await, self.decided.get());
-        if self.decided.get() % 3 == 1 {
+        if self.decided.get() % 3 != 0 {
             let head = audit::head(&self.books).await.unwrap();
             self.heads.borrow_mut().push(head);
         }
@@ -210,13 +227,13 @@ impl World {
 
     pub async fn call_as(&self, agent: &EntityUid, call: Call) -> Outcome {
         let outcome = self.gateway.call(agent, call).await.unwrap();
-        self.tally().await;
+        self.tally(1).await;
         outcome
     }
 
     pub async fn claim(&self, agent: &str, call: Call, id: RequestId) -> Outcome {
         let outcome = self.gateway.claim(&uid(agent), call, id).await.unwrap();
-        self.tally().await;
+        self.tally(1).await;
         outcome
     }
 

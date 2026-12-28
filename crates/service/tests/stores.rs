@@ -21,6 +21,11 @@ async fn retired(world: &World, name: &str) -> bool {
     world.count(&retirements).await == 1
 }
 
+async fn registered(world: &World, name: &str) -> bool {
+    let rows = format!("geekofio.agent where uid = '{}'", text(name));
+    world.count(&rows).await == 1
+}
+
 /// What a call of each kind of outcome would be.
 fn one_of_each() -> [(&'static str, Call); 4] {
     [
@@ -112,7 +117,7 @@ async fn an_unwritable_approval_queue_holds_nothing(pool: PgPool) {
         let error = fails(&world, "lead", call).await;
         assert!(matches!(error, ServiceError::Approval(_)), "{error:?}");
         // The decision was logged before the queue was asked.
-        world.tally().await;
+        world.tally(1).await;
         assert_eq!(world.last().await.outcome, "needs_approval");
     }
     assert!(retired(&world, "new").await);
@@ -126,9 +131,13 @@ async fn a_proposal_that_cannot_be_retired_is_reported(pool: PgPool) {
     world
         .sql("revoke insert on geekofio.agent_retirement from geekofio_gateway")
         .await;
-    let error = fails(&world, "lead", create("new", LEAD_HOLDS + 1)).await;
+    let strict = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let error = strict
+        .call(&uid("lead"), create("new", 1))
+        .await
+        .unwrap_err();
     assert!(matches!(error, ServiceError::Retire(_)), "{error:?}");
-    world.tally().await;
+    world.tally(1).await;
     assert_eq!(world.last().await.reason.as_deref(), Some("not_permitted"));
     world.finish().await;
 }
@@ -177,7 +186,7 @@ async fn an_unreadable_ledger_refuses(pool: PgPool) {
             if message == "no such account"),
         "{reason:?}"
     );
-    assert!(retired(&world, "under-bare").await);
+    assert!(!registered(&world, "under-bare").await);
 
     allowed(world.call("lead", fund("worker", 1)).await);
     world
@@ -194,7 +203,7 @@ async fn an_unreadable_ledger_refuses(pool: PgPool) {
             Some("ledger_unreadable")
         );
     }
-    assert!(retired(&world, "new").await);
+    assert!(!registered(&world, "new").await);
     // Calls that are not about money do not read it.
     allowed(world.call("lead", read_task()).await);
     world.finish().await;

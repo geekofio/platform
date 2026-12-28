@@ -63,6 +63,11 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             ReasonCode::ForeignProposal,
             "what happened",
         ),
+        (
+            DenyReason::OverBudget { cents: 9, held: 4 },
+            ReasonCode::OverBudget,
+            "9 cents, the parent holds 4",
+        ),
     ] {
         let decision = Decision::Deny(reason);
         let entry = record(None, UNIX_EPOCH, &Context::empty(), &decision).unwrap();

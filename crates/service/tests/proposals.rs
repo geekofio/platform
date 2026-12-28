@@ -26,27 +26,59 @@ async fn assert_never_starts(world: &World, name: &str) {
     assert!(!waits(world, name).await);
 }
 
+/// The registry's rows, which a refusal ahead of the proposal leaves as they are.
+async fn registry(world: &World) -> [i64; 2] {
+    [
+        world.count("geekofio.agent").await,
+        world.count("geekofio.agent_retirement").await,
+    ]
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_refused_proposal_can_never_be_activated(pool: PgPool) {
+async fn a_lapsed_lease_or_an_overdrawn_budget_registers_nothing(pool: PgPool) {
     let world = World::new(pool).await;
-    let outcome = world.call("worker", create("over", WORKER_HOLDS + 1)).await;
-    assert_eq!(denied(outcome), not_permitted("boss"));
-    assert_never_starts(&world, "over").await;
-    // The name is spent with it.
-    let again = denied(world.call("worker", create("over", 1)).await);
+    let before = registry(&world).await;
+    let (cents, balance) = (WORKER_HOLDS + 1, WORKER_HOLDS);
+    let outcome = world.call("worker", create("new", cents)).await;
+    let over = DenyReason::OverBudget {
+        cents,
+        held: balance,
+    };
+    assert_eq!(denied(outcome), over);
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("over_budget"));
     assert!(
-        matches!(again, DenyReason::RegistryRefused { .. }),
-        "{again:?}"
+        row.context
+            .contains(r#"["withinParentBudget","bool",false]"#)
     );
 
     lease::check_in(&world.steward, Duration::from_micros(1))
         .await
         .unwrap();
-    let outcome = world.call("worker", create("late", 1)).await;
+    let outcome = world.call("worker", create("new", 1)).await;
     assert_eq!(denied(outcome), DenyReason::LeaseLapsed);
-    assert_never_starts(&world, "late").await;
+    assert_eq!(registry(&world).await, before);
 
     lease::check_in(&world.steward, DAY).await.unwrap();
+    held(world.call("worker", create("new", WORKER_HOLDS)).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_refused_proposal_can_never_be_activated(pool: PgPool) {
+    let world = World::new(pool).await;
+    let strict = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let outcome = strict.call(&uid("worker"), create("no", 1)).await.unwrap();
+    assert_eq!(denied(outcome), not_permitted("boss"));
+    world.tally(1).await;
+    assert_never_starts(&world, "no").await;
+    // The name is spent with it.
+    let again = denied(world.call("worker", create("no", 1)).await);
+    assert!(
+        matches!(again, DenyReason::RegistryRefused { .. }),
+        "{again:?}"
+    );
+
     allowed(world.call("worker", create("fine", 1)).await);
     agents::activate(&world.books, &uid("fine")).await.unwrap();
     world.finish().await;

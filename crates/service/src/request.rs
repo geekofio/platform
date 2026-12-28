@@ -3,8 +3,8 @@
 
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
-use geekofio_store::agents;
 use geekofio_store::ledger::{self, Account};
+use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
 use crate::Call;
@@ -61,6 +61,21 @@ impl Records<'_> {
             } => {
                 positive(*budget_cents)?;
                 if stage == Stage::Call {
+                    // A registered name is spent for good, so nothing is written for a
+                    // call that the lease or the ledger already refuses.
+                    let lease = lease::read(self.pool).await;
+                    if lease.now >= lease.expires_at {
+                        return Err(DenyReason::LeaseLapsed.into());
+                    }
+                }
+                let (held, flags) = self.budget(actor, *budget_cents).await?;
+                context = flags;
+                if stage == Stage::Call {
+                    let cents = *budget_cents;
+                    if cents > held {
+                        draft.record.extend(context);
+                        return Err(DenyReason::OverBudget { cents, held }.into());
+                    }
                     agents::propose_subordinate(self.pool, actor, &resource, *expires_at)
                         .await
                         .map_err(|error| registry_refused(&error))?;
@@ -74,12 +89,11 @@ impl Records<'_> {
                     return Err(DenyReason::ForeignProposal { agent }.into());
                 }
                 entities.extend(proposal.entities().map_err(registry)?);
-                context = self.budget(actor, *budget_cents).await?;
             }
             Call::FundSubordinate { amount_cents, .. } => {
                 positive(*amount_cents)?;
                 entities.extend(self.subordinate(&resource).await?);
-                context = self.budget(actor, *amount_cents).await?;
+                context = self.budget(actor, *amount_cents).await?.1;
             }
             Call::RetireSubordinate { .. } => {
                 entities.extend(self.subordinate(&resource).await?);
@@ -108,21 +122,23 @@ impl Records<'_> {
         chain.entities().map_err(registry)
     }
 
-    /// The two facts about money, from the ledger and the configuration.
+    /// What the actor holds, and the two facts about money, from the ledger and the
+    /// configuration.
     async fn budget(
         &self,
         actor: &EntityUid,
         cents: i64,
-    ) -> Result<Vec<(String, RestrictedExpression)>, Box<DenyReason>> {
+    ) -> Result<(i64, Vec<(String, RestrictedExpression)>), Box<DenyReason>> {
         let account = actor.to_string();
         let held = ledger::balance(self.pool, Account::Agent(&account))
             .await
             .map_err(|error| ledger_refusal(&error))?;
         let flag = |name: &str, value| (name.to_owned(), RestrictedExpression::new_bool(value));
-        Ok(vec![
+        let flags = vec![
             flag("withinParentBudget", cents <= held),
             flag("aboveApprovalBudget", cents > self.approval_threshold_cents),
-        ])
+        ];
+        Ok((held, flags))
     }
 }
 

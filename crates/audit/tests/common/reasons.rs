@@ -36,4 +36,5 @@ pub const ALL: &[ReasonCode] = listed!(
     RegistryRefused,
     LedgerUnreadable,
     ForeignProposal,
+    OverBudget,
 );

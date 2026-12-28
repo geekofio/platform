@@ -103,7 +103,9 @@ async fn creating_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
         );
     }
     let over = world.call("worker", create("over", WORKER_HOLDS + 1)).await;
-    assert_eq!(denied(over), not_permitted("boss"));
+    let (cents, held) = (WORKER_HOLDS + 1, WORKER_HOLDS);
+    assert_eq!(denied(over), DenyReason::OverBudget { cents, held });
+    assert_eq!(flags(&world).await, (false, true));
     world.finish().await;
 }
 

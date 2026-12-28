@@ -101,4 +101,9 @@ pub enum DenyReason {
     ForeignProposal {
         agent: String,
     },
+    /// A subordinate's budget is more than its parent holds.
+    OverBudget {
+        cents: i64,
+        held: i64,
+    },
 }

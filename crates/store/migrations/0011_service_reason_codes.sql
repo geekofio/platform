@@ -10,5 +10,5 @@ alter table geekofio.audit_entry
             'entity_too_deep', 'entity_extension', 'invalid_identifier', 'invalid_amount',
             'unknown_agent', 'proposed_agent', 'retired_agent', 'expired_agent',
             'registry_unreadable', 'registry_refused', 'ledger_unreadable',
-            'foreign_proposal'
+            'foreign_proposal', 'over_budget'
         ]::pg_catalog.text[]));

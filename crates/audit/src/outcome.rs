@@ -39,6 +39,7 @@ pub enum ReasonCode {
     RegistryRefused,
     LedgerUnreadable,
     ForeignProposal,
+    OverBudget,
 }
 
 impl ReasonCode {
@@ -69,6 +70,7 @@ impl ReasonCode {
             Self::RegistryRefused => "registry_refused",
             Self::LedgerUnreadable => "ledger_unreadable",
             Self::ForeignProposal => "foreign_proposal",
+            Self::OverBudget => "over_budget",
         }
     }
 }
@@ -103,6 +105,7 @@ impl FromStr for ReasonCode {
             "registry_refused" => Ok(Self::RegistryRefused),
             "ledger_unreadable" => Ok(Self::LedgerUnreadable),
             "foreign_proposal" => Ok(Self::ForeignProposal),
+            "over_budget" => Ok(Self::OverBudget),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -184,5 +187,9 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         DenyReason::RegistryRefused { message } => (ReasonCode::RegistryRefused, message.clone()),
         DenyReason::LedgerUnreadable { message } => (ReasonCode::LedgerUnreadable, message.clone()),
         DenyReason::ForeignProposal { agent } => (ReasonCode::ForeignProposal, agent.clone()),
+        DenyReason::OverBudget { cents, held } => (
+            ReasonCode::OverBudget,
+            format!("{cents} cents, the parent holds {held}"),
+        ),
     }
 }
