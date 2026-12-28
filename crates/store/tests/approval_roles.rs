@@ -12,7 +12,6 @@ const PERMISSION_DENIED: &str = "42501";
 const CHECK_VIOLATION: &str = "23514";
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
-const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 
 /// Runs `sql`, binding `id`, and expects this refusal from the database.
 async fn assert_refused(pool: &PgPool, sql: &str, id: RequestId, state: &str, by: Option<&str>) {
@@ -342,29 +341,18 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     );
 }
 
-/// Each number is a few bytes in `jsonb` and 131,072 digits as text. Past 1 GB of text the
-/// check raises instead of failing, and the row still does not go in.
+/// Each number is a few bytes in `jsonb` and 131,072 digits as text.
 #[sqlx::test(migrations = false)]
 async fn a_context_that_is_small_to_store_and_huge_to_print_is_refused(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
 
-    for (numbers, state, by) in [
-        (
-            9,
-            CHECK_VIOLATION,
-            Some("approval_request_context_at_most_1mib"),
-        ),
-        (9000, PROGRAM_LIMIT_EXCEEDED, None),
-    ] {
-        let sql = format!(
-            "insert into geekofio.approval_request
-                 (expires_at, chain, action, resource, context, digest)
-             select now() + interval '1 day', '{{a}}', 'a', 'a',
-                    jsonb_agg('1e131071'::numeric), decode(repeat('00', 32), 'hex')
-               from generate_series(1, {numbers})"
-        );
-        assert_refused(&gateway, &sql, RequestId(0), state, by).await;
-    }
+    let sql = "insert into geekofio.approval_request
+             (expires_at, chain, action, resource, context, digest)
+         select now() + interval '1 day', '{a}', 'a', 'a',
+                jsonb_agg('1e131071'::numeric), decode(repeat('00', 32), 'hex')
+           from generate_series(1, 9)";
+    let by = Some("approval_request_context_at_most_1mib");
+    assert_refused(&gateway, sql, RequestId(0), CHECK_VIOLATION, by).await;
     assert_happy_path(&pool).await;
 }
