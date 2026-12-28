@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 #[path = "../../../gateway/tests/common/charter.rs"]
-mod charter;
+pub mod charter;
 
 use std::time::{Duration, SystemTime};
 
