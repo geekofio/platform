@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{at, context, record};
 use geekofio_audit::{ContextValue, Entry, Outcome, ReasonCode};
 use geekofio_gateway::Decision;
+use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
 use serde_json::json;
 
 fn hex(bytes: [u8; 32]) -> String {
@@ -202,6 +203,81 @@ fn the_same_context_records_the_same_bytes() {
             ("a", ContextValue::Record(inner)),
             ("b", set([long(1), long(2), long(3)])),
             ("who", ContextValue::Entity(r#"Agent::"child""#.to_owned())),
+        ])
+    );
+}
+
+// The variant order decides the order of a set's elements, so it is pinned here.
+#[test]
+fn a_mixed_set_has_a_pinned_order() {
+    let mut entry = plain(Outcome::Allow);
+    let mixed = set([
+        ContextValue::Extension("a".to_owned()),
+        ContextValue::Record(named([("a", ContextValue::Long(1))])),
+        set([ContextValue::Long(1)]),
+        ContextValue::Entity("a".to_owned()),
+        string("b"),
+        string("a"),
+        ContextValue::Long(1),
+        ContextValue::Long(-2),
+        ContextValue::Bool(true),
+        ContextValue::Bool(false),
+    ]);
+    entry.context = named([("mixed", mixed)]);
+    assert_eq!(
+        hex(entry.computed_hash()),
+        "c75100b0e1662111eb83201757ca48e062228a605d83b35e1820c93cff0d281d"
+    );
+}
+
+#[test]
+fn large_numbers_and_long_text_have_a_pinned_hash() {
+    let mut entry = plain(Outcome::Allow);
+    entry.sequence = (1 << 40) + 1;
+    entry.context = named([
+        ("large", ContextValue::Long((1 << 32) + 1)),
+        ("lowest", ContextValue::Long(i64::MIN)),
+        ("long", string(&"x".repeat(70_000))),
+        (
+            "many",
+            ContextValue::Set((0..300).map(ContextValue::Long).collect()),
+        ),
+    ]);
+    assert_eq!(
+        hex(entry.computed_hash()),
+        "df219fc121c8bf65b7273bd45a36a656c856fedeb9b511a51427277317e0da30"
+    );
+}
+
+#[test]
+fn values_that_differ_only_above_a_narrower_width_differ() {
+    let value = |value: ContextValue| {
+        move |entry: &mut Entry| entry.context = named([("v", value.clone())])
+    };
+    differ(
+        value(ContextValue::Long(1)),
+        value(ContextValue::Long((1 << 32) + 1)),
+    );
+    differ(value(string("x")), value(string(&"x".repeat(257))));
+}
+
+#[test]
+fn an_extension_value_is_not_recorded_as_a_string() {
+    let text = r#"ip("10.0.0.1")"#;
+    let context = Context::from_pairs([
+        ("ip".to_owned(), RestrictedExpression::new_ip("10.0.0.1")),
+        (
+            "text".to_owned(),
+            RestrictedExpression::new_string(text.to_owned()),
+        ),
+    ])
+    .unwrap();
+    let entry = record(None, at(1), &context, &Decision::Allow).unwrap();
+    assert_eq!(
+        entry.context,
+        named([
+            ("ip", ContextValue::Extension(text.to_owned())),
+            ("text", string(text)),
         ])
     );
 }

@@ -5,6 +5,7 @@ use geekofio_gateway::cedar_policy::{Context, EvalResult};
 use crate::AuditError;
 
 /// A context value as the log records it. Sets and records have one order.
+// The variant order is hashed, because it orders the elements of a set.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContextValue {
     Bool(bool),
