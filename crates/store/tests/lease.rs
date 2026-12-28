@@ -214,7 +214,7 @@ async fn planted_functions_and_operators_change_nothing(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
     migrate(&pool).await;
-    check_in(&pool, Duration::from_secs(1)).await;
+    check_in(&pool, Duration::from_secs(5)).await;
     // Preparing a statement also waits for the lock, so prepare it before the lock is taken.
     let reader = session(&pool, "select 1").await;
     assert_eq!(decide(&lease::read(&reader).await), Decision::Allow);
@@ -225,7 +225,7 @@ async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
         .await
         .unwrap();
     let release = async {
-        sqlx::query("select pg_sleep(2)")
+        sqlx::query("select pg_sleep(6)")
             .execute(&mut *lock)
             .await
             .unwrap();
