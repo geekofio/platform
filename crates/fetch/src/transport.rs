@@ -72,12 +72,22 @@ impl Transport {
         Ok(found.map(|address| address.ip()).collect())
     }
 
-    async fn dial(&self, checked: SocketAddr) -> std::io::Result<TcpStream> {
+    fn port(&self) -> u16 {
         #[cfg(feature = "insecure-test-hooks")]
         if let Some(hooks) = &self.hooks {
-            return TcpStream::connect((hooks.reroute)(checked)).await;
+            return hooks.port;
         }
-        TcpStream::connect(checked).await
+        HTTPS_PORT
+    }
+
+    async fn dial(&self, checked: SocketAddr) -> std::io::Result<TcpStream> {
+        let target = checked;
+        #[cfg(feature = "insecure-test-hooks")]
+        let target = match self.hooks.as_ref().and_then(|hooks| hooks.reroute.as_ref()) {
+            Some(reroute) => reroute(checked),
+            None => target,
+        };
+        TcpStream::connect(target).await
     }
 
     /// Resolves once, checks every answer, and dials only the addresses that were checked.
@@ -100,7 +110,7 @@ impl Transport {
         }
         let mut stream = None;
         for &address in &addresses {
-            if let Ok(connected) = self.dial(SocketAddr::new(address, HTTPS_PORT)).await {
+            if let Ok(connected) = self.dial(SocketAddr::new(address, self.port())).await {
                 stream = Some(connected);
                 break;
             }

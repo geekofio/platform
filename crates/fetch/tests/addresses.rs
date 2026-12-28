@@ -2,11 +2,11 @@
 
 mod common;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use common::ranges::{PUBLIC, REFUSED, ip};
-use common::{Server, client, config, hooked, ok, resolving};
+use common::{HOSTS, Server, client, config, hooked, ok, resolving, unrouted};
 use geekofio_fetch::{AddressPolicy, FetchError, Range};
 
 const PUBLIC_V4: &str = "93.184.215.14";
@@ -126,6 +126,29 @@ async fn a_second_dns_answer_cannot_move_the_connection() {
         }
     ));
     assert!(secret.seen().is_empty());
+}
+
+#[tokio::test]
+async fn without_rerouting_the_checked_address_is_dialled() {
+    let server = Server::start(|_| ok("page")).await;
+    let loopback = unrouted(&server, vec![server.root.clone()], |_, _| {
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+    });
+    assert_eq!(loopback.get("https://a.test/").await.unwrap().body, b"page");
+
+    // Two servers on one port. The first answer names one of them and later answers the other.
+    let other = Server::start(|_| ok("other")).await;
+    let address = SocketAddr::from((Ipv6Addr::LOCALHOST, other.port));
+    let checked = Server::listening(address, &HOSTS, |_| ok("checked")).await;
+    let roots = vec![checked.root.clone(), other.root.clone()];
+    let rebinding = unrouted(&other, roots, |_, before| {
+        let first = before == 0;
+        vec![ip(if first { "::1" } else { "127.0.0.1" })]
+    });
+    let page = rebinding.get("https://a.test/robots.txt").await.unwrap();
+    assert_eq!(page.body, b"checked");
+    assert_eq!(rebinding.network.lookups.lock().unwrap().len(), 1);
+    assert!(other.seen().is_empty());
 }
 
 #[tokio::test]

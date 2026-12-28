@@ -107,6 +107,14 @@ impl Server {
         names: &[&str],
         handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
     ) -> Self {
+        Self::listening((Ipv4Addr::LOCALHOST, 0).into(), names, handler).await
+    }
+
+    pub async fn listening(
+        address: SocketAddr,
+        names: &[&str],
+        handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> Self {
         let mut authority = CertificateParams::new(Vec::new()).unwrap();
         authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let authority_key = KeyPair::generate().unwrap();
@@ -127,7 +135,7 @@ impl Server {
             .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(tls));
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let listener = TcpListener::bind(address).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let load = Arc::new(Mutex::new(Load::default()));
@@ -253,6 +261,21 @@ async fn serve(
     }
 }
 
+/// Nothing is rerouted: what the policy passed is what is dialled, on the server's port.
+pub fn unrouted(
+    server: &Server,
+    roots: Vec<CertificateDer<'static>>,
+    answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
+) -> Client {
+    let mut client = hooks(
+        AddressPolicy::public_and_loopback_for_tests(),
+        roots,
+        answers,
+    );
+    client.0.port = server.port;
+    build(config(), client)
+}
+
 type Answers = dyn Fn(&str, usize) -> Vec<IpAddr> + Send + Sync;
 
 /// What the resolver was asked and what was dialled.
@@ -314,8 +337,29 @@ pub fn hooked(
     answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
     reroute: impl Fn(SocketAddr) -> SocketAddr + Send + Sync + 'static,
 ) -> Client {
+    let (mut hooks, network) = hooks(policy, roots, answers);
+    let dials = network.clone();
+    hooks.reroute = Some(Arc::new(move |checked| {
+        dials.dials.lock().unwrap().push(checked);
+        reroute(checked)
+    }));
+    build(config, (hooks, network))
+}
+
+fn build(config: Config, (hooks, network): (TestHooks, Arc<Network>)) -> Client {
+    Client {
+        fetcher: Fetcher::with_test_hooks(config, hooks).unwrap(),
+        network,
+    }
+}
+
+fn hooks(
+    policy: AddressPolicy,
+    roots: Vec<CertificateDer<'static>>,
+    answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
+) -> (TestHooks, Arc<Network>) {
     let network = Arc::new(Network::default());
-    let (lookups, dials) = (network.clone(), network.clone());
+    let lookups = network.clone();
     let answers: Arc<Answers> = Arc::new(answers);
     let hooks = TestHooks {
         policy,
@@ -326,13 +370,8 @@ pub fn hooked(
             asked.push(name);
             Box::pin(async move { Ok(found) })
         }),
-        reroute: Arc::new(move |checked| {
-            dials.dials.lock().unwrap().push(checked);
-            reroute(checked)
-        }),
+        port: 443,
+        reroute: None,
     };
-    Client {
-        fetcher: Fetcher::with_test_hooks(config, hooks).unwrap(),
-        network,
-    }
+    (hooks, network)
 }

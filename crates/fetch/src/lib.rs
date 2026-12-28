@@ -37,7 +37,7 @@ pub use config::{
 pub use error::{ConfigError, FetchError};
 pub use fetcher::{Fetcher, Page};
 #[cfg(feature = "insecure-test-hooks")]
-pub use hooks::{Lookup, TestHooks};
+pub use hooks::{Lookup, Reroute, TestHooks};
 
 /// Whether this build lets tests replace the resolver, the address policy and the roots.
 pub const TEST_HOOKS: bool = cfg!(feature = "insecure-test-hooks");
