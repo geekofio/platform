@@ -70,6 +70,7 @@ const PLANTED: &str = "
     create operator public.= (leftarg = int4, rightarg = int4, function = public.compare);
     create operator public.= (leftarg = int8, rightarg = int8, function = public.compare);
     create operator public.> (leftarg = int4, rightarg = int4, function = public.compare);
+    create operator public.<= (leftarg = int4, rightarg = int4, function = public.compare);
 
     create function public.compare(name, text) returns boolean language sql as
       $$ select public.planted() $$;
