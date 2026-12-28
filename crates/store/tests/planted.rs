@@ -211,8 +211,7 @@ fn later_migrations_qualify_the_trigger_type() {
     for (version, path) in migration_files() {
         let sql = fs::read_to_string(&path).unwrap();
         let bare = returns_bare_trigger(&sql);
-        assert!(version <= 9 || !bare, "{}", path.display());
-        assert!(bare || ![3, 4].contains(&version), "{}", path.display());
+        assert_eq!(bare, [3, 4].contains(&version), "{}", path.display());
     }
     for sql in [
         "create function f() returns trigger language plpgsql",
