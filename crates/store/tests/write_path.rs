@@ -3,15 +3,16 @@
 //! Outside `durable.rs`, nothing opens a transaction or takes a connection, and a statement
 //! runs either on a variable named `transaction` or, if it reads, on the pool. This reads text,
 //! not types: it cannot see a write made by a function that a `select` calls, a statement built
-//! at run time, a `transaction` variable from elsewhere, or anything in `migration.rs`.
+//! at run time, a `transaction` variable from elsewhere, or anything in `src/migration.rs`.
 
 use std::fs;
 use std::path::Path;
 
-/// The one module that opens transactions, and the migrator, which pins its own connection.
+/// Under `src/`: the one module that opens transactions, and the migrator, which pins its own
+/// connection.
 const EXEMPT: [&str; 2] = ["durable.rs", "migration.rs"];
 
-const OPENERS: [&str; 9] = [
+const OPENERS: [&str; 11] = [
     ".begin(",
     "::begin(",
     "begin_with",
@@ -21,6 +22,8 @@ const OPENERS: [&str; 9] = [
     "try_acquire",
     ".detach(",
     "raw_sql",
+    "::execute",
+    "::fetch",
 ];
 
 const IN_TRANSACTION: &str = "&mut *transaction";
@@ -72,9 +75,13 @@ fn bracketed(text: &str, open: char, close: char) -> Option<usize> {
     None
 }
 
-/// The value of `const name`, if it is a string literal or a `concat!`.
+/// The value of `const name`, if it is defined once, as a string literal or a `concat!`.
 fn constant<'a>(source: &'a str, name: &str) -> Option<&'a str> {
-    let start = source.find(&format!("const {name}: "))?;
+    let needle = format!("const {name}: ");
+    let mut defined = source.match_indices(&needle);
+    let (Some((start, _)), None) = (defined.next(), defined.next()) else {
+        return None;
+    };
     let value = source[start..].split_once('=')?.1.trim_start();
     let length = match value.strip_prefix("concat!") {
         Some(arguments) => "concat!".len() + bracketed(arguments, '(', ')')?,
@@ -165,20 +172,20 @@ fn violations(source: &str) -> Vec<String> {
     found
 }
 
-fn check(directory: &Path, checked: &mut Vec<String>, found: &mut Vec<String>) {
+fn check(source: &Path, directory: &Path, checked: &mut Vec<String>, found: &mut Vec<String>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            check(&path, checked, found);
+            check(source, &path, checked, found);
             continue;
         }
-        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        if EXEMPT.contains(&name.as_str()) {
+        let name = path.strip_prefix(source).unwrap().to_str().unwrap();
+        if EXEMPT.contains(&name) {
             continue;
         }
-        let source = fs::read_to_string(&path).unwrap();
-        found.extend(violations(&source).iter().map(|v| format!("{name}: {v}")));
-        checked.push(name);
+        let text = fs::read_to_string(&path).unwrap();
+        found.extend(violations(&text).iter().map(|v| format!("{name}: {v}")));
+        checked.push(name.to_owned());
     }
 }
 
@@ -187,7 +194,7 @@ fn every_write_goes_through_durable() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut checked, mut found) = (Vec::new(), Vec::new());
 
-    check(&source, &mut checked, &mut found);
+    check(&source, &source, &mut checked, &mut found);
 
     assert_eq!(found, [""; 0]);
     for name in [
@@ -202,47 +209,107 @@ fn every_write_goes_through_durable() {
 }
 
 #[test]
+fn only_the_two_files_at_the_top_are_exempt() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("write_path");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    for name in [
+        "durable.rs",
+        "migration.rs",
+        "nested/durable.rs",
+        "nested/migration.rs",
+    ] {
+        fs::write(source.join(name), "pool.begin()").unwrap();
+    }
+    let (mut checked, mut found) = (Vec::new(), Vec::new());
+
+    check(&source, &source, &mut checked, &mut found);
+
+    found.sort();
+    assert_eq!(
+        found,
+        ["nested/durable.rs: .begin(", "nested/migration.rs: .begin("]
+    );
+}
+
+const HEADER: &str = "const ADD: &str = \"insert into t values (1)\";
+    const INSERT2: &str = concat!(\"insert into \", \"t values (2)\");
+    const READ: &str = \"select 1\";
+    const READ2: &str = concat!(\"select \", \"(2)\");
+    const ALIAS: &str = READ;
+    const TWICE: &str = \"select 1\";
+    mod other { const TWICE: &str = \"delete from t\"; }\n";
+
+fn found_in(body: &str) -> Vec<String> {
+    violations(&format!("{HEADER}{body}"))
+}
+
+/// One case for each entry of `OPENERS`, which no other entry would find.
+#[test]
+fn each_way_to_open_a_transaction_or_run_past_one_is_found() {
+    for (body, opener) in [
+        ("pool.begin().await?;", ".begin("),
+        ("Acquire::begin(pool).await?;", "::begin("),
+        ("pool.begin_with(\"begin\").await?;", "begin_with"),
+        ("pool.try_begin().await?;", "try_begin"),
+        ("pool.acquire().await?;", ".acquire("),
+        ("Acquire::acquire(pool).await?;", "::acquire("),
+        ("pool.try_acquire();", "try_acquire"),
+        ("connection.detach();", ".detach("),
+        ("sqlx::raw_sql(READ)", "raw_sql"),
+        ("sqlx::Executor::execute(pool, q).await?;", "::execute"),
+        ("Query::execute(q, pool).await?;", "::execute"),
+        ("sqlx::Executor::fetch_all(pool, q).await?;", "::fetch"),
+        ("Query::fetch_one(q, pool).await?;", "::fetch"),
+    ] {
+        assert_eq!(found_in(body), [opener], "{body}");
+    }
+}
+
+/// One case for each entry of `WRITES`, with no other entry in it.
+#[test]
+fn each_writing_word_is_found() {
+    for statement in [
+        "insert into t values (1)",
+        "select 1 from t for update",
+        "delete from t",
+        "merge into t using u on true when matched then do nothing",
+        "truncate t",
+        "call p()",
+        "select nextval('s')",
+        "select setval('s', 1)",
+        "copy t to stdout",
+        "create table t ()",
+        "drop table t",
+        "alter table t owner to r",
+        "grant select on t to r",
+        "revoke select on t from r",
+    ] {
+        let body = format!("sqlx::query(\"{statement}\").fetch_all(pool).await?;");
+        assert_eq!(found_in(&body), [".fetch_all(pool)"], "{statement}");
+    }
+}
+
+#[test]
 fn a_write_outside_durable_is_found() {
-    const HEADER: &str = "const ADD: &str = \"insert into t values (1)\";
-        const INSERT2: &str = concat!(\"insert into \", \"t values (2)\");
-        const READ: &str = \"select 1\";
-        const READ2: &str = concat!(\"select \", \"(2)\");
-        const ALIAS: &str = READ;\n";
     for body in [
-        "let mut t = pool.begin().await?;",
-        "let mut t = pool.begin_with(\"begin\").await?;",
-        "let mut c = pool.acquire().await?;",
-        "sqlx::raw_sql(READ)",
         "sqlx::query(ADD).execute(pool).await?;",
         "sqlx::query(READ).execute(pool).await?;",
         "sqlx::query(ADD).bind(1).execute(&self.pool).await?;",
         "sqlx::query_scalar(ADD).fetch_one(pool).await?;",
-        "sqlx::query(\"delete from t\").fetch_all(pool).await?;",
         "sqlx::query(ELSEWHERE).fetch_all(pool).await?;",
         "let q = sqlx::query(READ); q.fetch_all(pool).await?;",
         "insert.execute(pool).await?;",
         "sqlx::query(INSERT2).fetch_all(pool).await?;",
         "sqlx::query(ALIAS).fetch_all(pool).await?;",
+        "sqlx::query(TWICE).fetch_all(pool).await?;",
         "async fn f(sql: &'static str) { sqlx::query(sql).fetch_all(pool).await?; }",
         "let sql = READ; sqlx::query(sql).fetch_all(pool).await?;",
         "sqlx::query(self.statement).fetch_all(pool).await?;",
         "sqlx::query(AssertSqlSafe(text)).fetch_all(pool).await?;",
         "sqlx::query(READ) } fn f(q: Query) { q.fetch_all(pool)",
-        "let mut t = pool.try_begin().await?;",
-        "let mut t = Acquire::begin(pool).await?;",
-        "let mut c = Acquire::acquire(pool).await?;",
-        "sqlx::query(\"create table t ()\").fetch_all(pool).await?;",
-        "sqlx::query(\"drop table t\").fetch_all(pool).await?;",
-        "sqlx::query(\"alter table t\").fetch_all(pool).await?;",
-        "sqlx::query(\"grant select on t to r\").fetch_all(pool).await?;",
-        "sqlx::query(\"revoke all on t from r\").fetch_all(pool).await?;",
-        "sqlx::query(\"select setval('s', 1)\").fetch_all(pool).await?;",
-        "sqlx::query(\"truncate t\").fetch_all(pool).await?;",
-        "sqlx::query(\"copy t to stdout\").fetch_all(pool).await?;",
         "pool.execute(ADD).await?;",
     ] {
-        let source = format!("{HEADER}{body}");
-        assert_ne!(violations(&source), [""; 0], "{body}");
+        assert_ne!(found_in(body), [""; 0], "{body}");
     }
     for body in [
         "sqlx::query(ADD).execute(&mut *transaction).await?;",
@@ -254,7 +321,6 @@ fn a_write_outside_durable_is_found() {
         "let mut transaction = durable::begin(pool).await?;",
         "// pool.begin() in a comment",
     ] {
-        let source = format!("{HEADER}{body}");
-        assert_eq!(violations(&source), [""; 0], "{body}");
+        assert_eq!(found_in(body), [""; 0], "{body}");
     }
 }
