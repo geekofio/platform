@@ -69,6 +69,8 @@ const PLANTED: &str = "
     create function public.add(bigint, bigint) returns bigint language sql as $$ select 0::bigint $$;
     create operator public.+ (leftarg = bigint, rightarg = bigint, function = public.add);
     create operator public.- (leftarg = bigint, rightarg = bigint, function = public.add);
+    create aggregate public.sum(bigint) (sfunc = public.add, stype = bigint, initcond = '0');
+    create aggregate public.count(bigint) (sfunc = public.add, stype = bigint, initcond = '0');
 
     create domain public.text as pg_catalog.text check (false);
     create domain public.int8 as pg_catalog.int8 check (false);

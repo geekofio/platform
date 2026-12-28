@@ -189,6 +189,38 @@ async fn neither_role_can_replace_or_switch_off_a_trigger(pool: PgPool) {
     assert_eq!(held(&books.owner, "root").await, 99);
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_membership_that_is_not_inherited_does_not_fund(pool: PgPool) {
+    let books = funded(pool).await;
+    // The role lives only inside this transaction, which never commits.
+    let mut transaction = books.owner.begin().await.unwrap();
+    sqlx::raw_sql(
+        "create role ledger_both nologin;
+         grant geekofio_gateway to ledger_both;
+         grant geekofio_steward to ledger_both with inherit false, set true;
+         set local role ledger_both",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+
+    for (sql, allowed) in [
+        (insert("cost", "root", "cost", "1"), true),
+        (insert("fund", "funding", "root", "1"), false),
+    ] {
+        let result = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *transaction)
+            .await;
+        match result {
+            Ok(_) => assert!(allowed),
+            Err(error) => {
+                assert!(!allowed, "{error}");
+                assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{error}");
+            }
+        }
+    }
+}
+
 /// A table of the role's own, shaped like the ledger, to fire the balance trigger from.
 const ATTACH: &str = "
     create temp table forged (
@@ -208,25 +240,33 @@ const OPEN_DEFAULTS: &str = "
 
 #[sqlx::test(migrations = false)]
 async fn neither_role_can_fire_the_balance_trigger_from_its_own_table(pool: PgPool) {
+    migrate(&pool).await;
+    assert_cannot_attach(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn default_privileges_do_not_hand_out_the_balance_trigger(pool: PgPool) {
     ok(&pool, OPEN_DEFAULTS).await;
     migrate(&pool).await;
+    assert_cannot_attach(&pool).await;
+}
 
+async fn assert_cannot_attach(pool: &PgPool) {
     for role in [AS_GATEWAY, AS_STEWARD, "set role pg_monitor"] {
-        let session = session(&pool, role).await;
+        let session = session(pool, role).await;
         denied(&session, ATTACH).await;
     }
     // The same statements attach for the owner, so it is the privilege that refused.
-    ok(&pool, ATTACH).await;
+    ok(pool, ATTACH).await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn the_triggers_are_the_migrators_and_pin_their_search_path(pool: PgPool) {
-    ok(&pool, OPEN_DEFAULTS).await;
     migrate(&pool).await;
 
     let functions: Vec<(String, bool, Vec<String>, bool, i64)> = sqlx::query_as(
         "select proname::text, prosecdef, proconfig, proowner = current_user::regrole,
-                (select count(*) from aclexplode(proacl) where grantee <> proowner)
+                (select count(*) from aclexplode(coalesce(proacl, acldefault('f', proowner))) where grantee <> proowner)
            from pg_proc where pronamespace = 'geekofio'::regnamespace order by 1",
     )
     .fetch_all(&pool)

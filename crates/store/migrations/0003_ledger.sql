@@ -86,8 +86,7 @@ begin
             source.kind operator(pg_catalog.=) 'funding'
             and target.kind operator(pg_catalog.=) 'agent' and target.parent_id is null
         when new.kind operator(pg_catalog.=) 'delegate' then
-            source.kind operator(pg_catalog.=) 'agent'
-            and target.parent_id operator(pg_catalog.=) source.id
+            target.parent_id operator(pg_catalog.=) source.id
         when new.kind operator(pg_catalog.=) 'return' then
             source.parent_id operator(pg_catalog.=) target.id
         when new.kind operator(pg_catalog.=) 'cost' then

@@ -87,6 +87,34 @@ async fn each_call_records_its_kind_amount_and_memo(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_refusal_that_is_not_an_overdraw_says_so(pool: PgPool) {
+    let books = funded(pool).await;
+    let gateway = &books.gateway;
+    let long = "x".repeat(201);
+
+    for (result, sqlstate) in [
+        (
+            ledger::record_cost(gateway, "root", cents(1), &long).await,
+            CHECK_VIOLATION,
+        ),
+        (
+            ledger::delegate(gateway, "a", "c", cents(1), "").await,
+            CHECK_VIOLATION,
+        ),
+        (
+            ledger::open_account(gateway, "root", None).await,
+            UNIQUE_VIOLATION,
+        ),
+        (
+            ledger::record_cost(&books.steward, "root", cents(1), "").await,
+            PERMISSION_DENIED,
+        ),
+    ] {
+        assert_eq!(state(result), sqlstate);
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_name_with_no_account_is_an_error(pool: PgPool) {
     let books = funded(pool).await;
     let gateway = &books.gateway;
