@@ -116,18 +116,26 @@ fn records_the_charter_tiers_and_a_lapsed_lease() {
         log.entries[4].context["withinParentBudget"],
         ContextValue::Bool(true)
     );
+    assert_eq!(
+        log.entries[4].context["aboveApprovalBudget"],
+        ContextValue::Bool(false)
+    );
 }
 
-// Two policies that overflow, so that the engine reports two errors.
-#[test]
-fn records_an_evaluation_error_from_the_engine() {
+const PERMIT: &str = "permit(principal, action, resource);";
+
+// The second and third policies of the set are `policy1` and `policy2`.
+const OVERFLOWING: &str = "permit(principal, action, resource);
+    forbid(principal, action, resource) when { context.size + 9223372036854775807 > 0 };
+    forbid(principal, action, resource) when { context.size * 9223372036854775807 * 2 > 0 };";
+
+/// Records the engine's evaluation error, and checks that the order of errors is not kept.
+fn evaluation_error_detail(permitted: &str, autonomous: &str) -> String {
     let engine = Engine::new(
         "entity Agent; entity Repo;
          action push appliesTo { principal: Agent, resource: Repo, context: { size: Long } };",
-        "permit(principal, action, resource);
-         forbid(principal, action, resource) when { context.size + 9223372036854775807 > 0 };
-         forbid(principal, action, resource) when { context.size * 9223372036854775807 * 2 > 0 };",
-        "permit(principal, action, resource);",
+        permitted,
+        autonomous,
     )
     .unwrap();
     let chain = [uid(r#"Agent::"a""#)];
@@ -165,9 +173,19 @@ fn records_an_evaluation_error_from_the_engine() {
         panic!("not a deny: {:?}", entry.outcome);
     };
     assert_eq!(reason, ReasonCode::EvaluationError);
-    assert!(
-        detail.starts_with(r#"permitted policies, principal Agent::"a": "#)
-            && detail.contains("overflow"),
-        "{detail}"
-    );
+    detail
+}
+
+#[test]
+fn an_evaluation_error_names_its_set_and_every_failing_policy() {
+    for (set, permitted, autonomous) in [
+        ("permitted", OVERFLOWING, PERMIT),
+        ("autonomous", PERMIT, OVERFLOWING),
+    ] {
+        let detail = evaluation_error_detail(permitted, autonomous);
+        let start = format!(r#"{set} policies, principal Agent::"a": "#);
+        assert!(detail.starts_with(&start), "{detail}");
+        assert!(detail.contains("`policy1`"), "{detail}");
+        assert!(detail.contains("`policy2`"), "{detail}");
+    }
 }
