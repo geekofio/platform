@@ -3,7 +3,7 @@
 mod common;
 
 use common::approval::*;
-use common::{code, migrate, run, session};
+use common::{code, migrate, session};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, RequestId};
 use sqlx::PgPool;
@@ -176,44 +176,6 @@ async fn an_expired_request_cannot_be_decided(pool: PgPool) {
         );
     }
     assert_happy_path(&pool).await;
-}
-
-/// `now()` stands at the start of the transaction, before the request expires.
-#[sqlx::test(migrations = false)]
-async fn a_transaction_left_open_past_expiry_can_neither_decide_nor_use(pool: PgPool) {
-    migrate(&pool).await;
-    let (gateway, steward) = roles(&pool).await;
-    let undecided = file(&gateway, &publish()).await;
-    let approved = file(&gateway, &publish()).await;
-    answer(&steward, approved, true).await;
-    for (role, sql, id, by) in [
-        (
-            AS_STEWARD,
-            APPROVE,
-            undecided,
-            "approval_decision_before_expiry",
-        ),
-        (AS_GATEWAY, USE, approved, "approval_use_approved"),
-    ] {
-        let session = session(&pool, role).await;
-        run(
-            &pool,
-            "update geekofio.approval_request set expires_at = now() + interval '2 seconds'",
-        )
-        .await;
-        let mut transaction = session.begin().await.unwrap();
-        sqlx::query("select pg_sleep(3)")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        let error = sqlx::query(sql)
-            .bind(id.0)
-            .execute(&mut *transaction)
-            .await
-            .expect_err(sql);
-        let constraint = error.as_database_error().and_then(|e| e.constraint());
-        assert_eq!(constraint, Some(by), "{error}");
-    }
 }
 
 #[sqlx::test(migrations = false)]

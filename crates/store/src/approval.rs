@@ -112,6 +112,12 @@ const USE: &str = "
     on conflict (request_id) do nothing
 ";
 
+const EXPIRED: &str = "
+    select r.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp()
+      from geekofio.approval_request r
+     where r.id operator(pg_catalog.=) $1
+";
+
 /// Files a request that the steward has `wait` to decide and the gateway to claim.
 pub async fn request(
     pool: &PgPool,
@@ -236,6 +242,14 @@ async fn try_claim(
         .await?;
     if inserted.rows_affected() != 1 {
         return Ok(Claim::AlreadyUsed);
+    }
+    // The insert may have waited on another claim's row.
+    let expired: bool = sqlx::query_scalar(EXPIRED)
+        .bind(id.0)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if expired {
+        return Ok(Claim::Expired);
     }
     transaction.commit().await?;
     Ok(Claim::Approved)

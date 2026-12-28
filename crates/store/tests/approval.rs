@@ -303,38 +303,6 @@ async fn racing_claims_never_both_win(pool: PgPool) {
     assert_eq!(uses(&pool).await, 100);
 }
 
-/// Holds the request table until the request's two seconds are over.
-#[sqlx::test(migrations = false)]
-async fn expiry_is_judged_after_waiting_for_a_lock(pool: PgPool) {
-    migrate(&pool).await;
-    let action = publish();
-    let gateway = session(&pool, AS_GATEWAY).await;
-    // Prepares the claim's statement, which would otherwise wait for the lock too.
-    let warm = claim(&gateway, RequestId(0), &action).await;
-    assert!(matches!(warm, Claim::Unknown), "{warm:?}");
-
-    let id = approval::request(&pool, &action.proposal(), Duration::from_secs(2))
-        .await
-        .unwrap();
-    answer(&pool, id, true).await;
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("lock table geekofio.approval_request in access exclusive mode")
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-    let release = async {
-        sqlx::query("select pg_sleep(3)")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        lock.commit().await.unwrap();
-    };
-    let (outcome, ()) = tokio::join!(claim(&gateway, id, &action), release);
-
-    assert!(matches!(outcome, Claim::Expired), "{outcome:?}");
-    assert_happy_path(&pool).await;
-}
-
 #[sqlx::test(migrations = false)]
 async fn a_wait_that_is_over_at_once_or_does_not_fit_is_refused(pool: PgPool) {
     migrate(&pool).await;

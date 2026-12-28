@@ -61,6 +61,11 @@ $$;
 
 create trigger approval_decision_in_time before insert on geekofio.approval_decision
     for each row execute function geekofio.approval_decision_in_time();
+-- An insert can wait on another transaction's row after the trigger above has passed, so
+-- the same function runs again at commit.
+create constraint trigger approval_decision_still_in_time after insert
+    on geekofio.approval_decision deferrable initially deferred
+    for each row execute function geekofio.approval_decision_in_time();
 
 create function geekofio.approval_use_allowed() returns pg_catalog.trigger
     language plpgsql set search_path = pg_catalog, pg_temp as
@@ -83,6 +88,9 @@ end
 $$;
 
 create trigger approval_use_allowed before insert on geekofio.approval_use
+    for each row execute function geekofio.approval_use_allowed();
+create constraint trigger approval_use_still_allowed after insert
+    on geekofio.approval_use deferrable initially deferred
     for each row execute function geekofio.approval_use_allowed();
 
 -- Take back every grant, as for the lease. A new function is executable by `public`
