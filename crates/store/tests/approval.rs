@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use common::approval::*;
 use common::charter::charter_engine;
 use common::{DAY, migrate, near, run, session};
-use geekofio_gateway::cedar_policy::Entities;
+use geekofio_gateway::cedar_policy::{Context, Entities, RestrictedExpression};
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, MAX_WAIT, Proposal, RequestId};
@@ -401,4 +401,34 @@ async fn a_context_is_filed_only_as_deep_as_it_can_be_read_back(pool: PgPool) {
         assert!(matches!(refused, Err(StoreError::Depth)), "{refused:?}");
     }
     assert!(intact(&pool).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPool) {
+    migrate(&pool).await;
+    let key = "$serde_json::private::RawValue";
+    let text = |text: &str| RestrictedExpression::new_string(text.to_owned());
+    let record = |value| RestrictedExpression::new_record([(key.to_owned(), value)]).unwrap();
+    let mut action = publish();
+    action.context = Context::from_pairs([
+        (key.to_owned(), text(r#"{"amount":1}"#)),
+        ("nested".to_owned(), record(text("2"))),
+        (
+            "set".to_owned(),
+            RestrictedExpression::new_set([record(text("[3]")), record(text("x"))]),
+        ),
+    ])
+    .unwrap();
+
+    let id = file(&pool, &action).await;
+    let shown = intact(&pool).await;
+    assert_eq!(
+        shown[0].context,
+        format!(
+            r#"{{"{key}":"{{\"amount\":1}}","nested":{{"record":{{"{key}":"2"}}}},"set":[{{"record":{{"{key}":"[3]"}}}},{{"record":{{"{key}":"x"}}}}]}}"#
+        )
+    );
+    answer(&pool, id, true).await;
+    let outcome = claim(&pool, id, &action).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 }

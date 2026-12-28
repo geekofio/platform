@@ -639,6 +639,7 @@ name = "geekofio-store"
 version = "0.1.0"
 dependencies = [
  "geekofio-gateway",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",

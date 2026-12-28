@@ -6,6 +6,7 @@ use common::approval::*;
 use common::{migrate, run};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, Pending, RequestId};
+use serde_json::json;
 use sqlx::PgPool;
 
 /// Files a copy of `honest` as the gateway, with `column` replaced by `value`.
@@ -144,4 +145,29 @@ async fn a_time_or_a_chain_that_cannot_be_read_takes_only_its_own_place(pool: Pg
         panic!("{pending:?}");
     };
     assert_eq!((first.id, *second, *third), (honest, far, endless));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_context_that_reads_one_way_and_shows_another_is_not_intact(pool: PgPool) {
+    migrate(&pool).await;
+    let (gateway, steward) = roles(&pool).await;
+    let mut million = publish();
+    million.context = context(json!({ "amount": 1_000_000 }));
+    let honest = file(&gateway, &million).await;
+    let disguised = r#"jsonb_build_object('$serde_json::private::RawValue',
+        '{"amount":1,"amount":1000000}')"#;
+    let forged = forge(&gateway, honest, "context", disguised).await;
+
+    let pending = approval::pending(&steward).await.unwrap();
+    let [Pending::Intact(first), second] = &pending[..] else {
+        panic!("{pending:?}");
+    };
+    let decided = approval::decide(&steward, forged, true, &first.digest).await;
+    let outcome = claim(&gateway, forged, &million).await;
+    assert!(
+        matches!(second, Pending::Altered(_))
+            && matches!(decided, Err(StoreError::Altered))
+            && !matches!(outcome, Claim::Approved),
+        "{second:?}\n{decided:?}\n{outcome:?}"
+    );
 }

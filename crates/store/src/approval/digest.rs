@@ -25,11 +25,16 @@ pub(super) struct Rendered {
 }
 
 impl Rendered {
+    /// The context as hashed.
+    pub(super) fn context_json(&self) -> String {
+        sorted(&self.context).to_string()
+    }
+
     pub(super) fn digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(DOMAIN);
         hash.update(length(self.chain.len()));
-        let context = sorted(&self.context).to_string();
+        let context = self.context_json();
         for text in self
             .chain
             .iter()

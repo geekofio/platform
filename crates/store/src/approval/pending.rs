@@ -18,7 +18,8 @@ pub struct Filed {
     pub chain: Vec<String>,
     pub action: String,
     pub resource: String,
-    /// The context as JSON.
+    /// The context as JSON, the very text the digest covers. Parsing it as a
+    /// `serde_json::Value` can show something else.
     pub context: String,
     /// What to hand back to `decide`.
     pub digest: [u8; 32],
@@ -72,27 +73,24 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
             .and_then(from_micros)
             .ok_or(StoreError::Time)
     };
+    let digest: [u8; 32] = row
+        .try_get::<Vec<u8>, _>(7)?
+        .try_into()
+        .map_err(|_| StoreError::Altered)?;
+    let context: String = row.try_get(6)?;
+    let request = stored(row.try_get(3)?, row.try_get(4)?, row.try_get(5)?, &context)?;
+    let intact = request.digest() == digest;
     let filed = Filed {
         id,
         requested_at: time(1)?,
         expires_at: time(2)?,
-        chain: row.try_get(3)?,
-        action: row.try_get(4)?,
-        resource: row.try_get(5)?,
-        context: row.try_get(6)?,
-        digest: row
-            .try_get::<Vec<u8>, _>(7)?
-            .try_into()
-            .map_err(|_| StoreError::Altered)?,
+        context: request.context_json(),
+        chain: request.chain,
+        action: request.action,
+        resource: request.resource,
+        digest,
     };
-    let rehashed = stored(
-        filed.chain.clone(),
-        filed.action.clone(),
-        filed.resource.clone(),
-        &filed.context,
-    )?
-    .digest();
-    Ok(if rehashed == filed.digest {
+    Ok(if intact {
         Pending::Intact(filed)
     } else {
         Pending::Altered(filed)

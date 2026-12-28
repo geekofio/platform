@@ -2,6 +2,7 @@
 //! the gateway claims the approval once, when it carries the action out.
 
 mod digest;
+mod parse;
 mod pending;
 
 use std::time::Duration;
@@ -173,7 +174,7 @@ fn stored(
         chain,
         action,
         resource,
-        context: serde_json::from_str(context).map_err(|_| StoreError::Altered)?,
+        context: parse::parse(context).map_err(|_| StoreError::Altered)?,
     })
 }
 
