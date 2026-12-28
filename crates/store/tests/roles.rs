@@ -131,6 +131,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "INSERT", "approval_request.expires_at"),
             grant("geekofio_gateway", "INSERT", "approval_request.resource"),
             grant("geekofio_gateway", "INSERT", "approval_use.request_id"),
+            grant("geekofio_gateway", "INSERT", "audit_entry.*"),
             grant("geekofio_gateway", "INSERT", "ledger_account.agent_uid"),
             grant("geekofio_gateway", "INSERT", "ledger_account.parent_id"),
             grant(
@@ -153,6 +154,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "approval_decision.*"),
             grant("geekofio_gateway", "SELECT", "approval_request.*"),
             grant("geekofio_gateway", "SELECT", "approval_use.*"),
+            grant("geekofio_gateway", "SELECT", "audit_entry.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
@@ -181,6 +183,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "approval_decision.*"),
             grant("geekofio_steward", "SELECT", "approval_request.*"),
             grant("geekofio_steward", "SELECT", "approval_use.*"),
+            grant("geekofio_steward", "SELECT", "audit_entry.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),

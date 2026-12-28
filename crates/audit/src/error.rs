@@ -2,6 +2,8 @@
 /// the position in the log where the problem is.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuditError {
+    #[error("`{code}` is not a reason code")]
+    UnknownReasonCode { code: String },
     #[error("no sequence number follows {sequence}")]
     SequenceOverflow { sequence: u64 },
     #[error("the time of entry {sequence} is before 1970")]

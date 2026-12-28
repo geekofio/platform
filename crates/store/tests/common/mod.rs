@@ -1,8 +1,12 @@
 #![allow(dead_code)]
 
 pub mod approval;
+pub mod audit;
+
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
+
+pub use charter::charter_engine;
 
 use std::time::{Duration, SystemTime};
 
@@ -38,7 +42,7 @@ pub fn decide(reading: &LeaseReading) -> Decision {
         None,
     )
     .unwrap();
-    charter::charter_engine().decide(&ActionRequest {
+    charter_engine().decide(&ActionRequest {
         chain: &[agent],
         action: &action,
         resource: &page,
