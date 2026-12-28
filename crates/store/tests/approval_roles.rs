@@ -85,6 +85,9 @@ async fn the_gateway_files_requests_and_uses_approvals_and_no_more(pool: PgPool)
 async fn a_refused_or_expired_approval_cannot_be_used(pool: PgPool) {
     migrate(&pool).await;
     let (gateway, steward) = roles(&pool).await;
+    // Current and approved, so a check of the wrong row would let the others through.
+    let live = file(&gateway, &publish()).await;
+    answer(&steward, live, true).await;
     let refused = file(&gateway, &publish()).await;
     answer(&steward, refused, false).await;
     let expired = file(&gateway, &publish()).await;
@@ -162,6 +165,8 @@ async fn a_decision_must_carry_the_requests_digest(pool: PgPool) {
 async fn an_expired_request_cannot_be_decided(pool: PgPool) {
     migrate(&pool).await;
     let (gateway, steward) = roles(&pool).await;
+    // Current, so a check of the wrong row would let the expired one through.
+    file(&gateway, &publish()).await;
     let id = file(&gateway, &publish()).await;
     let digest = digest_of(&steward, id).await;
     expire(&pool, id).await;
@@ -257,13 +262,37 @@ async fn a_request_must_be_well_formed(pool: PgPool) {
     assert_happy_path(&pool).await;
 }
 
+const TRIGGERS: [(&str, &str); 4] = [
+    ("approval_decision", "approval_decision_in_time"),
+    ("approval_decision", "approval_decision_still_in_time"),
+    ("approval_use", "approval_use_allowed"),
+    ("approval_use", "approval_use_still_allowed"),
+];
+
 #[sqlx::test(migrations = false)]
 async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     migrate(&pool).await;
+    // Every statement below names something that exists, so only privilege refuses it.
+    let triggers: Vec<(String, String)> = sqlx::query_as(
+        "select relname::text, tgname::text
+           from pg_trigger join pg_class on pg_class.oid = tgrelid
+          where relnamespace = 'geekofio'::regnamespace and not tgisinternal
+          order by 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected: Vec<_> = TRIGGERS
+        .iter()
+        .map(|&(table, trigger)| (table.to_owned(), trigger.to_owned()))
+        .collect();
+    assert_eq!(triggers, expected);
+
     for role in [AS_GATEWAY, AS_STEWARD] {
         let session = session(&pool, role).await;
+        let mut statements = Vec::new();
         for function in ["approval_decision_in_time", "approval_use_allowed"] {
-            for sql in [
+            statements.extend([
                 format!(
                     "create or replace function geekofio.{function}() returns trigger
                        language plpgsql as 'begin return new; end'"
@@ -271,30 +300,21 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
                 format!("alter function geekofio.{function}() rename to other"),
                 format!("alter function geekofio.{function}() set search_path = public"),
                 format!("drop function geekofio.{function}() cascade"),
-            ] {
-                assert_refused(&session, &sql, RequestId(0), PERMISSION_DENIED, None).await;
-            }
+            ]);
         }
-        for table in ["approval_decision", "approval_use"] {
-            for sql in [
-                format!("alter table geekofio.{table} disable trigger all"),
-                format!("drop trigger {table}_guard on geekofio.{table}"),
+        for (table, trigger) in TRIGGERS {
+            statements.extend([
+                format!("alter table geekofio.{table} disable trigger {trigger}"),
+                format!("alter trigger {trigger} on geekofio.{table} rename to other"),
+                format!("drop trigger {trigger} on geekofio.{table}"),
                 format!(
                     "create trigger other before insert on geekofio.{table}
                        for each row execute function suppress_redundant_updates_trigger()"
                 ),
-            ] {
-                let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                    .execute(&session)
-                    .await
-                    .expect_err(&sql);
-                // A missing trigger is reported before the permission to drop it.
-                let state = code(&error).unwrap();
-                assert!(
-                    state == PERMISSION_DENIED || state == "42704",
-                    "{sql}: {error}"
-                );
-            }
+            ]);
+        }
+        for sql in statements {
+            assert_refused(&session, &sql, RequestId(0), PERMISSION_DENIED, None).await;
         }
     }
 
