@@ -77,6 +77,18 @@ async fn assert_lease_works(pool: &PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn migrating_again_finds_the_record_of_the_first_run(pool: PgPool) {
+    // The default path, `"$user", public`, reads like this for a role named `geekofio`.
+    let migrator = session(&pool, "set search_path = geekofio, public").await;
+
+    migrate(&migrator).await;
+    check_in(&pool, DAY).await;
+    migrate(&migrator).await;
+
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+}
+
+#[sqlx::test(migrations = false)]
 async fn ids_are_handed_out_one_at_a_time_and_never_wrap(pool: PgPool) {
     migrate(&pool).await;
 
