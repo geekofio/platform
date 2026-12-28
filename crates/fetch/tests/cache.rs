@@ -226,3 +226,86 @@ async fn replaced_entries_free_their_bytes() {
     }
     assert_eq!(body(&client, "kept").await, cached("k"));
 }
+
+#[tokio::test]
+async fn an_entry_is_dropped_when_the_page_stops_being_readable() {
+    let gone = text(404, &[], b"gone");
+    let moved = text(302, &[("location", "/elsewhere")], b"");
+    let refused = common::Reply::Bytes(common::response(
+        200,
+        &[("content-type", "image/png"), ("content-length", "0")],
+        b"",
+    ));
+    for reply in [gone, moved, refused] {
+        let count = AtomicUsize::new(0);
+        let reply = std::sync::Mutex::new(Some(reply));
+        let server = Server::start(move |seen| {
+            if seen.path == "/x" && count.fetch_add(1, Ordering::SeqCst) == 1 {
+                return reply.lock().unwrap().take().unwrap();
+            }
+            text(
+                200,
+                &[("etag", "\"1\""), ("cache-control", "no-cache")],
+                b"page",
+            )
+        })
+        .await;
+        let client = client(&server, config());
+        for _ in 0..3 {
+            let _ = client.get("https://a.test/x").await;
+        }
+        let asked: Vec<_> = server
+            .seen()
+            .into_iter()
+            .filter(|s| s.path == "/x")
+            .collect();
+        assert!(asked[1].header("if-none-match").is_some());
+        assert_eq!(asked[2].header("if-none-match"), None);
+    }
+}
+
+#[tokio::test]
+async fn a_304_for_an_expired_entry_without_validators_is_an_error() {
+    let count = AtomicUsize::new(0);
+    let server = Server::start(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+        0 => text(200, &[("cache-control", "max-age=1")], b"page"),
+        _ => text(304, &[], b""),
+    })
+    .await;
+    let client = client(&server, config());
+    assert_eq!(body(&client, "x").await, fresh("page"));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(
+        client.get("https://a.test/x").await,
+        Err(FetchError::Protocol("a.test".into()))
+    );
+}
+
+#[tokio::test]
+async fn revalidation_and_uncacheable_pages_take_no_extra_room() {
+    let mut config = config();
+    config.cache_max_bytes = 2;
+    config.cache_max_entries = 2;
+    let server = Server::start(|seen| match seen.path.as_str() {
+        "/unkept" => text(200, &[("cache-control", "max-age=0")], b"u"),
+        "/stale" if seen.header("if-none-match").is_some() => text(304, &[], b""),
+        "/stale" => text(
+            200,
+            &[("cache-control", "no-cache"), ("etag", "\"1\"")],
+            b"s",
+        ),
+        _ => ok("k"),
+    })
+    .await;
+    let client = client(&server, config);
+    assert_eq!(body(&client, "kept").await, fresh("k"));
+    assert_eq!(body(&client, "stale").await, fresh("s"));
+    for _ in 0..3 {
+        assert_eq!(body(&client, "stale").await, cached("s"));
+    }
+    assert_eq!(body(&client, "kept").await, cached("k"));
+
+    assert_eq!(body(&client, "unkept").await, fresh("u"));
+    assert_eq!(body(&client, "kept").await, cached("k"));
+    assert_eq!(body(&client, "stale").await, cached("s"));
+}

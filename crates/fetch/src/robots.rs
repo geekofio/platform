@@ -161,6 +161,8 @@ mod tests {
     fn groups() {
         let shared = "User-agent: other\nUser-agent: geekofio-fetch/1.0\nDisallow: /a";
         assert!(!allows(shared, "/a"));
+        let named_first = "User-agent: geekofio-fetch\nUser-agent: other\nDisallow: /a";
+        assert!(!allows(named_first, "/a"));
         let split = "User-agent: geekofio-fetch\nDisallow: /a\nUser-agent: x\nDisallow: /b\nUser-agent: geekofio-fetch\nDisallow: /c";
         assert!(!allows(split, "/a") && allows(split, "/b") && !allows(split, "/c"));
         let other = "User-agent: geekofio\nDisallow: /a";

@@ -144,6 +144,14 @@ async fn the_next_checked_address_is_tried() {
         },
     );
     assert!(client.get("https://a.test/").await.is_ok());
+
+    // The first address that connects is used, and no other is dialled.
+    let both = resolving(&server, config(), AddressPolicy::public(), |_, _| {
+        vec![ip(PUBLIC_V4), ip("93.184.215.1")]
+    });
+    assert!(both.get("https://a.test/robots.txt").await.is_ok());
+    let dialled = [SocketAddr::new(ip(PUBLIC_V4), 443)];
+    assert_eq!(*both.network.dials.lock().unwrap(), dialled);
 }
 
 #[tokio::test]

@@ -11,6 +11,8 @@ use flate2::write::GzEncoder;
 use geekofio_fetch::{Config, FetchError};
 
 const LIMIT: usize = 1000;
+/// Far past the limit once decompressed, and under it on the wire.
+const BOMB: usize = 1 << 19;
 
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
@@ -22,10 +24,15 @@ fn gzipped(body: &[u8]) -> Reply {
     text(200, &[("content-encoding", "gzip")], body)
 }
 
+/// Two chunks, each under the limit used here.
 fn chunked(body: &[u8]) -> Reply {
-    let mut framed = format!("{:x}\r\n", body.len()).into_bytes();
-    framed.extend_from_slice(body);
-    framed.extend_from_slice(b"\r\n0\r\n\r\n");
+    let mut framed = Vec::new();
+    for chunk in body.chunks(body.len().div_ceil(2)) {
+        framed.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        framed.extend_from_slice(chunk);
+        framed.extend_from_slice(b"\r\n");
+    }
+    framed.extend_from_slice(b"0\r\n\r\n");
     let headers = [
         ("content-type", "text/plain"),
         ("transfer-encoding", "chunked"),
@@ -107,10 +114,18 @@ async fn bodies_that_lie_or_never_end_are_cut_off() {
 
 #[tokio::test]
 async fn compressed_bodies_stay_within_the_limit() {
+    assert!(gzip(&vec![0; BOMB]).len() < LIMIT);
     let (_server, client) = serve(|path| match path {
         "/at" => gzipped(&gzip(&[b'x'; LIMIT])),
         "/over" => gzipped(&gzip(&[b'x'; LIMIT + 1])),
-        "/bomb" => gzipped(&gzip(&vec![0; 1 << 20])),
+        "/bomb" => gzipped(&gzip(&vec![0; BOMB])),
+        // Decompression stops at the limit, so the wrong checksum at the end is never reached.
+        "/unread" => {
+            let mut bomb = gzip(&vec![0; BOMB]);
+            let checksum = bomb.len() - 8;
+            bomb[checksum] ^= 1;
+            gzipped(&bomb)
+        }
         // Small once decompressed, too large on the wire.
         "/padded" => gzipped(&gzip(b"").repeat(100)),
         "/members" => gzipped(&[gzip(b"one "), gzip(b"two")].concat()),
@@ -135,7 +150,7 @@ async fn compressed_bodies_stay_within_the_limit() {
     assert_eq!(get("members").await.unwrap().body, b"one two");
     assert_eq!(get("x-gzip").await.unwrap().body, b"page");
     assert_eq!(get("identity").await.unwrap().body, b"page");
-    for path in ["over", "bomb", "padded"] {
+    for path in ["over", "bomb", "unread", "padded"] {
         assert_eq!(get(path).await, Err(FetchError::TooLarge(LIMIT)), "{path}");
     }
     for path in ["corrupt", "truncated"] {
@@ -191,6 +206,7 @@ async fn only_text_and_documents_are_read() {
         "multipart/mixed",
         "",
         "text/plain|image/png",
+        "text/plain;a=b|image/png",
     ] {
         let result = client.get(&format!("https://a.test/{refused}")).await;
         let declared = refused.replace('|', ", ");

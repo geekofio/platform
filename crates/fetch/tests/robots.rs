@@ -2,8 +2,10 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::{Reply, Server, client, config, ok, resolving, response, text};
-use geekofio_fetch::{AddressPolicy, FetchError, MAX_ROBOTS_BYTES};
+use geekofio_fetch::{AddressPolicy, FetchError, MAX_ROBOTS_BYTES, ROBOTS_TTL};
 
 async fn with_robots(robots: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Server {
     Server::raw(move |seen| match seen.path.as_str() {
@@ -157,4 +159,31 @@ async fn robots_is_fetched_from_checked_addresses_only() {
         "{result:?}"
     );
     assert!(server.seen().is_empty());
+}
+
+#[tokio::test]
+async fn the_rules_are_read_again_after_their_time_to_live() {
+    let server = with_robots(|_| ok("")).await;
+    let client = client(&server, config());
+    let asked = || {
+        server
+            .seen()
+            .iter()
+            .filter(|s| s.path == "/robots.txt")
+            .count()
+    };
+    client.get("https://a.test/1").await.unwrap();
+    for (wait, expected) in [
+        (ROBOTS_TTL - Duration::from_secs(60), 1),
+        (Duration::from_secs(61), 2),
+    ] {
+        tokio::time::pause();
+        tokio::time::advance(wait).await;
+        tokio::time::resume();
+        client
+            .get(&format!("https://a.test/after-{expected}"))
+            .await
+            .unwrap();
+        assert_eq!(asked(), expected);
+    }
 }

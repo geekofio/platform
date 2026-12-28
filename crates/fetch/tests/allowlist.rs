@@ -141,6 +141,9 @@ async fn long_urls_are_refused() {
     let encoded = format!("https://a.test/{}", "é".repeat(500));
     assert!(encoded.len() < MAX_URL_BYTES);
     assert_eq!(client.get(&encoded).await, Err(FetchError::UrlTooLong));
+    // Long as given, short once the parser has dropped the line breaks.
+    let padded = format!("https://a.test/{}", "\n".repeat(MAX_URL_BYTES));
+    assert_eq!(client.get(&padded).await, Err(FetchError::UrlTooLong));
     assert_eq!(server.pages().len(), 1);
 }
 

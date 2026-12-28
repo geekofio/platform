@@ -3,7 +3,7 @@ use std::io::Read;
 use flate2::read::MultiGzDecoder;
 use http_body_util::BodyExt;
 use hyper::body::Body;
-use hyper::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName};
+use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName};
 
 use crate::config::CONTENT_TYPES;
 use crate::{FetchError, transport::Exchange};
@@ -45,12 +45,8 @@ pub(crate) async fn read(
         "gzip" | "x-gzip" => true,
         _ => return Err(FetchError::Encoding(encoding)),
     };
-    let declared = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limit as u64)
-        || exchange.response.body().size_hint().lower() > limit as u64
-    {
+    // The lower bound is the declared Content-Length, so an honest large body is never read.
+    if exchange.response.body().size_hint().lower() > limit as u64 {
         return Err(FetchError::TooLarge(limit));
     }
 
