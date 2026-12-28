@@ -763,6 +763,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-anchor"
+version = "0.1.0"
+dependencies = [
+ "geekofio-audit",
+ "geekofio-gateway",
+ "geekofio-store",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "geekofio-audit"
 version = "0.1.0"
 dependencies = [

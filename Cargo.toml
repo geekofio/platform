@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/anchor",
     "crates/audit",
     "crates/fetch",
     "crates/fetch/default-policy",
