@@ -1,0 +1,10 @@
+[package]
+name = "geekofio-gateway"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+cedar-policy = { version = "4.16.0", default-features = false }
+thiserror = "2"
