@@ -22,7 +22,7 @@ $$;
 -- Existing roles are adopted. Refuse dangerous attributes, or a gateway with any membership.
 do $$
 declare
-    role record;
+    role pg_catalog.record;
 begin
     for role in
         select * from pg_catalog.pg_roles

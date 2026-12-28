@@ -64,6 +64,7 @@ const PLANTED: &str = "
     create domain public.text as pg_catalog.text check (false);
     create domain public.int8 as pg_catalog.int8 check (false);
     create domain public.timestamptz as pg_catalog.timestamptz check (false);
+    create domain public.record as pg_catalog.int4 check (false);
     create domain public.oid as pg_catalog.oid check (false);
     create domain public.regclass as pg_catalog.regclass check (false);
     create table public.pg_roles ();
