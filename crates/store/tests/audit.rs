@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::audit::case::{self, Case};
 use common::audit::{AS_GATEWAY, append, assert_sound, request};
-use common::{charter_engine, check_in, migrate, near, run, session};
+use common::{DAY, charter_engine, check_in, migrate, near, run, session};
 use geekofio_audit::{ContextValue, Entry, Head, Outcome, ReasonCode, verify};
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
@@ -271,12 +271,13 @@ async fn decide_and_log(pool: &PgPool, action: &str, kind: &str) -> Entry {
 async fn the_charters_decisions_under_a_real_lease_are_logged(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
-    check_in(&pool, Duration::from_secs(5)).await;
+    check_in(&pool, DAY).await;
 
     let free = decide_and_log(&gateway, "readPublicPage", "PublicPage").await;
     let held = decide_and_log(&gateway, "publishExport", "Export").await;
     let never = decide_and_log(&gateway, "contactOutsideParty", "OutsideParty").await;
-    run(&pool, "select pg_sleep(6)").await;
+    check_in(&pool, Duration::from_millis(1)).await;
+    run(&pool, "select pg_sleep(0.1)").await;
     let lapsed = decide_and_log(&gateway, "readPublicPage", "PublicPage").await;
 
     assert_eq!(free.outcome, Outcome::Allow);
