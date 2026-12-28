@@ -12,6 +12,7 @@ const PERMISSION_DENIED: &str = "42501";
 const CHECK_VIOLATION: &str = "23514";
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
+const NOT_NULL_VIOLATION: &str = "23502";
 
 /// Runs `sql`, binding `id`, and expects this refusal from the database.
 async fn assert_refused(pool: &PgPool, sql: &str, id: RequestId, state: &str, by: Option<&str>) {
@@ -376,4 +377,8 @@ async fn the_database_takes_a_context_of_1mib_and_no_more(pool: PgPool) {
         .execute(&gateway)
         .await
         .unwrap();
+
+    let none = "insert into geekofio.approval_request (expires_at, chain, action, resource, digest)
+        values (now() + interval '1 day', '{a}', 'a', 'a', decode(repeat('00', 32), 'hex'))";
+    assert_refused(&gateway, none, RequestId(0), NOT_NULL_VIOLATION, None).await;
 }
