@@ -50,6 +50,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # Alone, so that geekofio-fetch is built without its test feature.
+      - run: cargo test --locked -p geekofio-fetch-default-policy
+        env:
+          REQUIRE_NO_TEST_HOOKS: "1"
       - run: cargo build --locked --release
 
   # A pull request mutates the lines it changes, in shards. A push to main mutates all of
