@@ -9,6 +9,7 @@ use sqlx::PgPool;
 
 const LEASE: &str = include_str!("../migrations/0001_lease.sql");
 const AUDIT: &str = include_str!("../migrations/0004_audit.sql");
+const REASONS: &str = include_str!("../migrations/0006_reason_codes.sql");
 
 /// Functions, operators, types and tables in `public` under the names the log uses, each
 /// raising or giving a wrong answer.
@@ -184,6 +185,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
 
     run(&shadowed, LEASE).await;
     run(&shadowed, AUDIT).await;
+    run(&shadowed, REASONS).await;
 
     assert_log_works(&pool, &shadowed, 0).await;
     let open: i64 = sqlx::query_scalar(

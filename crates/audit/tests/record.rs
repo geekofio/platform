@@ -2,10 +2,11 @@ mod common;
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::{at, chain, record, uid};
+use common::{at, chain, context, record, uid};
 use geekofio_audit::{AuditError, Entry, Outcome, ReasonCode};
 use geekofio_gateway::cedar_policy::Context;
-use geekofio_gateway::{Decision, DenyReason};
+use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH};
+use serde_json::json;
 
 fn allowed(previous: Option<&Entry>, time: std::time::SystemTime) -> Result<Entry, AuditError> {
     record(previous, time, &Context::empty(), &Decision::Allow)
@@ -98,6 +99,44 @@ fn gives_every_deny_reason_its_code_and_detail() {
             "not_permitted",
             r#"Agent::"child""#,
         ),
+        (
+            DenyReason::ContextTooDeep { depth: 33 },
+            "context_too_deep",
+            "depth 33, the limit is 32",
+        ),
+        (
+            DenyReason::ContextTooLarge { bytes: 65537 },
+            "context_too_large",
+            "65537 bytes, the limit is 65536",
+        ),
+        (
+            DenyReason::ContextExtension { name: text("from") },
+            "context_extension",
+            "from",
+        ),
+        (
+            DenyReason::InvalidContext {
+                message: text("not JSON"),
+            },
+            "invalid_context",
+            "not JSON",
+        ),
+        (
+            DenyReason::EntityTooDeep {
+                uid: child(),
+                depth: 33,
+            },
+            "entity_too_deep",
+            r#"Agent::"child": depth 33, the limit is 32"#,
+        ),
+        (
+            DenyReason::EntityExtension {
+                uid: child(),
+                name: text("from"),
+            },
+            "entity_extension",
+            r#"Agent::"child": from"#,
+        ),
     ];
     for (deny, code, detail) in cases {
         let entry = record(None, at(1), &Context::empty(), &Decision::Deny(deny)).unwrap();
@@ -111,4 +150,70 @@ fn gives_every_deny_reason_its_code_and_detail() {
         assert_eq!((reason.as_str(), found.as_str()), (code, detail));
     }
     assert_eq!(ReasonCode::EvaluationError.as_str(), "evaluation_error");
+}
+
+fn past_each_limit() -> [(Context, DenyReason); 2] {
+    let deep = (0..MAX_CONTEXT_DEPTH + 1).fold(json!(1), |inner, _| json!([inner]));
+    let long = "x".repeat(MAX_CONTEXT_BYTES);
+    [
+        (
+            context(json!({ "v": deep })),
+            DenyReason::ContextTooDeep {
+                depth: MAX_CONTEXT_DEPTH + 1,
+            },
+        ),
+        (
+            context(json!({ "v": long })),
+            DenyReason::ContextTooLarge {
+                bytes: MAX_CONTEXT_BYTES + 2,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn a_context_past_the_limits_is_recorded_empty_under_its_denial() {
+    for (context, reason) in past_each_limit() {
+        let decision = Decision::Deny(reason);
+        let entry = record(None, at(1), &context, &decision).unwrap();
+        assert!(entry.context.is_empty());
+        assert_eq!(entry.outcome, Outcome::from(&decision));
+        assert_eq!(entry.hash, entry.computed_hash());
+    }
+}
+
+#[test]
+fn a_context_past_the_limits_is_recorded_under_no_other_decision() {
+    let first = chain(1).remove(0);
+    for (context, _) in past_each_limit() {
+        for decision in [
+            Decision::Allow,
+            Decision::NeedsApproval,
+            Decision::Deny(DenyReason::LeaseLapsed),
+        ] {
+            assert_eq!(
+                record(Some(&first), at(1), &context, &decision),
+                Err(AuditError::UnrecordableContext { sequence: 1 })
+            );
+        }
+    }
+}
+
+#[test]
+fn a_context_within_the_limits_is_recorded_whatever_the_decision() {
+    let at_the_limit = (0..MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
+    let ip = json!({ "__extn": { "fn": "ip", "arg": "10.0.0.1" } });
+    let name = "v".to_owned();
+    for (value, decision) in [
+        (at_the_limit, Decision::Allow),
+        (ip, Decision::Deny(DenyReason::ContextExtension { name })),
+        (
+            json!(1),
+            Decision::Deny(DenyReason::ContextTooDeep { depth: 40 }),
+        ),
+    ] {
+        let context = context(json!({ "v": value }));
+        let entry = record(None, at(1), &context, &decision).unwrap();
+        assert_eq!(entry.context.len(), 1);
+    }
 }
