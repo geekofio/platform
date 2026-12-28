@@ -182,7 +182,7 @@ fn controls(length: usize) -> Context {
 /// A name, a string and an entity id of characters of two, three and four bytes, then
 /// `pad` bytes of text. It counts 12 and the bytes of all four.
 fn wide_characters(pad: usize) -> Context {
-    let wide = "é漢😀\u{200b}".repeat(1_000);
+    let wide = "é漢\u{1f600}\u{200b}".repeat(1_000);
     let text = |text: String| RestrictedExpression::new_string(text);
     let id = EntityId::new(wide.clone());
     let uid = EntityUid::from_type_name_and_id("A".parse().unwrap(), id);
@@ -199,7 +199,7 @@ fn wide_characters(pad: usize) -> Context {
 #[sqlx::test(migrations = false)]
 async fn the_largest_contexts_the_gateway_takes_are_filed(pool: PgPool) {
     migrate(&pool).await;
-    let wide = "é漢😀\u{200b}".len() * 1_000;
+    let wide = "é漢\u{1f600}\u{200b}".len() * 1_000;
     // Each builder, the size that brings it to the limit, and the least its column holds.
     type Largest = (fn(usize) -> Context, usize, i32);
     let cases: [Largest; 4] = [
