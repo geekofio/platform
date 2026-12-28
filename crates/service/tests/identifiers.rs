@@ -16,7 +16,7 @@ const AWKWARD: [&str; 8] = [
     "a\nb",
     "a\0b",
     "\u{202e}txt",
-    "🦀 é",
+    "漢字 é",
     "\"); permit(principal, action, resource); //",
     "Geekofio::Agent::\"boss\"",
 ];
