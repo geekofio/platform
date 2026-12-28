@@ -26,6 +26,8 @@ const HTTPS_PORT: u16 = 443;
 
 pub(crate) struct Transport {
     pub(crate) policy: AddressPolicy,
+    /// How many roots are trusted.
+    pub(crate) anchors: usize,
     tls: TlsConnector,
     #[cfg(feature = "insecure-test-hooks")]
     pub(crate) hooks: Option<crate::TestHooks>,
@@ -37,17 +39,55 @@ pub(crate) struct Exchange {
     pub(crate) _connection: JoinSet<()>,
 }
 
-/// The roots in the bundle at `path` and no others.
+// The parser skips what it does not know, so every BEGIN line is checked and counted here.
+fn count_certificates(pem: &[u8], path: &Path) -> Result<usize, ConfigError> {
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    const BEGIN: &[u8] = b"-----BEGIN";
+    if pem.starts_with(BOM) {
+        return Err(ConfigError::RootsByteOrderMark(path.to_owned()));
+    }
+    let mut count = 0;
+    for (index, line) in pem.split(|&byte| byte == b'\n').enumerate() {
+        if !line.windows(BEGIN.len()).any(|window| window == BEGIN) {
+            continue;
+        }
+        let (path, number) = (path.to_owned(), index + 1);
+        if line.trim_ascii_end() == b"-----BEGIN CERTIFICATE-----" {
+            count += 1;
+        } else if line.trim_ascii_start() != line && line.trim_ascii_start().starts_with(BEGIN) {
+            return Err(ConfigError::RootsIndented { path, line: number });
+        } else {
+            return Err(ConfigError::RootsBeginLine { path, line: number });
+        }
+    }
+    Ok(count)
+}
+
+/// Every certificate in the bundle at `path`, and no others.
 pub(crate) fn roots(path: &Path) -> Result<RootCertStore, ConfigError> {
     let pem = std::fs::read(path)
         .map_err(|error| ConfigError::RootsUnreadable(path.to_owned(), error.kind()))?;
+    let begun = count_certificates(&pem, path)?;
     let refused = || ConfigError::Roots(path.to_owned());
     let certificates = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| refused())?;
+    let parsed = certificates.len();
+    if parsed != begun {
+        let path = path.to_owned();
+        return Err(ConfigError::RootsIncomplete {
+            path,
+            begun,
+            parsed,
+        });
+    }
     let mut roots = RootCertStore::empty();
-    // A system bundle may hold a few certificates that rustls cannot use.
-    roots.add_parsable_certificates(certificates);
+    let (_, unusable) = roots.add_parsable_certificates(certificates);
+    if unusable > 0 {
+        let path = path.to_owned();
+        let count = unusable;
+        return Err(ConfigError::RootsUnusable { path, count });
+    }
     if roots.is_empty() {
         return Err(refused());
     }
@@ -56,6 +96,7 @@ pub(crate) fn roots(path: &Path) -> Result<RootCertStore, ConfigError> {
 
 impl Transport {
     pub(crate) fn new(policy: AddressPolicy, roots: RootCertStore) -> Result<Self, ConfigError> {
+        let anchors = roots.len();
         let mut tls = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| ConfigError::Tls)?
@@ -64,6 +105,7 @@ impl Transport {
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self {
             policy,
+            anchors,
             tls: TlsConnector::from(Arc::new(tls)),
             #[cfg(feature = "insecure-test-hooks")]
             hooks: None,
@@ -175,8 +217,27 @@ impl Transport {
 
 #[cfg(test)]
 mod tests {
-    use super::{RootCertStore, Transport};
+    use super::{RootCertStore, Transport, roots};
     use crate::AddressPolicy;
+
+    #[test]
+    fn the_store_holds_the_bundle_and_nothing_else() {
+        let certificate = || {
+            let names = vec!["a.test".to_owned()];
+            rcgen::generate_simple_self_signed(names)
+                .unwrap()
+                .cert
+                .pem()
+        };
+        let name = format!("geekofio-fetch-anchors-{}.pem", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        for count in [1, 3] {
+            let bundle: String = (0..count).map(|_| certificate()).collect();
+            std::fs::write(&path, bundle).unwrap();
+            assert_eq!(roots(&path).unwrap().len(), count);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn the_shipped_transport_dials_the_https_port() {

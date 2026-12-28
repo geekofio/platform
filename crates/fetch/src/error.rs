@@ -12,8 +12,22 @@ pub enum ConfigError {
     Concurrency,
     #[error("cannot read the root certificates at {0:?}: {1}")]
     RootsUnreadable(PathBuf, std::io::ErrorKind),
-    #[error("{0:?} is not a PEM bundle with a usable certificate")]
+    #[error("{0:?} is not a PEM bundle with a certificate")]
     Roots(PathBuf),
+    #[error("{0:?} starts with a byte order mark")]
+    RootsByteOrderMark(PathBuf),
+    #[error("{path:?} line {line}: the BEGIN line is indented")]
+    RootsIndented { path: PathBuf, line: usize },
+    #[error("{path:?} line {line}: not a plain BEGIN CERTIFICATE line")]
+    RootsBeginLine { path: PathBuf, line: usize },
+    #[error("{path:?} begins {begun} certificates and {parsed} can be read")]
+    RootsIncomplete {
+        path: PathBuf,
+        begun: usize,
+        parsed: usize,
+    },
+    #[error("{path:?} holds {count} certificates that cannot be trust anchors")]
+    RootsUnusable { path: PathBuf, count: usize },
     #[error("TLS cannot be set up")]
     Tls,
 }

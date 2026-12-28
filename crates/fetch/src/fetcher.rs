@@ -54,21 +54,28 @@ fn redirect(url: &Url, status: StatusCode, headers: &HeaderMap) -> Result<Option
 impl Fetcher {
     /// Reads the root certificates named by the config. Nothing comes from the environment.
     pub fn new(config: Config) -> Result<Self, ConfigError> {
-        let roots = transport::roots(&config.root_certificates)?;
-        let transport = Transport::new(AddressPolicy::public(), roots)?;
-        Self::build(config, transport)
+        Self::build(config, AddressPolicy::public())
     }
 
     /// A fetcher whose policy, resolver and dialling a test chooses.
     #[cfg(feature = "insecure-test-hooks")]
     pub fn with_test_hooks(config: Config, hooks: crate::TestHooks) -> Result<Self, ConfigError> {
-        let roots = transport::roots(&config.root_certificates)?;
-        let mut transport = Transport::new(hooks.policy, roots)?;
-        transport.hooks = Some(hooks);
-        Self::build(config, transport)
+        let mut fetcher = Self::build(config, hooks.policy)?;
+        fetcher.transport.hooks = Some(hooks);
+        Ok(fetcher)
     }
 
-    fn build(config: Config, transport: Transport) -> Result<Self, ConfigError> {
+    /// How many root certificates are trusted, for the operator's log.
+    pub fn trust_anchors(&self) -> usize {
+        self.transport.anchors
+    }
+
+    fn build(config: Config, policy: AddressPolicy) -> Result<Self, ConfigError> {
+        let roots = transport::roots(&config.root_certificates)?;
+        Self::assemble(config, Transport::new(policy, roots)?)
+    }
+
+    fn assemble(config: Config, transport: Transport) -> Result<Self, ConfigError> {
         let caps = 1..=Semaphore::MAX_PERMITS;
         if !caps.contains(&config.max_concurrent) || !caps.contains(&config.max_concurrent_per_host)
         {
@@ -265,7 +272,7 @@ mod tests {
             reroute: None,
         });
         let config = Config::new(["a.test"], "unread.pem");
-        let fetcher = Fetcher::build(config, transport).unwrap();
+        let fetcher = Fetcher::assemble(config, transport).unwrap();
         let host = &fetcher.hosts["a.test"];
         let fetched = Instant::now();
         let rules = Rules::parse("User-agent: *\nDisallow: /");

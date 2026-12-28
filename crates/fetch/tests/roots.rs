@@ -3,6 +3,7 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::process::Command;
 
 use common::{Bundle, Server, hooked, ok};
@@ -20,26 +21,98 @@ fn refusal(path: &std::path::Path) -> Option<ConfigError> {
     Fetcher::new(Config::new(["a.test"], path)).err()
 }
 
+/// A certificate whose base64 has no padding, so that another block can run on from it.
+fn unpadded_authority() -> String {
+    std::iter::repeat_with(authority)
+        .take(1000)
+        .find(|pem| !pem.contains('='))
+        .unwrap()
+}
+
+const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const END: &str = "-----END CERTIFICATE-----";
+
 #[test]
-fn a_bundle_without_a_usable_certificate_is_refused() {
+fn a_bundle_is_loaded_whole_or_not_at_all() {
     let good = authority();
-    let headerless = good.replace("-----END CERTIFICATE-----", "");
-    for contents in [
-        "",
-        "not a bundle",
-        "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
-        "-----BEGIN PRIVATE KEY-----\naGVsbG8=\n-----END PRIVATE KEY-----\n",
-        &headerless,
-        &format!("{good}{headerless}"),
-    ] {
-        let bundle = Bundle::new(contents);
-        let expected = ConfigError::Roots(bundle.path().to_owned());
+    let endless = good.replace(END, "");
+    let unfinished = unpadded_authority().replace(&format!("{END}\n"), "");
+    let junk = format!("{BEGIN}\naGVsbG8=\n{END}\n");
+    let garbled = format!("{BEGIN}\n!!!!\n{END}\n");
+    let key = "-----BEGIN PRIVATE KEY-----\naGVsbG8=\n-----END PRIVATE KEY-----\n";
+    let trusted = good.replace("CERTIFICATE", "TRUSTED CERTIFICATE");
+    type Expected = fn(PathBuf) -> ConfigError;
+    let none: Expected = ConfigError::Roots;
+    let cases: [(String, Expected); 14] = [
+        (String::new(), none),
+        ("not a bundle".into(), none),
+        (garbled, none),
+        (endless.clone(), none),
+        (format!("{good}{endless}"), none),
+        (junk.clone(), |path| ConfigError::RootsUnusable {
+            path,
+            count: 1,
+        }),
+        (format!("{good}{junk}"), |path| ConfigError::RootsUnusable {
+            path,
+            count: 1,
+        }),
+        // The unfinished block swallows the one after it.
+        (format!("{unfinished}{good}{good}"), |path| {
+            ConfigError::RootsIncomplete {
+                path,
+                begun: 3,
+                parsed: 2,
+            }
+        }),
+        (format!("\u{feff}{good}"), ConfigError::RootsByteOrderMark),
+        (format!("# mine\n  {good}"), |path| {
+            ConfigError::RootsIndented { path, line: 2 }
+        }),
+        (trusted, |path| ConfigError::RootsBeginLine {
+            path,
+            line: 1,
+        }),
+        (key.into(), |path| ConfigError::RootsBeginLine {
+            path,
+            line: 1,
+        }),
+        // Two files joined without a newline between them.
+        (format!("{}{good}", good.trim_end()), |path| {
+            let line = authority().lines().count();
+            ConfigError::RootsBeginLine { path, line }
+        }),
+        (format!("see {BEGIN}\n{good}"), |path| {
+            ConfigError::RootsBeginLine { path, line: 1 }
+        }),
+    ];
+    for (contents, expected) in cases {
+        let bundle = Bundle::new(&contents);
+        let expected = expected(bundle.path().to_owned());
         assert_eq!(refusal(bundle.path()), Some(expected), "{contents:?}");
     }
-    // One certificate rustls cannot use does not spoil the rest.
-    let junk = "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n";
-    assert_eq!(refusal(Bundle::new(&format!("{junk}{good}")).path()), None);
+}
+
+#[test]
+fn comments_and_carriage_returns_are_read() {
+    let good = authority();
+    for contents in [
+        format!("# A root\nSubject: a.test\n{good}"),
+        good.replace('\n', "\r\n"),
+        good.replace(BEGIN, &format!("{BEGIN}  ")),
+    ] {
+        let bundle = Bundle::new(&contents);
+        assert_eq!(refusal(bundle.path()), None, "{contents:?}");
+    }
+}
+
+#[test]
+fn the_number_of_trusted_roots_is_reported() {
+    for count in [1, 3] {
+        let bundle = Bundle::new(&(0..count).map(|_| authority()).collect::<String>());
+        let fetcher = Fetcher::new(Config::new(["a.test"], bundle.path())).unwrap();
+        assert_eq!(fetcher.trust_anchors(), count);
+    }
 }
 
 #[test]
