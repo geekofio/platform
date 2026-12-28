@@ -120,6 +120,47 @@ async fn the_highest_id_wins_between_equal_check_in_times(pool: PgPool) {
     assert_eq!(decide(&lease::read(&pool).await), LAPSED);
 }
 
+/// A temporary table with the lease's name, which an unqualified name would find first.
+const SHADOW: &str = "
+    create temp table steward_check_in (
+        id bigint generated always as identity,
+        checked_in_at timestamptz not null default now(),
+        expires_at timestamptz not null
+    );
+    insert into pg_temp.steward_check_in (expires_at) values (now() + interval '100 years')
+";
+
+#[sqlx::test(migrations = false)]
+async fn a_temporary_table_cannot_stand_in_for_the_lease(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "insert into steward_check_in (checked_in_at, expires_at)
+         values (now() - interval '1 day', now() - interval '1 second')",
+    )
+    .await;
+    let shadowed = session(&pool, SHADOW).await;
+
+    let reading = lease::read(&shadowed).await;
+    assert!(reading.error.is_none(), "{:?}", reading.error);
+    assert_eq!(decide(&reading), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_in_reaches_the_lease_past_a_temporary_table(pool: PgPool) {
+    migrate(&pool).await;
+    let shadowed = session(&pool, SHADOW).await;
+
+    check_in(&shadowed, DAY).await;
+
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+    let temporary: i64 = sqlx::query_scalar("select count(*) from pg_temp.steward_check_in")
+        .fetch_one(&shadowed)
+        .await
+        .unwrap();
+    assert_eq!(temporary, 1);
+}
+
 #[sqlx::test(migrations = false)]
 async fn now_comes_from_the_database_clock(pool: PgPool) {
     migrate(&pool).await;
