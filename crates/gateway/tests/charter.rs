@@ -1,34 +1,14 @@
 //! Holds the engine to the decision table that ships with the pinned charter.
 
+#[path = "common/charter.rs"]
+mod charter_files;
 mod common;
 
-use std::path::Path;
-
+use charter_files::{charter_engine, charter_file};
 use common::{at, uid};
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
 use serde_json::{Value, json};
-
-fn charter_file(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../charter/policies")
-        .join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!(
-            "cannot read {}: {error}. Run `git submodule update --init`.",
-            path.display()
-        )
-    })
-}
-
-fn charter_engine() -> Engine {
-    Engine::new(
-        &charter_file("schema.cedarschema"),
-        &charter_file("permitted.cedar"),
-        &charter_file("autonomous.cedar"),
-    )
-    .unwrap()
-}
 
 fn geekofio(kind: &str, id: &str) -> EntityUid {
     uid(&format!(r#"Geekofio::{kind}::"{id}""#))
