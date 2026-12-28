@@ -214,3 +214,67 @@ async fn expiry_is_judged_after_waiting_for_a_lock(pool: PgPool) {
     assert!(matches!(outcome, Claim::Expired), "{outcome:?}");
     assert_happy_path(&pool).await;
 }
+
+/// Replica mode skips ordinary triggers. The owner can set it, and neither role can.
+#[sqlx::test(migrations = false)]
+async fn the_triggers_fire_for_a_replica_session(pool: PgPool) {
+    migrate(&pool).await;
+    let replica = session(&pool, "set session_replication_role = replica").await;
+    let undecided = file(&pool, &publish()).await;
+    let unapproved = file(&pool, &publish()).await;
+    let approved = file(&pool, &publish()).await;
+    answer(&pool, approved, true).await;
+
+    // The same two statements go in while the request is current and approved.
+    for (sql, id) in [(APPROVE, unapproved), (USE, approved)] {
+        let mut transaction = replica.begin().await.unwrap();
+        sqlx::query(sql)
+            .bind(id.0)
+            .execute(&mut *transaction)
+            .await
+            .expect(sql);
+        transaction.rollback().await.unwrap();
+    }
+
+    let error = sqlx::query(USE)
+        .bind(unapproved.0)
+        .execute(&replica)
+        .await
+        .expect_err(USE);
+    assert_eq!(constraint(&error), Some(USE_LATE), "{error}");
+
+    // Committed late, which only the deferred triggers see.
+    for (sql, id, late) in [
+        (APPROVE, undecided, DECISION_LATE),
+        (USE, approved, USE_LATE),
+    ] {
+        expire_soon(&pool).await;
+        let mut transaction = replica.begin().await.unwrap();
+        sqlx::query(sql)
+            .bind(id.0)
+            .execute(&mut *transaction)
+            .await
+            .expect(sql);
+        sqlx::query("select pg_sleep(6)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let error = transaction.commit().await.expect_err(sql);
+        assert_eq!(constraint(&error), Some(late), "{error}");
+    }
+
+    // Inserted late, so the statement itself is refused.
+    for (sql, id, late) in [
+        (APPROVE, undecided, DECISION_LATE),
+        (USE, approved, USE_LATE),
+    ] {
+        let mut transaction = replica.begin().await.unwrap();
+        let error = sqlx::query(sql)
+            .bind(id.0)
+            .execute(&mut *transaction)
+            .await
+            .expect_err(sql);
+        assert_eq!(constraint(&error), Some(late), "{error}");
+    }
+    assert_eq!(uses(&pool).await, 0);
+}

@@ -289,6 +289,17 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
         .collect();
     assert_eq!(triggers, expected);
 
+    let enabled: Vec<String> = sqlx::query_scalar(
+        "select tgenabled::text
+           from pg_trigger join pg_class on pg_class.oid = tgrelid
+          where relnamespace = 'geekofio'::regnamespace and not tgisinternal
+            and starts_with(relname::text, 'approval_')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(enabled, ["A"; 4]);
+
     for role in [AS_GATEWAY, AS_STEWARD] {
         let session = session(&pool, role).await;
         let mut statements = Vec::new();

@@ -101,6 +101,12 @@ create constraint trigger approval_use_still_allowed after insert
     on geekofio.approval_use deferrable initially deferred
     for each row execute function geekofio.approval_use_allowed();
 
+-- `always` keeps them firing under `session_replication_role = replica`.
+alter table geekofio.approval_decision enable always trigger approval_decision_in_time;
+alter table geekofio.approval_decision enable always trigger approval_decision_still_in_time;
+alter table geekofio.approval_use enable always trigger approval_use_allowed;
+alter table geekofio.approval_use enable always trigger approval_use_still_allowed;
+
 -- Take back every grant, as for the lease. A new function is executable by `public`
 -- without an entry in its access list.
 revoke all on function geekofio.approval_decision_in_time() from public;
