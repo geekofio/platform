@@ -15,7 +15,7 @@ use books::{assert_overdraws, cents};
 use common::approval::{claim, file, intact, publish};
 use common::audit::{append, assert_sound, raw_insert, try_append};
 use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
-use common::{DAY, check_in, code, decide, run, session};
+use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_audit::Anchor;
 use geekofio_gateway::Decision;
 use geekofio_store::agents;
@@ -147,6 +147,22 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
         common::audit::database_code(&try_append(&stranger).await),
         "42501"
     );
+}
+
+/// `migrate` itself, over the whole set.
+#[sqlx::test(migrations = false)]
+async fn planted_names_do_not_reach_migrate(pool: PgPool) {
+    run(&pool, OPEN_DEFAULTS).await;
+    run(&pool, PLANTED).await;
+    let caller = session(&pool, SHADOWED).await;
+    let planted = in_public(&pool).await;
+
+    migrate(&caller).await;
+
+    assert!(!called(&pool).await, "`migrate` called a planted name");
+    assert_eq!(in_public(&pool).await, planted);
+    check_in(&pool, DAY).await;
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
 }
 
 #[sqlx::test(migrations = false)]
