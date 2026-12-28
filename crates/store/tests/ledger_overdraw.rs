@@ -5,7 +5,7 @@ mod books;
 mod common;
 
 use books::*;
-use common::code;
+use common::{code, session};
 use geekofio_store::ledger::{self, LedgerError};
 use sqlx::PgPool;
 
@@ -197,6 +197,24 @@ async fn a_crowd_of_spends_takes_only_what_is_there(pool: PgPool) {
 async fn a_return_locks_the_older_account_first(pool: PgPool) {
     let books = funded(pool).await;
     ok(&books.gateway, insert("delegate", "root", "a", "40")).await;
+    // Rewrites `root` after `a`, so heap order and id order differ.
+    ok(&books.gateway, insert("cost", "root", "cost", "1")).await;
+    let after: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select (select ctid from geekofio.ledger_account where id = {})
+              > (select ctid from geekofio.ledger_account where id = {})",
+        id("root"),
+        id("a")
+    )))
+    .fetch_one(&books.owner)
+    .await
+    .unwrap();
+    assert!(after);
+    // A sequential scan reads in heap order, where an index would read in id order.
+    let scanning = session(
+        &books.owner,
+        "set role geekofio_gateway; set enable_indexscan = off; set enable_bitmapscan = off",
+    )
+    .await;
     let lock = |name: &str, wait: &str| {
         sqlx::AssertSqlSafe(format!(
             "select 1 from geekofio.ledger_account where id = {} for no key update {wait}",
@@ -218,7 +236,7 @@ async fn a_return_locks_the_older_account_first(pool: PgPool) {
             .unwrap();
         holder.commit().await.unwrap();
     };
-    let back = ledger::give_back(&books.gateway, "a", "root", cents(1), "");
+    let back = ledger::give_back(&scanning, "a", "root", cents(1), "");
     let (back, ()) = tokio::join!(back, probe);
 
     back.unwrap();
