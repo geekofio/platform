@@ -34,19 +34,25 @@ pub async fn check_in(pool: &PgPool, period: Duration) -> Result<(), StoreError>
         days: 0,
         microseconds: i64::try_from(period.as_micros()).map_err(|_| StoreError::Period)?,
     };
-    sqlx::query("insert into public.steward_check_in (expires_at) values (now() + $1)")
-        .bind(period)
-        .execute(pool)
-        .await?;
+    sqlx::query(CHECK_IN).bind(period).execute(pool).await?;
     Ok(())
 }
+
+// Every function, operator and type is schema-qualified, so nothing planted on the search path
+// stands in for one.
+const CHECK_IN: &str = "
+    insert into public.steward_check_in (expires_at)
+    values (pg_catalog.now() operator(pg_catalog.+) $1)
+";
 
 // `now()` is fixed before any wait for a lock, which would make a lapsed lease look current.
 // Times travel as microseconds since 1970, and `infinity` fails the cast.
 const READ: &str = "
     select
-        (extract(epoch from clock_timestamp()) * 1000000)::int8,
-        (select (extract(epoch from expires_at) * 1000000)::int8
+        (pg_catalog.extract('epoch', pg_catalog.clock_timestamp())
+            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+        (select (pg_catalog.extract('epoch', expires_at)
+                    operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
            from public.steward_check_in
           order by checked_in_at desc, id desc
           limit 1)

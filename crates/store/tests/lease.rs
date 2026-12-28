@@ -124,17 +124,62 @@ async fn the_highest_id_wins_between_equal_check_in_times(pool: PgPool) {
 async fn now_comes_from_the_database_clock(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, DAY).await;
+    // Replaces the built-in clock in this test's own database, so it disagrees with the host.
     run(
         &pool,
-        "create function public.clock_timestamp() returns timestamptz
+        "alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
+         create function pg_catalog.clock_timestamp() returns timestamptz
            language sql as $$ select pg_catalog.now() + interval '2 days' $$",
     )
     .await;
-    let ahead = session(&pool, "set search_path = public, pg_catalog").await;
 
-    let reading = lease::read(&ahead).await;
+    let reading = lease::read(&pool).await;
+    assert!(reading.error.is_none(), "{:?}", reading.error);
     assert!(reading.now > SystemTime::now() + DAY, "{:?}", reading.now);
     assert_eq!(decide(&reading), LAPSED);
+}
+
+/// Stands in for every name the store's two statements use, each giving a wrong answer.
+const PLANTED: &str = "
+    create domain public.int8 as pg_catalog.int8 check (value < 0);
+    create function public.clock_timestamp() returns timestamptz
+      language sql as $$ select timestamptz '2000-01-01' $$;
+    create function public.now() returns timestamptz
+      language sql as $$ select timestamptz '2100-01-01' $$;
+    create function public.extract(text, timestamptz) returns numeric
+      language sql as $$ select 0::numeric $$;
+    create function public.zero(numeric, integer) returns numeric
+      language sql as $$ select 0::numeric $$;
+    create function public.zero(numeric, numeric) returns numeric
+      language sql as $$ select 0::numeric $$;
+    create operator public.* (leftarg = numeric, rightarg = integer, function = public.zero);
+    create operator public.* (leftarg = numeric, rightarg = numeric, function = public.zero);
+    create function public.later(timestamptz, interval) returns timestamptz
+      language sql as $$ select timestamptz '2100-01-01' $$;
+    create operator public.+ (leftarg = timestamptz, rightarg = interval, function = public.later)
+";
+
+#[sqlx::test(migrations = false)]
+async fn planted_functions_and_operators_change_nothing(pool: PgPool) {
+    migrate(&pool).await;
+    run(&pool, PLANTED).await;
+
+    for path in [
+        "set search_path = \"$user\", public",
+        "set search_path = public, pg_catalog",
+    ] {
+        let session = session(&pool, path).await;
+        check_in(&session, DAY).await;
+        let reading = lease::read(&session).await;
+
+        assert!(reading.error.is_none(), "{path}: {:?}", reading.error);
+        assert!(near(reading.now, SystemTime::now()), "{path}: {reading:?}");
+        let left = reading.expires_at.duration_since(reading.now).unwrap();
+        assert!(
+            left <= DAY && left > DAY - Duration::from_secs(60),
+            "{left:?}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]
