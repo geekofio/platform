@@ -1,4 +1,8 @@
+use std::str::FromStr;
+
 use geekofio_gateway::{Decision, DenyReason};
+
+use crate::AuditError;
 
 /// What the engine decided, as the log records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +37,27 @@ impl ReasonCode {
             Self::UnreadableValue => "unreadable_value",
             Self::EvaluationError => "evaluation_error",
             Self::NotPermitted => "not_permitted",
+        }
+    }
+}
+
+/// Reads back what [`ReasonCode::as_str`] writes.
+impl FromStr for ReasonCode {
+    type Err = AuditError;
+
+    fn from_str(code: &str) -> Result<Self, AuditError> {
+        match code {
+            "lease_lapsed" => Ok(Self::LeaseLapsed),
+            "empty_chain" => Ok(Self::EmptyChain),
+            "invalid_request" => Ok(Self::InvalidRequest),
+            "invalid_entities" => Ok(Self::InvalidEntities),
+            "missing_entity" => Ok(Self::MissingEntity),
+            "unreadable_value" => Ok(Self::UnreadableValue),
+            "evaluation_error" => Ok(Self::EvaluationError),
+            "not_permitted" => Ok(Self::NotPermitted),
+            _ => Err(AuditError::UnknownReasonCode {
+                code: code.to_owned(),
+            }),
         }
     }
 }
