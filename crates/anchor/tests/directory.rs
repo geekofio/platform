@@ -226,31 +226,6 @@ async fn one_run_holds_the_directory_at_a_time() {
 }
 
 #[tokio::test]
-async fn a_lock_on_another_directory_is_refused() {
-    let scratch = Scratch::new();
-    let elsewhere = Scratch::new();
-    let store = Directory::new(scratch.path());
-    let held = Directory::new(elsewhere.path()).lock().await.unwrap();
-
-    let refused = store.list(&held).await;
-    assert!(
-        matches!(refused, Err(StorageError::ForeignLock { .. })),
-        "{refused:?}"
-    );
-    let refused = store.add(&held, &head(9, 1)).await;
-    assert!(
-        matches!(refused, Err(StorageError::ForeignLock { .. })),
-        "{refused:?}"
-    );
-    assert_eq!(scratch.names(), [""; 0]);
-    drop(held);
-
-    let held = store.lock().await.unwrap();
-    store.add(&held, &head(9, 1)).await.unwrap();
-    assert_eq!(store.list(&held).await.unwrap(), [head(9, 1)]);
-}
-
-#[tokio::test]
 async fn a_head_renamed_to_the_lock_is_not_passed_over() {
     let scratch = Scratch::new();
     let store = Directory::new(scratch.path());
@@ -279,13 +254,18 @@ async fn what_a_dead_run_left_is_dealt_with_by_the_next() {
     scratch.write(".pending-1-1", "geekofio-audit-head v1 1");
     fs::write(path(".pending-1-2"), [0xff]).unwrap();
     scratch.write(".pending-1-3", "");
-    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
+    let held = store.lock().await.unwrap();
+    assert_eq!(store.recovered(&held), []);
+    assert_eq!(store.list(&held).await.unwrap(), [head(9, 1)]);
+    drop(held);
     assert_eq!(scratch.names(), [".lock", NINE]);
     assert_eq!(scratch.read(NINE), head(9, 1).to_line().into_bytes());
 
     // Died before the link.
     scratch.write(".pending-1-4", &head(10, 2).to_line());
-    assert_eq!(list(&store).await.unwrap(), [head(9, 1), head(10, 2)]);
+    let held = store.lock().await.unwrap();
+    assert_eq!(store.recovered(&held), [head(10, 2)]);
+    assert_eq!(store.list(&held).await.unwrap(), [head(9, 1), head(10, 2)]);
     assert_eq!(scratch.names(), [".lock", NINE, TEN]);
 }
 
@@ -296,13 +276,79 @@ async fn a_leftover_that_disagrees_with_a_stored_head_stays() {
     add(&store, &head(9, 1)).await.unwrap();
     scratch.write(".pending-1-0", &head(9, 2).to_line());
 
-    let refused = list(&store).await;
-    assert!(
-        matches!(refused, Err(StorageError::Conflict { .. })),
-        "{refused:?}"
-    );
+    let refused = list(&store).await.unwrap_err();
+    assert!(refused.to_string().contains(".pending-1-0"), "{refused}");
+    let StorageError::Leftover {
+        pending,
+        recovered,
+        source,
+    } = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(pending, scratch.path().join(".pending-1-0"));
+    assert_eq!(recovered, []);
+    assert!(matches!(*source, StorageError::Conflict { .. }), "{source}");
     assert_eq!(scratch.names(), [".lock", ".pending-1-0", NINE]);
     assert_eq!(scratch.read(NINE), head(9, 1).to_line().into_bytes());
+
+    // A leftover recovered before the failing one is still named.
+    scratch.write(".pending-1-1", &head(10, 3).to_line());
+    let refused = list(&store).await.unwrap_err();
+    let StorageError::Leftover { recovered, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    let stored = scratch.names().contains(&TEN.to_owned());
+    assert_eq!(recovered.contains(&head(10, 3)), stored);
+}
+
+#[tokio::test]
+async fn a_file_the_writer_would_not_name_is_left_and_refused() {
+    let scratch = Scratch::new();
+    let store = Directory::new(scratch.path());
+    add(&store, &head(9, 1)).await.unwrap();
+    for stray in [".pending-notes", ".pending-x", ".pending-1-0.bak"] {
+        for content in ["junk".to_owned(), head(10, 2).to_line()] {
+            scratch.write(stray, &content);
+            let refused = list(&store).await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(StorageError::Content { .. } | StorageError::Misnamed { .. })
+                ),
+                "{stray}: {refused:?}"
+            );
+            assert_eq!(scratch.read(stray), content.as_bytes());
+            assert_eq!(scratch.names(), [".lock", stray, NINE]);
+            fs::remove_file(scratch.path().join(stray)).unwrap();
+        }
+    }
+    assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
+}
+
+#[tokio::test]
+async fn a_lock_on_another_directory_is_refused() {
+    let scratch = Scratch::new();
+    let elsewhere = Scratch::new();
+    let store = Directory::new(scratch.path());
+    let held = Directory::new(elsewhere.path()).lock().await.unwrap();
+
+    let refused = store.list(&held).await;
+    assert!(
+        matches!(refused, Err(StorageError::ForeignLock { .. })),
+        "{refused:?}"
+    );
+    let refused = store.add(&held, &head(9, 1)).await;
+    assert!(
+        matches!(refused, Err(StorageError::ForeignLock { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.names(), [""; 0]);
+    drop(held);
+
+    let held = store.lock().await.unwrap();
+    store.add(&held, &head(9, 1)).await.unwrap();
+    assert_eq!(store.list(&held).await.unwrap(), [head(9, 1)]);
 }
 
 #[tokio::test]

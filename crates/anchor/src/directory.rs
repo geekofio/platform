@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,8 @@ const PENDING: &str = ".pending-";
 /// Heads as files in a directory, one each, named by count.
 ///
 /// Mount storage that the database host cannot write, and give the directory to the heads
-/// alone: apart from its own `.lock`, any other file in it fails every run. The filesystem
-/// must have hard links. The calls block.
+/// alone: apart from its own `.lock` and the `.pending-` files of dead runs, any other
+/// file in it fails every run. The filesystem must have hard links. The calls block.
 ///
 /// The lock is advisory and excludes other runs on the same host only.
 ///
@@ -35,28 +36,42 @@ impl Directory {
     }
 
     /// Deals with what a run that died left behind. Nothing is lost: a whole head is stored
-    /// under its name, which only adds to what the log is checked against.
-    fn recover(&self) -> Result<(), StorageError> {
+    /// under its name, which only adds to what the log is checked against. Returns the heads
+    /// that had no name yet.
+    fn recover(&self) -> Result<Vec<Head>, StorageError> {
+        let mut recovered = Vec::new();
         for entry in fs::read_dir(&self.path).map_err(at(&self.path))? {
             let entry = entry.map_err(at(&self.path))?;
             let path = entry.path();
-            let pending = entry
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(PENDING.as_bytes());
-            if !(pending && entry.file_type().map_err(at(&path))?.is_file()) {
+            if !(is_pending(&entry.file_name()) && entry.file_type().map_err(at(&path))?.is_file())
+            {
                 continue;
             }
-            let bytes = fs::read(&path).map_err(at(&path))?;
-            if let Some(head) = str::from_utf8(&bytes)
-                .ok()
-                .and_then(|line| Head::from_line(line).ok())
-            {
-                place(&path, &self.path.join(name(head.count)), &head.to_line())?;
+            if let Err(source) = self.adopt(&path, &mut recovered) {
+                return Err(StorageError::Leftover {
+                    pending: path,
+                    recovered,
+                    source: Box::new(source),
+                });
             }
-            fs::remove_file(&path).map_err(at(&path))?;
         }
-        sync_directory(&self.path)
+        sync(&self.path)?;
+        Ok(recovered)
+    }
+
+    fn adopt(&self, pending: &Path, recovered: &mut Vec<Head>) -> Result<(), StorageError> {
+        let bytes = fs::read(pending).map_err(at(pending))?;
+        if let Some(head) = str::from_utf8(&bytes)
+            .ok()
+            .and_then(|line| Head::from_line(line).ok())
+        {
+            let path = self.path.join(name(head.count));
+            // The dead run may not have synced what it wrote.
+            if sync_then_place(pending, &path, &head.to_line(), sync)? {
+                recovered.push(head);
+            }
+        }
+        fs::remove_file(pending).map_err(at(pending))
     }
 
     /// A lock on another directory excludes no run on this one.
@@ -118,7 +133,7 @@ impl Directory {
         let removed = fs::remove_file(&pending).map_err(at(&pending));
         placed?;
         removed?;
-        sync_directory(&self.path)
+        sync(&self.path)
     }
 }
 
@@ -127,6 +142,7 @@ impl Directory {
 pub struct DirectoryLock {
     _file: File,
     directory: PathBuf,
+    recovered: Vec<Head>,
 }
 
 impl AnchorStore for Directory {
@@ -145,11 +161,15 @@ impl AnchorStore for Directory {
             Err(TryLockError::WouldBlock) => return Err(StorageError::Busy { path }),
             Err(TryLockError::Error(error)) => return Err(at(&path)(error)),
         }
-        self.recover()?;
         Ok(DirectoryLock {
+            recovered: self.recover()?,
             directory: self.path.clone(),
             _file: file,
         })
+    }
+
+    fn recovered<'a>(&self, lock: &'a DirectoryLock) -> &'a [Head] {
+        &lock.recovered
     }
 
     async fn list(&self, lock: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
@@ -163,11 +183,22 @@ impl AnchorStore for Directory {
     }
 }
 
-/// Gives the written file its name. A rename would replace a file already there; a hard
-/// link refuses.
-fn place(pending: &Path, path: &Path, line: &str) -> Result<(), StorageError> {
+/// The data is made durable before the name, so that no name is left on an empty file.
+fn sync_then_place(
+    pending: &Path,
+    path: &Path,
+    line: &str,
+    sync: impl FnOnce(&Path) -> Result<(), StorageError>,
+) -> Result<bool, StorageError> {
+    sync(pending)?;
+    place(pending, path, line)
+}
+
+/// Gives the written file its name, and says whether the name is new. A rename would replace
+/// a file already there; a hard link refuses.
+fn place(pending: &Path, path: &Path, line: &str) -> Result<bool, StorageError> {
     match fs::hard_link(pending, path) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             if fs::read(path).map_err(at(path))? != line.as_bytes() {
                 return Err(StorageError::Conflict {
@@ -175,18 +206,27 @@ fn place(pending: &Path, path: &Path, line: &str) -> Result<(), StorageError> {
                 });
             }
             // Whoever wrote it may not have synced it yet.
-            File::open(path)
-                .and_then(|file| file.sync_all())
-                .map_err(at(path))
+            sync(path)?;
+            Ok(false)
         }
         Err(error) => Err(at(path)(error)),
     }
 }
 
-fn sync_directory(path: &Path) -> Result<(), StorageError> {
+/// Syncs a file, or a directory's entries.
+fn sync(path: &Path) -> Result<(), StorageError> {
     File::open(path)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|file| file.sync_all())
         .map_err(at(path))
+}
+
+/// Whether `name` is one that [`Directory`] writes under, `.pending-<digits>-<digits>`.
+fn is_pending(name: &OsStr) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    name.to_str()
+        .and_then(|name| name.strip_prefix(PENDING))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, sequence)| number(process) && number(sequence))
 }
 
 /// Zero-padded to the width of `u64::MAX`, so names sort by count.
@@ -206,11 +246,8 @@ mod tests {
     #[test]
     fn a_directory_that_cannot_be_synced_is_an_error() {
         let missing = std::env::temp_dir().join(format!("geekofio-anchor-sync-{}", process::id()));
-        assert!(matches!(
-            sync_directory(&missing),
-            Err(StorageError::Io { .. })
-        ));
-        sync_directory(&std::env::temp_dir()).unwrap();
+        assert!(matches!(sync(&missing), Err(StorageError::Io { .. })));
+        sync(&std::env::temp_dir()).unwrap();
     }
 
     #[test]
@@ -224,5 +261,54 @@ mod tests {
             matches!(refused, Err(StorageError::Io { .. })),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_leftover_is_synced_before_it_is_named() {
+        let pending = std::env::temp_dir().join(format!("geekofio-anchor-order-{}", process::id()));
+        let path = pending.with_extension("head");
+        fs::write(&pending, "line").unwrap();
+
+        let refused = sync_then_place(&pending, &path, "line", |file| {
+            Err(at(file)(io::Error::other("cannot sync")))
+        });
+        assert!(
+            matches!(refused, Err(StorageError::Io { .. })),
+            "{refused:?}"
+        );
+        assert!(!path.exists());
+
+        let placed = sync_then_place(&pending, &path, "line", |file| {
+            assert_eq!(file, pending);
+            assert!(!path.exists());
+            Ok(())
+        });
+        assert!(placed.unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"line");
+        fs::remove_file(&pending).unwrap();
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_the_writers_own_names_are_pending() {
+        for name in [".pending-1-0", ".pending-4294967295-18446744073709551615"] {
+            assert!(is_pending(OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "pending-1-0",
+            ".pending-",
+            ".pending-notes",
+            ".pending-x",
+            ".pending-1",
+            ".pending-1-",
+            ".pending--1",
+            ".pending-x-1",
+            ".pending-1-x",
+            ".pending-+1-0",
+            ".pending-1-0-0",
+            ".pending-1-0.bak",
+        ] {
+            assert!(!is_pending(OsStr::new(name)), "{name}");
+        }
     }
 }

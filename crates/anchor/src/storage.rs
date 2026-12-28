@@ -11,6 +11,9 @@ pub trait AnchorStore: Sync {
     /// Fails at once with [`StorageError::Busy`] if another run holds the lock.
     fn lock(&self) -> impl Future<Output = Result<Self::Lock, StorageError>> + Send;
 
+    /// The heads that a dead run had not finished adding, and that taking `lock` stored.
+    fn recovered<'a>(&self, lock: &'a Self::Lock) -> &'a [Head];
+
     /// Every anchored head, oldest first. An entry that cannot be read back is an error for
     /// the whole list: it is never left out.
     fn list(

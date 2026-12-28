@@ -23,16 +23,41 @@ pub enum Outcome {
     EmptyLog,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub outcome: Outcome,
+    /// The heads that a dead run had not finished adding, stored by this one.
+    pub recovered: Vec<Head>,
+}
+
 /// Checks the log against every stored head and, if it still begins with each of them,
-/// stores its current head. On an error nothing is stored.
+/// stores its current head. On an error this run's head is not stored, though a dead run's
+/// leftover may have been recovered.
 pub async fn anchor_once<S: AnchorStore>(
     pool: &PgPool,
     store: &S,
     mode: Mode,
-) -> Result<Outcome, AnchorError> {
+) -> Result<Report, AnchorError> {
     // Held until this returns, so no other run adds a head this one has not checked.
     let lock = store.lock().await?;
-    let heads = store.list(&lock).await?;
+    let recovered = store.recovered(&lock).to_vec();
+    match check_and_add(pool, store, &lock, mode).await {
+        Ok(outcome) => Ok(Report { outcome, recovered }),
+        Err(error) if recovered.is_empty() => Err(error),
+        Err(error) => Err(AnchorError::AfterRecovery {
+            recovered,
+            source: Box::new(error),
+        }),
+    }
+}
+
+async fn check_and_add<S: AnchorStore>(
+    pool: &PgPool,
+    store: &S,
+    lock: &S::Lock,
+    mode: Mode,
+) -> Result<Outcome, AnchorError> {
+    let heads = store.list(lock).await?;
     let anchors = match (heads.is_empty(), mode) {
         (true, Mode::FirstRun) => vec![Anchor::never_anchored()],
         (true, Mode::Ordinary) => return Err(AnchorError::NoAnchors),
@@ -48,7 +73,7 @@ pub async fn anchor_once<S: AnchorStore>(
         return Ok(Outcome::EmptyLog);
     }
     // Added even if it is listed: the run that wrote it may have died before it was durable.
-    store.add(&lock, &head).await?;
+    store.add(lock, &head).await?;
     Ok(if heads.last() == Some(&head) {
         Outcome::Unchanged(head)
     } else {

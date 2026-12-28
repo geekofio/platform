@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use geekofio_audit::{AuditError, HeadLineError};
+use geekofio_audit::{AuditError, Head, HeadLineError};
 use geekofio_store::StoreError;
 
 /// Why the anchored heads could not be read or added to.
@@ -24,6 +24,16 @@ pub enum StorageError {
     Conflict { path: PathBuf },
     #[error("a lock on {locked} was used on {used}")]
     ForeignLock { locked: PathBuf, used: PathBuf },
+    #[error(
+        "{pending}, left by a dead run, could not be recovered, after heads of {}: {source}",
+        counts(recovered)
+    )]
+    Leftover {
+        pending: PathBuf,
+        /// The heads stored from other leftovers before this one failed.
+        recovered: Vec<Head>,
+        source: Box<StorageError>,
+    },
 }
 
 /// Why nothing was anchored.
@@ -39,4 +49,18 @@ pub enum AnchorError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Audit(#[from] AuditError),
+    /// The run failed with heads in the store that a dead run had not finished adding.
+    #[error(
+        "failed after storing a dead run's heads of {} entries: {source}",
+        counts(recovered)
+    )]
+    AfterRecovery {
+        recovered: Vec<Head>,
+        source: Box<AnchorError>,
+    },
+}
+
+fn counts(heads: &[Head]) -> String {
+    let counts: Vec<String> = heads.iter().map(|head| head.count.to_string()).collect();
+    format!("[{}]", counts.join(", "))
 }

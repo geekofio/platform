@@ -12,7 +12,8 @@ use std::time::Duration;
 use common::audit::{append, assert_sound, count, rehash};
 use common::{code, migrate, run, session};
 use geekofio_anchor::{
-    AnchorError, AnchorStore, Directory, DirectoryLock, Mode, Outcome, StorageError, anchor_once,
+    AnchorError, AnchorStore, Directory, DirectoryLock, Mode, Outcome, Report, StorageError,
+    anchor_once,
 };
 use geekofio_audit::{AuditError, Entry, Head};
 use geekofio_store::StoreError;
@@ -53,7 +54,14 @@ impl Fixture {
     }
 
     async fn run(&self, mode: Mode) -> Result<Outcome, AnchorError> {
-        anchor_once(&self.reader, &self.store, mode).await
+        let report = anchor_once(&self.reader, &self.store, mode).await?;
+        assert_eq!(report.recovered, []);
+        Ok(report.outcome)
+    }
+
+    /// What a run that died before naming its head leaves behind.
+    fn leftover(&self, head: Head) {
+        self.scratch.write(".pending-1-0", &head.to_line());
     }
 
     fn at(&self, count: usize) -> Head {
@@ -325,7 +333,7 @@ async fn of_two_runs_at_once_one_is_refused(pool: PgPool) {
     for (round, mode) in [(4, Mode::FirstRun), (7, Mode::Ordinary)] {
         fixture.grow(round).await;
         let (one, two) = tokio::join!(fixture.run(mode), anchor_once(&other, &fixture.store, mode));
-        let (done, refused) = match (one, two) {
+        let (done, refused) = match (one, two.map(|report| report.outcome)) {
             (Ok(done), Err(refused)) | (Err(refused), Ok(done)) => (done, refused),
             other => panic!("{other:?}"),
         };
@@ -364,6 +372,10 @@ impl AnchorStore for Watched<'_> {
         self.inner.lock().await
     }
 
+    fn recovered<'b>(&self, lock: &'b DirectoryLock) -> &'b [Head] {
+        self.inner.recovered(lock)
+    }
+
     async fn list(&self, lock: &DirectoryLock) -> Result<Vec<Head>, StorageError> {
         self.inner.list(lock).await
     }
@@ -390,7 +402,7 @@ async fn an_unchanged_head_is_reported_only_once_it_is_durable(pool: PgPool) {
     let done = anchor_once(&fixture.reader, &watched, Mode::Ordinary)
         .await
         .unwrap();
-    assert_eq!(done, Outcome::Unchanged(fixture.at(2)));
+    assert_eq!(done.outcome, Outcome::Unchanged(fixture.at(2)));
     assert_eq!(*watched.added.lock().unwrap(), [fixture.at(2)]);
 
     let failing = Watched::new(&fixture.store, true);
@@ -457,5 +469,52 @@ async fn the_head_stored_is_the_one_that_was_checked(pool: PgPool) {
     assert_eq!(
         fixture.scratch.names(),
         [".lock", "00000000000000000003.head"]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_recovered_head_is_reported(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    fixture.grow(3).await;
+    fixture.run(Mode::FirstRun).await.unwrap();
+    fixture.grow(8).await;
+    fixture.leftover(fixture.at(5));
+
+    let report = anchor_once(&fixture.reader, &fixture.store, Mode::Ordinary)
+        .await
+        .unwrap();
+    assert_eq!(
+        report,
+        Report {
+            outcome: Outcome::Anchored(fixture.at(8)),
+            recovered: vec![fixture.at(5)],
+        }
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failure_after_a_recovery_names_the_recovered_head(pool: PgPool) {
+    let fixture = Fixture::anchored_twice(pool).await;
+    let foreign = Head {
+        count: 7,
+        hash: [7; 32],
+    };
+    fixture.leftover(foreign);
+
+    let refused = fixture.run(Mode::Ordinary).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("heads of [7] entries"),
+        "{refused}"
+    );
+    let AnchorError::AfterRecovery { recovered, source } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(recovered, [foreign]);
+    assert_eq!(audit_error(*source), AuditError::Rewritten { sequence: 6 });
+
+    // The head is stored by now, so the next run has nothing to recover.
+    assert_eq!(
+        audit_error(fixture.refusal(Mode::Ordinary).await),
+        AuditError::Rewritten { sequence: 6 }
     );
 }

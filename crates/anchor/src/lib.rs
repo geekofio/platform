@@ -30,5 +30,5 @@ mod storage;
 
 pub use directory::{Directory, DirectoryLock};
 pub use error::{AnchorError, StorageError};
-pub use job::{Mode, Outcome, anchor_once};
+pub use job::{Mode, Outcome, Report, anchor_once};
 pub use storage::AnchorStore;
