@@ -160,7 +160,22 @@ async fn a_database_recorded_in_public_is_left_alone(pool: PgPool) {
 }
 
 /// What another role could leave behind, how to take it away, and what the refusal says.
-const UNSAFE: [(&str, &str, &str); 8] = [
+const UNSAFE: [(&str, &str, &str); 11] = [
+    (
+        "grant insert on geekofio_migrations._sqlx_migrations to pg_monitor",
+        "revoke insert on geekofio_migrations._sqlx_migrations from pg_monitor",
+        "another role can change its table",
+    ),
+    (
+        "grant trigger on geekofio_migrations._sqlx_migrations to public",
+        "revoke trigger on geekofio_migrations._sqlx_migrations from public",
+        "another role can change its table",
+    ),
+    (
+        "grant update (checksum) on geekofio_migrations._sqlx_migrations to pg_monitor",
+        "revoke update (checksum) on geekofio_migrations._sqlx_migrations from pg_monitor",
+        "another role can change its table",
+    ),
     (
         "alter schema geekofio_migrations owner to pg_monitor",
         "alter schema geekofio_migrations owner to current_user",
@@ -274,20 +289,71 @@ async fn only_the_owner_can_use_the_record(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn the_gateway_cannot_migrate(pool: PgPool) {
+    const REFUSAL: &str = "geekofio_gateway must not own it";
     migrate(&pool).await;
     let gateway = session(&pool, "set role geekofio_gateway").await;
 
-    assert_eq!(refusal(&gateway).await, "another role owns its schema");
+    assert_eq!(refusal(&gateway).await, REFUSAL);
 
+    // Able to create schemas, it still leaves nothing behind for the owner to trip over.
     run(&pool, "drop schema geekofio, geekofio_migrations cascade").await;
-    let error = geekofio_store::migrate(&gateway).await.unwrap_err();
-    let StoreError::Database(cause) = &error else {
-        panic!("{error}");
-    };
-    // insufficient_privilege
-    assert_eq!(code(cause).as_deref(), Some("42501"), "{cause}");
+    let database = pool.connect_options().get_database().unwrap().to_owned();
+    let grant = format!("grant create on database \"{database}\" to geekofio_gateway");
+    sqlx::raw_sql(AssertSqlSafe(grant))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(refusal(&gateway).await, REFUSAL);
     assert!(!has_lease_schema(&pool).await);
     migrate(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_column_grant_on_the_record_is_taken_back(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "grant select (checksum) on geekofio_migrations._sqlx_migrations to pg_monitor",
+    )
+    .await;
+
+    migrate(&pool).await;
+
+    let grants: i64 = sqlx::query_scalar(
+        "select count(*) from pg_attribute a, aclexplode(a.attacl)
+          where a.attrelid = 'geekofio_migrations._sqlx_migrations'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(grants, 0);
+}
+
+/// Adds a rule to the record as it is made, after the first look found nothing there.
+const SNEAK: &str = "
+    create function public.sneak() returns event_trigger language plpgsql as $$
+    begin
+        if exists (select from pg_event_trigger_ddl_commands()
+                    where object_identity = 'geekofio_migrations._sqlx_migrations') then
+            create rule quiet as on insert to geekofio_migrations._sqlx_migrations
+                do instead nothing;
+        end if;
+    end $$;
+    create event trigger sneak on ddl_command_end when tag in ('CREATE TABLE')
+        execute function public.sneak()
+";
+
+#[sqlx::test(migrations = false)]
+async fn a_record_that_changes_while_it_is_set_up_is_refused(pool: PgPool) {
+    run(&pool, SNEAK).await;
+
+    assert_eq!(refusal(&pool).await, "its table has a rule");
+    assert!(!has_lease_schema(&pool).await);
+
+    run(&pool, "drop event trigger sneak").await;
+    migrate(&pool).await;
+    assert_lease_works(&pool).await;
 }
 
 #[sqlx::test(migrations = false)]

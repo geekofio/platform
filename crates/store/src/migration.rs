@@ -19,7 +19,7 @@ const DISTRUST: &str = "
         select n.oid, n.nspowner, n.nspacl from pg_catalog.pg_namespace n
          where n.nspname operator(pg_catalog.=) 'geekofio_migrations'
     ), record as (
-        select c.oid, c.relowner from pg_catalog.pg_class c, space s
+        select c.oid, c.relowner, c.relacl from pg_catalog.pg_class c, space s
          where c.relnamespace operator(pg_catalog.=) s.oid
            and c.relname operator(pg_catalog.=) '_sqlx_migrations'
     ), me as (
@@ -27,6 +27,8 @@ const DISTRUST: &str = "
          where r.rolname operator(pg_catalog.=) current_user
     )
     select case
+        when current_user operator(pg_catalog.=) 'geekofio_gateway'
+            then 'geekofio_gateway must not own it'
         when exists (select from space s, me where s.nspowner operator(pg_catalog.<>) me.oid)
             then 'another role owns its schema'
         when exists (
@@ -36,6 +38,16 @@ const DISTRUST: &str = "
             then 'another role can create objects in its schema'
         when exists (select from record t, me where t.relowner operator(pg_catalog.<>) me.oid)
             then 'another role owns its table'
+        when exists (
+            select from (
+                select t.relacl as acl, t.relowner as owner from record t
+                 union all
+                select c.attacl, t.relowner from pg_catalog.pg_attribute c, record t
+                 where c.attrelid operator(pg_catalog.=) t.oid
+            ) held cross join lateral pg_catalog.aclexplode(held.acl) a
+             where a.grantee operator(pg_catalog.<>) held.owner
+               and a.privilege_type operator(pg_catalog.<>) 'SELECT')
+            then 'another role can change its table'
         when exists (
             select from pg_catalog.pg_trigger g, record t
              where g.tgrelid operator(pg_catalog.=) t.oid)
@@ -68,6 +80,14 @@ const REVOKE: &str = "
                   select 'table geekofio_migrations._sqlx_migrations', relacl, relowner
                     from pg_catalog.pg_class
                    where oid operator(pg_catalog.=)
+                             'geekofio_migrations._sqlx_migrations'
+                                 ::pg_catalog.regclass::pg_catalog.oid
+                  union all
+                  -- Revoking on the table takes its column grants too.
+                  select 'table geekofio_migrations._sqlx_migrations', a.attacl, c.relowner
+                    from pg_catalog.pg_attribute a
+                    join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) a.attrelid
+                   where c.oid operator(pg_catalog.=)
                              'geekofio_migrations._sqlx_migrations'
                                  ::pg_catalog.regclass::pg_catalog.oid
               ) granted
@@ -104,15 +124,17 @@ pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
 /// exists and that only its owner can use it.
 async fn prepare(connection: &mut PgConnection) -> Result<(), StoreError> {
     let mut transaction = connection.begin().await?;
-    let distrust: Option<String> = sqlx::query_scalar(DISTRUST)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if let Some(reason) = distrust {
-        return Err(StoreError::MigrationRecord(reason));
-    }
+    refuse_distrusted(&mut transaction).await?;
     sqlx::query(SCHEMA).execute(&mut *transaction).await?;
     transaction.ensure_migrations_table(RECORD).await?;
     sqlx::query(REVOKE).execute(&mut *transaction).await?;
+    // Another role can make the schema between the first look and `create ... if not exists`.
+    refuse_distrusted(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
+}
+
+async fn refuse_distrusted(connection: &mut PgConnection) -> Result<(), StoreError> {
+    let distrust: Option<String> = sqlx::query_scalar(DISTRUST).fetch_one(connection).await?;
+    distrust.map_or(Ok(()), |reason| Err(StoreError::MigrationRecord(reason)))
 }
