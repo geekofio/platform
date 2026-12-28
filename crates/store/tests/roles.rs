@@ -2,14 +2,16 @@
 
 mod common;
 
+use common::audit::append;
 use common::{DAY, check_in, code, decide, migrate, reading_code, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
-use geekofio_store::lease;
+use geekofio_store::{audit, lease};
 use sqlx::PgPool;
 
 const AS_GATEWAY: &str = "set role geekofio_gateway";
 const AS_STEWARD: &str = "set role geekofio_steward";
+const AS_AUDITOR: &str = "set role geekofio_auditor";
 const PERMISSION_DENIED: &str = "42501";
 
 async fn assert_denied(pool: &PgPool, sql: &'static str) {
@@ -124,6 +126,8 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     assert_eq!(
         grants,
         [
+            grant("geekofio_auditor", "SELECT", "audit_entry.*"),
+            grant("geekofio_auditor", "USAGE", "schema geekofio"),
             grant("geekofio_gateway", "INSERT", "agent.expires_at"),
             grant("geekofio_gateway", "INSERT", "agent.parent_id"),
             grant("geekofio_gateway", "INSERT", "agent.uid"),
@@ -228,7 +232,7 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
                 rolcanlogin or rolsuper or rolcreaterole or rolcreatedb or rolreplication
                 or rolbypassrls
                 or exists (select from pg_auth_members where member = pg_roles.oid)
-           from pg_roles where rolname in ('geekofio_gateway', 'geekofio_steward')
+           from pg_roles where rolname in ('geekofio_auditor', 'geekofio_gateway', 'geekofio_steward')
           order by 1",
     )
     .fetch_all(&pool)
@@ -238,6 +242,7 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
     assert_eq!(
         roles,
         [
+            ("geekofio_auditor".to_owned(), false),
             ("geekofio_gateway".to_owned(), false),
             ("geekofio_steward".to_owned(), false),
         ]
@@ -248,7 +253,7 @@ async fn the_roles_cannot_log_in_and_hold_nothing_else(pool: PgPool) {
 async fn the_roles_cannot_create_drop_or_replace_anything_in_the_schema(pool: PgPool) {
     migrate(&pool).await;
 
-    for role in [AS_GATEWAY, AS_STEWARD] {
+    for role in [AS_AUDITOR, AS_GATEWAY, AS_STEWARD] {
         let session = session(&pool, role).await;
         for sql in [
             "create table geekofio.other (id int)",
@@ -275,4 +280,87 @@ async fn the_roles_reach_the_lease_without_the_public_schema(pool: PgPool) {
 
     assert!(reading.error.is_none(), "{:?}", reading.error);
     assert_eq!(decide(&reading), Decision::Allow);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_auditor_can_read_the_audit_log_and_nothing_else(pool: PgPool) {
+    migrate(&pool).await;
+    append(&pool).await;
+    let auditor = session(&pool, AS_AUDITOR).await;
+
+    let head = audit::head(&auditor).await.unwrap();
+    assert_eq!(head.count, 1);
+    for sql in [
+        "insert into geekofio.audit_entry default values",
+        "update geekofio.audit_entry set action = 'other'",
+        "delete from geekofio.audit_entry",
+        "truncate geekofio.audit_entry",
+    ] {
+        assert_denied(&auditor, sql).await;
+    }
+
+    // Every other table, view and sequence, whichever part made it.
+    let others: Vec<(String, bool)> = sqlx::query_as(
+        "select oid::regclass::text, relkind = 'S' from pg_class
+          where relnamespace = 'geekofio'::regnamespace
+            and relkind in ('r', 'p', 'v', 'm', 'f', 'S') and relname <> 'audit_entry'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        others
+            .iter()
+            .any(|(name, _)| name.ends_with("steward_check_in"))
+    );
+    for (name, sequence) in others {
+        let statements: &[&str] = if sequence {
+            &["select * from ", "select pg_catalog.nextval('"]
+        } else {
+            &[
+                "select * from ",
+                "delete from ",
+                "truncate ",
+                "insert into ",
+            ]
+        };
+        for statement in statements {
+            let tail = match *statement {
+                "select pg_catalog.nextval('" => "')",
+                "insert into " => " default values",
+                _ => "",
+            };
+            let sql = format!("{statement}{name}{tail}");
+            let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&auditor)
+                .await
+                .expect_err(&sql);
+            assert_eq!(
+                code(&error).as_deref(),
+                Some(PERMISSION_DENIED),
+                "{sql}: {error}"
+            );
+        }
+        // Updates name a column, so ask the catalog.
+        let update: bool = sqlx::query_scalar(if sequence {
+            "select has_sequence_privilege('geekofio_auditor', $1, 'update')"
+        } else {
+            "select has_any_column_privilege('geekofio_auditor', $1, 'update')"
+        })
+        .bind(&name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!update, "{name}");
+    }
+
+    let callable: i64 = sqlx::query_scalar(
+        "select count(*) from pg_proc
+          where pronamespace = 'geekofio'::regnamespace
+            and has_function_privilege('geekofio_auditor', oid, 'execute')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(callable, 0);
 }

@@ -13,6 +13,8 @@ use sqlx::migrate::MigrateError;
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
 const ENCODING: &str = include_str!("../migrations/0007_approval_encoding.sql");
+const AUDIT: &str = include_str!("../migrations/0004_audit.sql");
+const AUDITOR: &str = include_str!("../migrations/0009_auditor.sql");
 
 /// Gives the migration's revoke loop something to take back.
 const OPEN_DEFAULTS: &str = "
@@ -162,6 +164,8 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     run(&shadowed, MIGRATION).await;
     run(&shadowed, APPROVAL).await;
     run(&shadowed, ENCODING).await;
+    run(&shadowed, AUDIT).await;
+    run(&shadowed, AUDITOR).await;
 
     assert_lease_works(&shadowed).await;
     assert_happy_path(&shadowed).await;
@@ -292,5 +296,55 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
         let error = migrate_over(&pool, &change).await.expect_err(&change);
         let message = error.as_database_error().map(|e| e.message());
         assert_eq!(message, Some(refusal.as_str()), "{change}: {error}");
+    }
+}
+
+/// Runs the auditor's migration again over a role changed by `change`, and rolls it back.
+async fn add_auditor_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    for sql in [change, AUDITOR] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.rollback().await
+}
+
+// One test changes the role, inside transactions that never commit.
+#[sqlx::test(migrations = false)]
+async fn an_adopted_auditor_that_can_do_more_stops_the_migration(pool: PgPool) {
+    migrate(&pool).await;
+    add_auditor_over(&pool, "select 1").await.unwrap();
+    let absent = format!("alter role geekofio_auditor rename to set_aside_auditor; {PLANTED}");
+    add_auditor_over(&pool, &absent).await.unwrap();
+
+    let mut changes: Vec<(String, &str)> = [
+        "superuser",
+        "createrole",
+        "createdb",
+        "replication",
+        "bypassrls",
+        "login",
+    ]
+    .map(|attribute| {
+        (
+            format!("alter role geekofio_auditor {attribute}"),
+            "role geekofio_auditor has attributes it must not have",
+        )
+    })
+    .into();
+    for change in [
+        "grant pg_read_all_data to geekofio_auditor",
+        "grant geekofio_steward to geekofio_auditor",
+    ] {
+        changes.push((
+            change.to_owned(),
+            "role geekofio_auditor is a member of another role",
+        ));
+    }
+    for (change, refusal) in changes {
+        let error = add_auditor_over(&pool, &change).await.expect_err(&change);
+        let message = error.as_database_error().map(|e| e.message());
+        assert_eq!(message, Some(refusal), "{change}: {error}");
     }
 }
