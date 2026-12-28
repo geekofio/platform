@@ -59,6 +59,9 @@ fn decisions() -> Vec<(Case, Decision)> {
     lapsed.lease_expires_at = lapsed.now;
     add(&open, lapsed);
     add(&open, Case::new(&[]));
+    let mut invalid_request = Case::new(&["a"]);
+    invalid_request.context = Context::from_json_value(json!({ "unexpected": 1 }), None).unwrap();
+    add(&open, invalid_request);
     let mut unexpected = Case::new(&["a"]);
     unexpected.context = every_kind_of_value();
     add(&open, unexpected);
@@ -74,7 +77,43 @@ fn decisions() -> Vec<(Case, Decision)> {
     add(&open, invalid);
     let overflow = Engine::new(case::OVERFLOW_SCHEMA, case::OVERFLOWING_FORBID, permit).unwrap();
     add(&overflow, case::overflow_case(&["a"]));
+    for case in refused() {
+        add(&open, case);
+    }
+    // Text the engine could not read has no context to log.
+    let Err(unread) = context_from_json(b"{") else {
+        panic!("half an object was read");
+    };
+    all.push((Case::new(&["a"]), Decision::Deny(*unread)));
     all
+}
+
+/// One request for each refusal that limits or extension values give.
+fn refused() -> Vec<Case> {
+    let deep = (0..=MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
+    let ip = json!({ "__extn": { "fn": "ip", "arg": "10.0.0.1" } });
+    let long = json!("x".repeat(MAX_CONTEXT_BYTES));
+    let context = |value: &Value| {
+        let mut case = Case::new(&["a"]);
+        case.context = Context::from_json_value(json!({ "v": value }), None).unwrap();
+        case
+    };
+    let attribute = |value: &Value| {
+        let entity = |kind: &str, id: &str| json!({ "uid": { "type": kind, "id": id }, "attrs": {}, "parents": [] });
+        let mut resource = entity("Repo", "octo-org/example");
+        resource["attrs"] = json!({ "v": value });
+        let mut case = Case::new(&["a"]);
+        case.entities =
+            Entities::from_json_value(json!([entity("Agent", "a"), resource]), None).unwrap();
+        case
+    };
+    vec![
+        context(&deep),
+        context(&long),
+        context(&ip),
+        attribute(&deep),
+        attribute(&ip),
+    ]
 }
 
 fn reason(entry: &Entry) -> Option<ReasonCode> {
@@ -110,15 +149,28 @@ async fn what_is_appended_is_what_is_read_back(pool: PgPool) {
             Some(NotPermitted),
             Some(LeaseLapsed),
             Some(EmptyChain),
+            Some(InvalidRequest),
             Some(ContextExtension),
             Some(MissingEntity),
             Some(InvalidEntities),
             Some(EvaluationError),
+            Some(ContextTooDeep),
+            Some(ContextTooLarge),
+            Some(ContextExtension),
+            Some(EntityTooDeep),
+            Some(EntityExtension),
+            Some(InvalidContext),
         ]
     );
     assert_eq!(entries[0].outcome, Outcome::Allow);
     assert_eq!(entries[1].outcome, Outcome::NeedsApproval);
-    let rich = &entries[5].context;
+    let deep = &entries[10];
+    assert!(deep.context.is_empty());
+    let Outcome::Deny { detail, .. } = &deep.outcome else {
+        panic!("not a denial");
+    };
+    assert_eq!(detail, "depth 33, the limit is 32");
+    let rich = &entries[6].context;
     assert_eq!(rich["least"], ContextValue::Long(i64::MIN));
     assert_ne!(rich["address"], rich["addressText"]);
     assert_ne!(rich["who"], rich["whoText"]);
@@ -185,86 +237,10 @@ async fn a_nul_in_a_denial_is_still_logged(pool: PgPool) {
     assert_sound(&pool).await;
 }
 
-/// One request for each refusal that limits or extension values give, with its code.
-fn refused() -> Vec<(Case, ReasonCode)> {
-    let deep = (0..=MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
-    let ip = json!({ "__extn": { "fn": "ip", "arg": "10.0.0.1" } });
-    let long = "x".repeat(MAX_CONTEXT_BYTES);
-    let context = |value: &Value| Context::from_json_value(json!({ "v": value }), None).unwrap();
-    let entities = |value: &Value| {
-        let entity = |kind: &str, id: &str| json!({ "uid": { "type": kind, "id": id }, "attrs": {}, "parents": [] });
-        let mut resource = entity("Repo", "octo-org/example");
-        resource["attrs"] = json!({ "v": value });
-        Entities::from_json_value(json!([entity("Agent", "a"), resource]), None).unwrap()
-    };
-
-    let mut all = Vec::new();
-    for (value, code) in [
-        (&deep, ReasonCode::ContextTooDeep),
-        (&json!(long), ReasonCode::ContextTooLarge),
-        (&ip, ReasonCode::ContextExtension),
-    ] {
-        let mut case = Case::new(&["a"]);
-        case.context = context(value);
-        all.push((case, code));
-    }
-    for (value, code) in [
-        (&deep, ReasonCode::EntityTooDeep),
-        (&ip, ReasonCode::EntityExtension),
-    ] {
-        let mut case = Case::new(&["a"]);
-        case.entities = entities(value);
-        all.push((case, code));
-    }
-    all
-}
-
 #[sqlx::test(migrations = false)]
-async fn each_refusal_of_a_value_is_logged_and_the_log_verifies(pool: PgPool) {
+async fn json_nested_as_deep_as_its_size_allows_is_refused_and_logged(pool: PgPool) {
     migrate(&pool).await;
-    let gateway = session(&pool, AS_GATEWAY).await;
-    let open = case::engine(case::PERMIT_ALL, case::PERMIT_ALL);
-
-    let mut entries = Vec::new();
-    for (case, code) in refused() {
-        let decision = case.decide(&open);
-        let entry = audit::append(&gateway, &request(&case), &decision)
-            .await
-            .unwrap();
-        assert_eq!(reason(&entry), Some(code));
-        entries.push(entry);
-    }
-    // Text the engine could not read has no context to log.
-    let Err(unread) = context_from_json(b"{") else {
-        panic!("half an object was read");
-    };
-    let entry = audit::append(
-        &gateway,
-        &request(&Case::new(&["a"])),
-        &Decision::Deny(*unread),
-    )
-    .await
-    .unwrap();
-    assert_eq!(reason(&entry), Some(ReasonCode::InvalidContext));
-    entries.push(entry);
-
-    let deep = &entries[0];
-    assert!(deep.context.is_empty());
-    let Outcome::Deny { detail, .. } = &deep.outcome else {
-        panic!("not a denial");
-    };
-    assert_eq!(detail, "depth 33, the limit is 32");
-
-    let head = audit::head(&gateway).await.unwrap();
-    assert_eq!(head, Head::of(entries.last()).unwrap());
-    audit::verify(&gateway, &head).await.unwrap();
-    assert_eq!(verify(&entries, &head), Ok(()));
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_context_nested_a_hundred_thousand_deep_is_refused_and_logged(pool: PgPool) {
-    migrate(&pool).await;
-    let depth = 100_000;
+    let depth = 30_000;
     let json = format!(r#"{{"v":{}{}}}"#, "[".repeat(depth), "]".repeat(depth));
 
     // A test thread's stack is the ordinary one.
