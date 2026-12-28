@@ -29,16 +29,26 @@ fn constraint(error: &sqlx::Error) -> Option<&str> {
     error.as_database_error()?.constraint()
 }
 
-/// Returns once a session waits on another's transaction, then lets the request expire.
-async fn expire_while_blocked(pool: &PgPool) {
+async fn pid(session: &PgPool) -> i32 {
+    sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(session)
+        .await
+        .unwrap()
+}
+
+/// Returns once the session `waiter` waits on another's transaction, then lets the request
+/// expire.
+async fn expire_while_blocked(pool: &PgPool, waiter: i32) {
     let mut blocked = false;
     for _ in 0..80 {
         blocked = sqlx::query_scalar(
-            "select exists (select from pg_locks
-                             where not granted and locktype = 'transactionid')
+            "select exists (select from pg_locks l join pg_stat_activity a on a.pid = l.pid
+                             where not l.granted and l.locktype = 'transactionid'
+                               and a.datname = current_database() and a.pid = $1)
                 and (select bool_and(expires_at > clock_timestamp())
                        from geekofio.approval_request)",
         )
+        .bind(waiter)
         .fetch_one(pool)
         .await
         .unwrap();
@@ -59,6 +69,7 @@ async fn a_claim_that_waits_past_expiry_on_another_use_is_not_approved(pool: PgP
     answer(&pool, id, true).await;
     let holder = session(&pool, AS_GATEWAY).await;
     let gateway = session(&pool, AS_GATEWAY).await;
+    let waiter = pid(&gateway).await;
     expire_soon(&pool).await;
 
     let mut held = holder.begin().await.unwrap();
@@ -68,7 +79,7 @@ async fn a_claim_that_waits_past_expiry_on_another_use_is_not_approved(pool: PgP
         .await
         .unwrap();
     let release = async {
-        expire_while_blocked(&pool).await;
+        expire_while_blocked(&pool, waiter).await;
         held.rollback().await.unwrap();
     };
     let (outcome, ()) = tokio::join!(claim(&gateway, id, &action), release);
@@ -85,6 +96,7 @@ async fn a_decision_that_waits_past_expiry_on_another_is_refused(pool: PgPool) {
     let digest = digest_of(&pool, id).await;
     let holder = session(&pool, AS_STEWARD).await;
     let steward = session(&pool, AS_STEWARD).await;
+    let waiter = pid(&steward).await;
     expire_soon(&pool).await;
 
     let mut held = holder.begin().await.unwrap();
@@ -94,7 +106,7 @@ async fn a_decision_that_waits_past_expiry_on_another_is_refused(pool: PgPool) {
         .await
         .unwrap();
     let release = async {
-        expire_while_blocked(&pool).await;
+        expire_while_blocked(&pool, waiter).await;
         held.rollback().await.unwrap();
     };
     let (outcome, ()) = tokio::join!(approval::decide(&steward, id, true, &digest), release);
