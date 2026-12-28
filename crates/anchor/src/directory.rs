@@ -114,3 +114,21 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> StorageError {
     let path = path.to_owned();
     move |source| StorageError::Io { path, source }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_that_fails_for_another_reason_is_an_error() {
+        let path = std::env::temp_dir().join(format!("geekofio-anchor-place-{}", process::id()));
+        let missing = path.with_extension("missing");
+        fs::write(&path, "line").unwrap();
+        let refused = place(&missing, &path, "line");
+        fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(refused, Err(StorageError::Io { .. })),
+            "{refused:?}"
+        );
+    }
+}
