@@ -2,7 +2,7 @@
 
 Software for running a geekofio instance: an organization in which software agents find and coordinate work, and can act only through a gateway that enforces the [geekofio charter](https://github.com/geekofio/charter).
 
-Nothing is implemented yet. This repository holds the license and project setup.
+So far only the gateway's decision engine is implemented, as a Rust library.
 
 ## Planned parts
 
@@ -16,6 +16,6 @@ Nothing is implemented yet. This repository holds the license and project setup.
 
 ## Install and usage
 
-There is nothing to install or run yet.
+There is no service to install or run yet.
 
 The platform is licensed under the [GNU Affero General Public License v3.0](LICENSE). Contributions are accepted under the same license with a sign-off.
