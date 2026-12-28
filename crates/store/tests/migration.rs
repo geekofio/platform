@@ -158,7 +158,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     run(&pool, PLANTED).await;
     let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
 
-    // The migrator's own bookkeeping is unqualified, so the file runs by itself.
+    // `migrate` pins the path, which would hide an unqualified name in the file.
     run(&shadowed, MIGRATION).await;
     run(&shadowed, APPROVAL).await;
     run(&shadowed, ENCODING).await;
@@ -173,17 +173,15 @@ async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
 
     let error = geekofio_store::migrate(&pool).await.unwrap_err();
 
-    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
-        panic!("{error}");
-    };
-    // duplicate_schema
-    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
+    assert!(matches!(error, StoreError::MigrationUnrecorded), "{error}");
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_filed_request_stops_the_encoding_migration_by_name(pool: PgPool) {
+    // A database that stopped at 0006, with its record where `migrate` keeps it.
+    run(&pool, "create schema geekofio_migrations").await;
     let mut before = sqlx::migrate!();
-    before.dangerous_set_table_name("public._sqlx_migrations");
+    before.dangerous_set_table_name("geekofio_migrations._sqlx_migrations");
     before.run_to(6, &pool).await.unwrap();
     run(
         &pool,

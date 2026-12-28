@@ -4,8 +4,12 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sqlx::PgPool;
+use sqlx::postgres::PgArguments;
 use sqlx::postgres::types::PgInterval;
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres};
+
+use crate::durable;
 
 /// Why a call failed. After `Database` a write may or may not have happened: read before a retry.
 #[derive(Debug, thiserror::Error)]
@@ -121,7 +125,7 @@ pub async fn open_account(
         None => sqlx::query(OPEN_ROOT).bind(agent),
         Some(parent) => sqlx::query(OPEN_CHILD).bind(agent).bind(parent),
     };
-    one_row(query.execute(pool).await?.rows_affected())
+    write(pool, query).await
 }
 
 /// Moves the steward's money to a root agent. The pool must hold the steward's role.
@@ -226,24 +230,23 @@ async fn record(
 ) -> Result<(), LedgerError> {
     let (from_kind, from_uid) = from.key();
     let (to_kind, to_uid) = to.key();
-    let done = sqlx::query(RECORD)
+    let query = sqlx::query(RECORD)
         .bind(kind)
         .bind(from_kind)
         .bind(from_uid)
         .bind(to_kind)
         .bind(to_uid)
         .bind(amount.get())
-        .bind(memo)
-        .execute(pool)
-        .await?;
-    one_row(done.rows_affected())
+        .bind(memo);
+    write(pool, query).await
 }
 
-/// An insert that selected no account wrote nothing.
-fn one_row(rows: u64) -> Result<(), LedgerError> {
-    if rows == 1 {
-        Ok(())
-    } else {
-        Err(LedgerError::UnknownAccount)
+/// Runs one insert durably. One that selected no account wrote nothing.
+async fn write(pool: &PgPool, query: Query<'_, Postgres, PgArguments>) -> Result<(), LedgerError> {
+    let mut transaction = durable::begin(pool).await?;
+    if query.execute(&mut *transaction).await?.rows_affected() != 1 {
+        return Err(LedgerError::UnknownAccount);
     }
+    transaction.commit().await?;
+    Ok(())
 }

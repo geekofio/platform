@@ -5,6 +5,15 @@ pub enum StoreError {
     Database(#[from] sqlx::Error),
     #[error("the migrations did not apply: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("the migration record cannot be trusted: {0}")]
+    MigrationRecord(String),
+    #[error("another session held the migration lock for too long")]
+    MigrationBusy,
+    #[error(
+        "schema geekofio exists with no record of its migrations; an earlier build kept the \
+         record in public._sqlx_migrations, so recreate the database"
+    )]
+    MigrationUnrecorded,
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the period does not fit the database's clock")]

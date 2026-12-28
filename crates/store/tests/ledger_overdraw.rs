@@ -90,6 +90,33 @@ async fn a_second_spend_waits_for_the_first_and_then_overdraws(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_serializable_default_still_lets_one_of_two_spends_through(pool: PgPool) {
+    let books = funded(pool).await;
+    let strict = "set role geekofio_gateway; set default_transaction_isolation = serializable";
+    let spenders = pool_of(&books.owner, strict, 2).await;
+
+    let mut first = spenders
+        .begin_with("begin isolation level read committed")
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("cost", "root", "cost", "60")))
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let commit = async {
+        until_blocked(&books.owner).await;
+        first.commit().await.unwrap();
+    };
+    let second = ledger::record_cost(&spenders, "root", cents(60), "");
+    let (second, ()) = tokio::join!(second, commit);
+
+    // Not a failure to serialize, which would say nothing about the budget.
+    assert_overdraws(second);
+    assert_eq!(held(&books.owner, "root").await, 40);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_stricter_isolation_level_refuses_the_second_spend_too(pool: PgPool) {
     let books = funded(pool).await;
 
