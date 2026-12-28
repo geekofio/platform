@@ -257,6 +257,11 @@ const HOLDS: [&str; 2] = [
 async fn an_append_does_not_wait_for_ever(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
+    let lock_timeout = || {
+        sqlx::query_scalar::<_, String>("select current_setting('lock_timeout')")
+            .fetch_one(&gateway)
+    };
+    let before = lock_timeout().await.unwrap();
     append(&gateway).await;
 
     for hold in HOLDS {
@@ -273,9 +278,5 @@ async fn an_append_does_not_wait_for_ever(pool: PgPool) {
     }
     assert_eq!(append(&gateway).await.sequence, 1);
     // The limit ends with the append's own transaction.
-    let left: String = sqlx::query_scalar("select current_setting('lock_timeout')")
-        .fetch_one(&gateway)
-        .await
-        .unwrap();
-    assert_eq!(left, "0");
+    assert_eq!(lock_timeout().await.unwrap(), before);
 }
