@@ -8,7 +8,7 @@ use common::audit::{
     AS_GATEWAY, AS_STEWARD, append, assert_sound, count, rehash, sessions, try_append,
 };
 use common::{migrate, run, session};
-use geekofio_audit::{AuditError, Entry, Head};
+use geekofio_audit::{Anchor, AuditError, Entry, Head};
 use geekofio_store::{StoreError, audit};
 use sqlx::PgPool;
 
@@ -23,6 +23,10 @@ async fn grow(pool: &PgPool, log: &mut Vec<Entry>, to: usize) {
 
 fn at(log: &[Entry], count: usize) -> Head {
     Head::of(log[..count].last()).unwrap()
+}
+
+fn anchor(head: Head) -> Anchor {
+    Anchor::new(head).unwrap()
 }
 
 async fn owner_may_edit(pool: &PgPool) {
@@ -56,13 +60,14 @@ fn assert_rewritten(result: &Result<Head, StoreError>, at: u64) {
 async fn every_older_head_is_a_prefix_of_the_log(pool: PgPool) {
     migrate(&pool).await;
     let empty = audit::head(&pool).await.unwrap();
-    assert_eq!(audit::verify_from(&pool, &empty).await.unwrap(), empty);
+    let never = Anchor::never_anchored();
+    assert_eq!(audit::verify_from(&pool, &never).await.unwrap(), empty);
 
     let mut log = Vec::new();
-    let mut taken = vec![empty];
+    let mut taken = vec![never];
     for count in [1, 3, 7, 12] {
         grow(&pool, &mut log, count).await;
-        taken.push(audit::head(&pool).await.unwrap());
+        taken.push(anchor(audit::head(&pool).await.unwrap()));
     }
     grow(&pool, &mut log, 15).await;
     let current = assert_sound(&pool).await;
@@ -71,7 +76,7 @@ async fn every_older_head_is_a_prefix_of_the_log(pool: PgPool) {
         let reader = session(&pool, setup).await;
         for anchored in &taken {
             let head = audit::verify_from(&reader, anchored).await.unwrap();
-            assert_eq!(head, current, "{setup}, {}", anchored.count);
+            assert_eq!(head, current, "{setup}, {anchored:?}");
         }
     }
 }
@@ -83,7 +88,11 @@ async fn a_log_longer_than_a_page_is_read_to_its_end(pool: PgPool) {
     grow(&pool, &mut log, LONG).await;
     let current = assert_sound(&pool).await;
     for count in [0, 255, 256, 257, 512, 513, LONG] {
-        let head = audit::verify_from(&pool, &at(&log, count)).await.unwrap();
+        let anchored = match count {
+            0 => Anchor::never_anchored(),
+            _ => anchor(at(&log, count)),
+        };
+        let head = audit::verify_from(&pool, &anchored).await.unwrap();
         assert_eq!(head, current, "{count}");
     }
     // A log that ends where a page does.
@@ -93,7 +102,9 @@ async fn a_log_longer_than_a_page_is_read_to_its_end(pool: PgPool) {
         "delete from geekofio.audit_entry where sequence >= 512",
     )
     .await;
-    let head = audit::verify_from(&pool, &at(&log, 3)).await.unwrap();
+    let head = audit::verify_from(&pool, &anchor(at(&log, 3)))
+        .await
+        .unwrap();
     assert_eq!(head, at(&log, 512));
 
     // Damage on a later page is found.
@@ -102,7 +113,7 @@ async fn a_log_longer_than_a_page_is_read_to_its_end(pool: PgPool) {
         "update geekofio.audit_entry set action = 'other' where sequence = 500",
     )
     .await;
-    let refused = audit::verify_from(&pool, &at(&log, 3)).await;
+    let refused = audit::verify_from(&pool, &anchor(at(&log, 3))).await;
     assert!(
         matches!(
             refused,
@@ -122,7 +133,10 @@ async fn a_rewritten_history_passes_every_check_but_the_older_head(pool: PgPool)
     let anchored = audit::head(&pool).await.unwrap();
     grow(&pool, &mut log, 9).await;
     let current = assert_sound(&pool).await;
-    assert_eq!(audit::verify_from(&pool, &anchored).await.unwrap(), current);
+    assert_eq!(
+        audit::verify_from(&pool, &anchor(anchored)).await.unwrap(),
+        current
+    );
 
     owner_may_edit(&pool).await;
     let done = sqlx::query("update geekofio.audit_entry set action = 'other' where sequence = 2")
@@ -138,7 +152,7 @@ async fn a_rewritten_history_passes_every_check_but_the_older_head(pool: PgPool)
     let own = assert_sound(&pool).await;
     assert_eq!(own.count, 9);
     assert_ne!(own, current);
-    assert_rewritten(&audit::verify_from(&pool, &anchored).await, 5);
+    assert_rewritten(&audit::verify_from(&pool, &anchor(anchored)).await, 5);
 }
 
 #[sqlx::test(migrations = false)]
@@ -157,7 +171,7 @@ async fn a_tail_cut_and_appended_again_does_not_match_the_older_head(pool: PgPoo
     )
     .await;
     owner_is_done(&pool).await;
-    let refused = audit::verify_from(&pool, &anchored).await;
+    let refused = audit::verify_from(&pool, &anchor(anchored)).await;
     assert!(
         matches!(
             refused,
@@ -175,9 +189,11 @@ async fn a_tail_cut_and_appended_again_does_not_match_the_older_head(pool: PgPoo
     }
     let own = assert_sound(&pool).await;
     assert_eq!(own.count, 12);
-    let head = audit::verify_from(&pool, &before_the_cut).await.unwrap();
+    let head = audit::verify_from(&pool, &anchor(before_the_cut))
+        .await
+        .unwrap();
     assert_eq!(head, own);
-    assert_rewritten(&audit::verify_from(&pool, &anchored).await, 7);
+    assert_rewritten(&audit::verify_from(&pool, &anchor(anchored)).await, 7);
 }
 
 #[sqlx::test(migrations = false)]
@@ -210,7 +226,7 @@ async fn a_row_that_cannot_be_read_back_is_never_passed_over(pool: PgPool) {
     ] {
         run(&pool, "alter table geekofio.audit_entry drop constraint if exists audit_entry_time_after_1970").await;
         run(&pool, change).await;
-        let refused = audit::verify_from(&pool, &anchored).await;
+        let refused = audit::verify_from(&pool, &anchor(anchored)).await;
         match (&refused, expected) {
             (Err(StoreError::Audit(found)), Some(expected)) => assert_eq!(*found, expected),
             (
@@ -229,7 +245,7 @@ async fn a_row_that_cannot_be_read_back_is_never_passed_over(pool: PgPool) {
         )
         .await;
         assert_eq!(
-            audit::verify_from(&pool, &anchored).await.unwrap(),
+            audit::verify_from(&pool, &anchor(anchored)).await.unwrap(),
             anchored
         );
     }
@@ -246,7 +262,7 @@ async fn a_row_that_cannot_be_read_back_is_never_passed_over(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
-        let refused = audit::verify_from(&pool, &anchored).await;
+        let refused = audit::verify_from(&pool, &anchor(anchored)).await;
         assert!(
             matches!(
                 refused,
@@ -261,27 +277,6 @@ async fn a_row_that_cannot_be_read_back_is_never_passed_over(pool: PgPool) {
         )
         .await;
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_bad_anchor_is_refused(pool: PgPool) {
-    migrate(&pool).await;
-    append(&pool).await;
-    let refused = audit::verify_from(
-        &pool,
-        &Head {
-            count: 0,
-            hash: [1; 32],
-        },
-    )
-    .await;
-    assert!(
-        matches!(
-            refused,
-            Err(StoreError::Audit(AuditError::EmptyAnchorWithHash))
-        ),
-        "{refused:?}"
-    );
 }
 
 /// The reader stops at entry 300, on the second page, until the lock is let go.
@@ -311,7 +306,7 @@ async fn entries_appended_during_a_check_are_not_part_of_it(pool: PgPool) {
     let holder = sessions(&pool, 1, "select 1").await;
     run(&holder, "select pg_advisory_lock(42)").await;
     let reader = session(&pool, AS_GATEWAY).await;
-    let check = tokio::spawn(async move { audit::verify_from(&reader, &anchored).await });
+    let check = tokio::spawn(async move { audit::verify_from(&reader, &anchor(anchored)).await });
 
     let waiting = async {
         loop {

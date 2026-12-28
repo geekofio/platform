@@ -28,8 +28,8 @@ pub enum AuditError {
     HeadMismatch { sequence: u64 },
     #[error("no anchored head was given")]
     NoAnchor,
-    #[error("an anchored head counts no entries and has a hash")]
-    EmptyAnchorWithHash,
+    #[error("a head of no entries cannot anchor a log")]
+    EmptyAnchor,
     #[error("the anchored head of {count} entries follows one of {after}")]
     AnchorOutOfOrder { count: u64, after: u64 },
     #[error("two anchored heads of {count} entries have different hashes")]

@@ -5,7 +5,7 @@ mod row;
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use geekofio_audit::{AuditError, Entry, Head, Verifier};
+use geekofio_audit::{Anchor, AuditError, Entry, Head, Verifier};
 use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::{PgExecutor, PgPool};
 
@@ -179,7 +179,7 @@ pub async fn verify(pool: &PgPool, expected: &Head) -> Result<(), StoreError> {
 
 /// Checks that the stored log is sound and begins with the one `anchored` names, and returns
 /// its head, to be anchored next. Entries appended during the check are not part of it.
-pub async fn verify_from(pool: &PgPool, anchored: &Head) -> Result<Head, StoreError> {
+pub async fn verify_from(pool: &PgPool, anchored: &Anchor) -> Result<Head, StoreError> {
     let mut verifier = Verifier::new(anchored)?;
     let mut transaction = pool.begin_with(BEGIN_PAGES).await?;
     sqlx::query(DECLARE).execute(&mut *transaction).await?;

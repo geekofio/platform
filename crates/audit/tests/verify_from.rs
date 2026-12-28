@@ -2,8 +2,8 @@ mod common;
 
 use common::{chain, head};
 use geekofio_audit::{
-    AuditError, ContextValue, Entry, Head, Outcome, ReasonCode, Verifier, verify, verify_from,
-    verify_from_all,
+    Anchor, AuditError, ContextValue, Entry, Head, Outcome, ReasonCode, Verifier, verify,
+    verify_from, verify_from_all,
 };
 
 const ZERO: [u8; 32] = [0; 32];
@@ -17,6 +17,15 @@ fn at(entries: &[Entry], count: usize) -> Head {
     head(&entries[..count])
 }
 
+/// The empty head has to be asked for by name.
+fn anchor(head: Head) -> Anchor {
+    if head == EMPTY {
+        Anchor::never_anchored()
+    } else {
+        Anchor::new(head).unwrap()
+    }
+}
+
 fn stream(mut verifier: Verifier, entries: &[Entry]) -> Result<Head, AuditError> {
     // Errors are ignored here so that `finish` has to remember them.
     for entry in entries {
@@ -27,10 +36,11 @@ fn stream(mut verifier: Verifier, entries: &[Entry]) -> Result<Head, AuditError>
 
 /// All three forms give one answer.
 fn check(entries: &[Entry], anchored: &Head) -> Result<Head, AuditError> {
-    let answer = verify_from(entries, anchored);
-    assert_eq!(verify_from_all(entries, &[*anchored]), answer);
+    let anchored = anchor(*anchored);
+    let answer = verify_from(entries, &anchored);
+    assert_eq!(verify_from_all(entries, &[anchored]), answer);
     assert_eq!(
-        Verifier::new(anchored).and_then(|v| Ok(stream(v, entries))?),
+        Verifier::new(&anchored).and_then(|v| Ok(stream(v, entries))?),
         answer
     );
     answer
@@ -269,24 +279,22 @@ fn an_anchor_at_every_length_is_compared() {
 }
 
 #[test]
-fn an_empty_anchor_must_have_the_zero_hash() {
-    let entries = chain(3);
-    assert_eq!(check(&entries, &EMPTY), Ok(head(&entries)));
-    for byte in [0, 31] {
-        let mut hash = ZERO;
-        hash[byte] = 1;
-        let anchored = Head { count: 0, hash };
-        for log in [&entries[..], &[]] {
-            assert_eq!(check(log, &anchored), Err(AuditError::EmptyAnchorWithHash));
-        }
+fn a_head_of_no_entries_is_not_an_anchor() {
+    for hash in [ZERO, [1; 32]] {
+        let empty = Head { count: 0, hash };
+        assert_eq!(Anchor::new(empty), Err(AuditError::EmptyAnchor));
     }
+    assert_eq!(
+        Anchor::new(Head::of(None).unwrap()),
+        Err(AuditError::EmptyAnchor)
+    );
 }
 
 #[test]
 fn several_heads_are_checked_in_one_pass() {
     let entries = chain(15);
     let [three, seven, twelve] = [3, 7, 12].map(|count| at(&entries, count));
-    let all = [EMPTY, EMPTY, three, three, seven, twelve];
+    let all = [EMPTY, three, three, seven, twelve].map(anchor);
     assert_eq!(verify_from_all(&entries, &all), Ok(head(&entries)));
     let verifier = Verifier::with_anchors(&all).unwrap();
     assert_eq!(stream(verifier, &entries), Ok(head(&entries)));
@@ -296,19 +304,19 @@ fn several_heads_are_checked_in_one_pass() {
         let mut anchored = [three, seven, twelve];
         anchored[position].hash[0] ^= 1;
         assert_eq!(
-            verify_from_all(&entries, &anchored),
+            verify_from_all(&entries, &anchored.map(anchor)),
             Err(AuditError::Rewritten { sequence })
         );
     }
     assert_eq!(
-        verify_from_all(&entries[..11], &[three, seven, twelve]),
+        verify_from_all(&entries[..11], &[three, seven, twelve].map(anchor)),
         Err(AuditError::Truncated {
             sequence: 11,
             anchored: 12
         })
     );
     assert_eq!(
-        verify_from_all(&entries[..5], &[three, seven, twelve]),
+        verify_from_all(&entries[..5], &[three, seven, twelve].map(anchor)),
         Err(AuditError::Truncated {
             sequence: 5,
             anchored: 7
@@ -320,7 +328,10 @@ fn several_heads_are_checked_in_one_pass() {
 fn a_bad_list_of_heads_is_rejected() {
     let entries = chain(5);
     let [two, four] = [2, 4].map(|count| at(&entries, count));
-    assert_eq!(verify_from_all(&entries, &[two, four]), Ok(head(&entries)));
+    for good in [vec![two, four], vec![EMPTY, two, four]] {
+        let good: Vec<Anchor> = good.into_iter().map(anchor).collect();
+        assert_eq!(verify_from_all(&entries, &good), Ok(head(&entries)));
+    }
     let out_of_order = |count, after| AuditError::AnchorOutOfOrder { count, after };
     let other = Head {
         hash: [7; 32],
@@ -339,17 +350,10 @@ fn a_bad_list_of_heads_is_rejected() {
             vec![other, two],
             AuditError::ConflictingAnchors { count: 2 },
         ),
-        (
-            vec![
-                EMPTY,
-                Head {
-                    count: 0,
-                    hash: [7; 32],
-                },
-            ],
-            AuditError::EmptyAnchorWithHash,
-        ),
+        (vec![EMPTY, EMPTY], out_of_order(0, 0)),
+        (vec![EMPTY, two, EMPTY], out_of_order(0, 2)),
     ] {
+        let anchored: Vec<Anchor> = anchored.into_iter().map(anchor).collect();
         assert_eq!(verify_from_all(&entries, &anchored), Err(expected.clone()));
         assert_eq!(Verifier::with_anchors(&anchored).err(), Some(expected));
     }
@@ -359,7 +363,7 @@ fn a_bad_list_of_heads_is_rejected() {
 fn a_verifier_that_has_failed_stays_failed() {
     let entries = chain(3);
     let anchored = at(&entries, 2);
-    let mut verifier = Verifier::new(&anchored).unwrap();
+    let mut verifier = Verifier::new(&anchor(anchored)).unwrap();
     verifier.push(&entries[0]).unwrap();
     let refused = Err(wrong(1, 2));
     assert_eq!(verifier.push(&entries[2]), refused);

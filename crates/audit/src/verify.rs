@@ -33,6 +33,28 @@ impl Head {
     }
 }
 
+/// A head that a later log must begin with. No ordinary anchor is empty, so a [`Head`] of
+/// no entries cannot stand in for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor(Head);
+
+impl Anchor {
+    /// Refuses a head that counts no entries.
+    pub fn new(head: Head) -> Result<Self, AuditError> {
+        if head.count == 0 {
+            return Err(AuditError::EmptyAnchor);
+        }
+        Ok(Self(head))
+    }
+
+    /// For a log that has never been anchored. It proves nothing about history: do not use
+    /// it when a stored head is missing or unreadable.
+    #[must_use]
+    pub const fn never_anchored() -> Self {
+        Self(Chain::EMPTY.0)
+    }
+}
+
 /// Checks that `entries` is the whole log that `expected` names, unaltered and in order.
 pub fn verify(entries: &[Entry], expected: &Head) -> Result<(), AuditError> {
     let mut chain = Chain::EMPTY;
@@ -58,12 +80,12 @@ pub fn verify(entries: &[Entry], expected: &Head) -> Result<(), AuditError> {
 
 /// Checks that `entries` is a sound log that begins with the one `anchored` names, and
 /// returns its head, to be anchored next.
-pub fn verify_from(entries: &[Entry], anchored: &Head) -> Result<Head, AuditError> {
+pub fn verify_from(entries: &[Entry], anchored: &Anchor) -> Result<Head, AuditError> {
     Verifier::new(anchored)?.run(entries)
 }
 
 /// [`verify_from`] for heads taken at several times, oldest first.
-pub fn verify_from_all(entries: &[Entry], anchored: &[Head]) -> Result<Head, AuditError> {
+pub fn verify_from_all(entries: &[Entry], anchored: &[Anchor]) -> Result<Head, AuditError> {
     Verifier::with_anchors(anchored)?.run(entries)
 }
 
@@ -79,21 +101,19 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    pub fn new(anchored: &Head) -> Result<Self, AuditError> {
+    pub fn new(anchored: &Anchor) -> Result<Self, AuditError> {
         Self::with_anchors(std::slice::from_ref(anchored))
     }
 
-    /// `anchored` must hold at least one head, with counts that never go down.
-    pub fn with_anchors(anchored: &[Head]) -> Result<Self, AuditError> {
+    /// `anchored` must hold at least one anchor, with counts that never go down.
+    /// [`Anchor::never_anchored`] may only be the first.
+    pub fn with_anchors(anchored: &[Anchor]) -> Result<Self, AuditError> {
         if anchored.is_empty() {
             return Err(AuditError::NoAnchor);
         }
         let mut earlier = Chain::EMPTY.0;
-        for head in anchored {
-            if head.count == 0 && head.hash != Chain::EMPTY.0.hash {
-                return Err(AuditError::EmptyAnchorWithHash);
-            }
-            if head.count < earlier.count {
+        for (position, Anchor(head)) in anchored.iter().enumerate() {
+            if head.count < earlier.count || (position > 0 && head.count == 0) {
                 return Err(AuditError::AnchorOutOfOrder {
                     count: head.count,
                     after: earlier.count,
@@ -107,7 +127,11 @@ impl Verifier {
         Ok(Self {
             chain: Chain::EMPTY,
             // Every log begins with the empty one.
-            pending: anchored.iter().copied().filter(|h| h.count > 0).collect(),
+            pending: anchored
+                .iter()
+                .map(|anchor| anchor.0)
+                .filter(|head| head.count > 0)
+                .collect(),
             failed: None,
         })
     }

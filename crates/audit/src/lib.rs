@@ -25,4 +25,4 @@ pub use context::ContextValue;
 pub use entry::Entry;
 pub use error::AuditError;
 pub use outcome::{Outcome, ReasonCode};
-pub use verify::{Head, Verifier, verify, verify_from, verify_from_all};
+pub use verify::{Anchor, Head, Verifier, verify, verify_from, verify_from_all};
