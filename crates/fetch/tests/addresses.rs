@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use common::ranges::{PUBLIC, REFUSED, ip};
-use common::{HOSTS, Server, client, config, hooked, ok, resolving, unrouted};
+use common::{Chain, HOSTS, Server, client, config, hooked, ok, resolving, unrouted};
 use geekofio_fetch::{AddressPolicy, FetchError, Range};
 
 const PUBLIC_V4: &str = "93.184.215.14";
@@ -242,6 +242,39 @@ async fn certificates_are_verified_against_the_host_name() {
     assert_eq!(client.get("https://a.test/").await, tls_failed);
     assert!(misnamed.seen().is_empty());
     assert!(client.get("https://b.test/robots.txt").await.is_ok());
+}
+
+#[tokio::test]
+async fn what_the_bundle_trusts() {
+    let tls_failed = Err(FetchError::Tls("a.test".into()));
+    let other = Server::start(|_| ok("page")).await;
+    for (chain, accepted) in [
+        (Chain::Expired, false),
+        (Chain::ExpiredAuthority, true),
+        (Chain::SelfSigned, true),
+        (Chain::LeafAsAuthority, true),
+    ] {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let server = Server::presenting(chain, address, &HOSTS, |_| ok("page"))
+            .await
+            .unwrap();
+        let port = server.port;
+        for (root, expected) in [(&server.root, accepted), (&other.root, false)] {
+            let client = hooked(
+                config(),
+                AddressPolicy::public(),
+                vec![root.clone()],
+                |_, _| vec![ip(PUBLIC_V4)],
+                move |_| SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            );
+            let result = client.get("https://a.test/robots.txt").await;
+            if expected {
+                assert!(result.is_ok(), "{}: {result:?}", chain as u8);
+            } else {
+                assert_eq!(result, tls_failed, "{}", chain as u8);
+            }
+        }
+    }
 }
 
 #[tokio::test]

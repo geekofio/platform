@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use geekofio_fetch::{AddressPolicy, Config, FetchError, Fetcher, Page, TestHooks};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, date_time_ymd};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
@@ -86,6 +86,18 @@ pub struct Server {
     load: Arc<Mutex<Load>>,
 }
 
+/// What the server's certificate is, and what `root` holds to trust it.
+#[derive(Clone, Copy)]
+pub enum Chain {
+    Issued,
+    Expired,
+    ExpiredAuthority,
+    /// `root` is the server's own certificate, which is not a CA.
+    SelfSigned,
+    /// `root` signs the server's certificate without being a CA.
+    LeafAsAuthority,
+}
+
 type Handler = dyn Fn(&Seen) -> Reply + Send + Sync;
 
 impl Server {
@@ -119,17 +131,40 @@ impl Server {
         names: &[&str],
         handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::presenting(Chain::Issued, address, names, handler).await
+    }
+
+    pub async fn presenting(
+        chain: Chain,
+        address: SocketAddr,
+        names: &[&str],
+        handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let past = date_time_ymd(2020, 1, 1);
         let mut authority = CertificateParams::new(Vec::new()).unwrap();
         authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        if let Chain::LeafAsAuthority = chain {
+            authority.is_ca = IsCa::NoCa;
+        }
+        if let Chain::ExpiredAuthority = chain {
+            authority.not_after = past;
+        }
         let authority_key = KeyPair::generate().unwrap();
-        let root = authority.self_signed(&authority_key).unwrap().pem();
+        let mut root = authority.self_signed(&authority_key).unwrap().pem();
         let issuer = Issuer::new(authority, authority_key);
         let key = KeyPair::generate().unwrap();
         let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-        let leaf = CertificateParams::new(names)
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap();
+        let mut leaf = CertificateParams::new(names).unwrap();
+        if let Chain::Expired = chain {
+            leaf.not_after = past;
+        }
+        let leaf = if let Chain::SelfSigned = chain {
+            let leaf = leaf.self_signed(&key).unwrap();
+            root = leaf.pem();
+            leaf
+        } else {
+            leaf.signed_by(&key, &issuer).unwrap()
+        };
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let tls = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
