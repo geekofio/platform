@@ -141,6 +141,38 @@ async fn waiting_out_an_interval_holds_no_shared_slot() {
     waiting.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_interval_counts_from_when_the_shared_slot_is_held() {
+    let server = Server::start(|seen| {
+        let delay = if seen.host == "b.test" { 1500 } else { 0 };
+        let headers = [("content-type", "text/plain")];
+        Reply::After(
+            Duration::from_millis(delay),
+            common::response(200, &headers, b"x"),
+        )
+    })
+    .await;
+    let interval = Duration::from_millis(500);
+    let mut config = config();
+    config.min_host_interval = interval;
+    config.max_concurrent = 1;
+    let client = Arc::new(client(&server, config));
+    let holder = client.clone();
+    let slow = tokio::spawn(async move {
+        all(&holder, vec!["https://b.test/robots.txt".into()]).await;
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let queued = (0..2).map(|_| "https://a.test/robots.txt".into());
+    all(&client, queued.collect()).await;
+    slow.await.unwrap();
+
+    let seen = server.seen();
+    let a: Vec<_> = seen.iter().filter(|seen| seen.host == "a.test").collect();
+    assert_eq!(a.len(), 2);
+    let gap = a[1].at - a[0].at;
+    assert!(gap >= interval / 2, "{gap:?}");
+}
+
 /// The first page request gets `status` with `retry_after`, later ones succeed.
 async fn refusing_once(status: u16, retry_after: Option<String>) -> (Server, Client) {
     let count = AtomicUsize::new(0);
