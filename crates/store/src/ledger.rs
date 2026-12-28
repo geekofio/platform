@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sqlx::PgPool;
 use sqlx::postgres::types::PgInterval;
 
-/// Why the ledger could not do what was asked. Nothing was written.
+/// Why a call failed. After `Database` a write may or may not have happened: read before a retry.
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
     #[error("the account does not hold enough")]
