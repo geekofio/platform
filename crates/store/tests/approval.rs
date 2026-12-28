@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use common::approval::*;
 use common::charter::charter_engine;
-use common::{DAY, migrate, near, session};
+use common::{DAY, migrate, near, run, session};
 use geekofio_gateway::cedar_policy::Entities;
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::StoreError;
@@ -326,4 +326,48 @@ async fn a_wait_that_is_over_at_once_or_does_not_fit_is_refused(pool: PgPool) {
     assert!(matches!(empty, Err(StoreError::Database(_))), "{empty:?}");
 
     assert_happy_path(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn writes_wait_for_the_disk_when_the_session_would_not(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "create table public.seen (name text, setting text);
+         grant insert on public.seen to public;
+         create function public.note() returns trigger language plpgsql as $$
+         begin
+             insert into public.seen
+             values (tg_table_name, pg_catalog.current_setting('synchronous_commit'));
+             return new;
+         end $$;
+         create trigger note after insert on geekofio.approval_request
+           for each row execute function public.note();
+         create trigger note after insert on geekofio.approval_decision
+           for each row execute function public.note();
+         create trigger note after insert on geekofio.approval_use
+           for each row execute function public.note()",
+    )
+    .await;
+    let lax = session(&pool, "set synchronous_commit = off").await;
+    let action = publish();
+
+    let id = file(&lax, &action).await;
+    answer(&lax, id, true).await;
+    let outcome = claim(&lax, id, &action).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+
+    let seen: Vec<(String, String)> = sqlx::query_as("select name, setting from public.seen")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let on = |name: &str| (name.to_owned(), "on".to_owned());
+    assert_eq!(
+        seen,
+        [
+            on("approval_request"),
+            on("approval_decision"),
+            on("approval_use")
+        ]
+    );
 }

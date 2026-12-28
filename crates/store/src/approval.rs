@@ -7,7 +7,7 @@ mod pending;
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::StoreError;
 use crate::time::interval;
@@ -98,6 +98,15 @@ const EXPIRED: &str = "
      where r.id operator(pg_catalog.=) $1
 ";
 
+// A commit that returns before it is on disk can be lost, and with it the record of a use.
+async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("set local synchronous_commit = on")
+        .execute(&mut *transaction)
+        .await?;
+    Ok(transaction)
+}
+
 /// Files a request that the steward has `wait` to decide and the gateway to claim. `wait`
 /// is at most `MAX_WAIT`.
 pub async fn request(
@@ -110,6 +119,7 @@ pub async fn request(
     }
     let request = proposal.render()?;
     let digest = request.digest();
+    let mut transaction = begin(pool).await?;
     let id = sqlx::query_scalar(REQUEST)
         .bind(&request.chain)
         .bind(&request.action)
@@ -117,8 +127,9 @@ pub async fn request(
         .bind(request.context.to_string())
         .bind(&digest[..])
         .bind(interval(wait)?)
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await?;
+    transaction.commit().await?;
     Ok(RequestId(id))
 }
 
@@ -129,7 +140,7 @@ pub async fn decide(
     approved: bool,
     digest: &[u8; 32],
 ) -> Result<(), StoreError> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = begin(pool).await?;
     let row: Option<StoredRow> = sqlx::query_as(STORED)
         .bind(id.0)
         .fetch_optional(&mut *transaction)
@@ -192,7 +203,7 @@ async fn try_claim(
     proposal: &Proposal<'_>,
 ) -> Result<Claim, StoreError> {
     let wanted = proposal.render()?.digest();
-    let mut transaction = pool.begin().await?;
+    let mut transaction = begin(pool).await?;
     let row: Option<Row> = sqlx::query_as(LOOK_UP)
         .bind(id.0)
         .fetch_optional(&mut *transaction)
