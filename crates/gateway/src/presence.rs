@@ -4,7 +4,7 @@ use cedar_policy::{Context, Entities, EntityUid, EvalResult};
 
 use crate::DenyReason;
 
-/// Denies unless every entity reachable from the roots and the context is in the store.
+/// Denies unless every root, context entity and entity reachable from them is in the store.
 // `in` and `has` are false for an absent entity, with no error, so a forbid can silently miss.
 pub(crate) fn require_present(
     entities: &Entities,

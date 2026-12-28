@@ -1,8 +1,10 @@
+use std::collections::{BTreeSet, HashSet};
 use std::str::FromStr;
 use std::time::SystemTime;
 
 use cedar_policy::{
-    Authorizer, Context, Entities, EntityUid, PolicySet, Request, Schema, ValidationMode, Validator,
+    Authorizer, Context, Entities, EntityUid, Policy, PolicySet, Request, Schema, ValidationMode,
+    Validator,
 };
 
 use crate::presence::require_present;
@@ -16,7 +18,8 @@ pub struct ActionRequest<'a> {
     pub action: &'a EntityUid,
     pub resource: &'a EntityUid,
     pub context: &'a Context,
-    /// Must hold `chain`, `resource` and every entity they or `context` lead to, actions aside.
+    /// Must hold `chain`, `resource`, every entity the policies name and every entity
+    /// any of those or `context` lead to, actions aside.
     pub entities: &'a Entities,
     pub now: SystemTime,
     pub lease_expires_at: SystemTime,
@@ -26,6 +29,7 @@ pub struct Engine {
     schema: Schema,
     permitted: PolicySet,
     autonomous: PolicySet,
+    literals: BTreeSet<EntityUid>,
     authorizer: Authorizer,
 }
 
@@ -37,10 +41,12 @@ impl Engine {
         let validator = Validator::new(schema.clone());
         let permitted = load(&validator, PolicySetName::Permitted, permitted)?;
         let autonomous = load(&validator, PolicySetName::Autonomous, autonomous)?;
+        let literals = entity_literals(&schema, [&permitted, &autonomous]);
         Ok(Self {
             schema,
             permitted,
             autonomous,
+            literals,
             authorizer: Authorizer::new(),
         })
     }
@@ -89,7 +95,11 @@ impl Engine {
                 },
             )?;
 
-        let roots = request.chain.iter().chain([request.resource]);
+        let roots = request
+            .chain
+            .iter()
+            .chain([request.resource])
+            .chain(&self.literals);
         require_present(&entities, request.context, roots.cloned())?;
 
         let mut refused = None;
@@ -149,6 +159,16 @@ impl Engine {
         }
         Ok(response.decision() == cedar_policy::Decision::Allow)
     }
+}
+
+/// Every entity the policies name, in a scope or a condition, apart from the schema's actions.
+fn entity_literals(schema: &Schema, sets: [&PolicySet; 2]) -> BTreeSet<EntityUid> {
+    let actions: HashSet<&EntityUid> = schema.actions().collect();
+    sets.into_iter()
+        .flat_map(PolicySet::policies)
+        .flat_map(Policy::entity_literals)
+        .filter(|uid| !actions.contains(uid))
+        .collect()
 }
 
 fn load(validator: &Validator, set: PolicySetName, source: &str) -> Result<PolicySet, EngineError> {
