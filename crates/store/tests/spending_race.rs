@@ -6,7 +6,7 @@
 mod books;
 mod common;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use books::*;
 use common::code;
@@ -212,4 +212,45 @@ async fn a_second_cap_waits_for_the_first_before_it_takes_an_id(pool: PgPool) {
             .unwrap();
     let in_force = ledger::spending(&books.gateway).await.unwrap().cap;
     assert_eq!((latest, in_force), (20, 20));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_cost_and_a_cap_give_up_on_a_lock_that_is_held(pool: PgPool) {
+    let books = two_spenders(pool).await;
+    cap(&books, 100).await;
+    // One connection each, so a setting that outlived its transaction would show.
+    let spender = pool_of(&books.owner, AS_GATEWAY, 1).await;
+    let steward = pool_of(&books.owner, AS_STEWARD, 1).await;
+
+    let mut holder = books.gateway.begin().await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(insert("cost", "root", "cost", "1")))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let waits = async {
+        tokio::join!(
+            ledger::record_cost(&spender, "other", cents(1), ""),
+            ledger::set_cap(&steward, cents(1)),
+        )
+    };
+    let (cost, lowered) = tokio::time::timeout(Duration::from_secs(20), waits)
+        .await
+        .expect("both waits end");
+    assert!(matches!(cost, Err(LedgerError::Busy)), "{cost:?}");
+    assert!(matches!(lowered, Err(LedgerError::Busy)), "{lowered:?}");
+    holder.commit().await.unwrap();
+
+    let spending = ledger::spending(&books.gateway).await.unwrap();
+    assert_eq!((spending.cap, spending.spent), (100, 1));
+    for pool in [&spender, &steward] {
+        let left: String = sqlx::query_scalar("show lock_timeout")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(left, "0");
+    }
+    ledger::record_cost(&spender, "other", cents(1), "")
+        .await
+        .unwrap();
+    ledger::set_cap(&steward, cents(1)).await.unwrap();
 }

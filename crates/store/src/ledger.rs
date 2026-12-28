@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres};
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::{durable, time};
 
@@ -27,14 +27,19 @@ pub enum LedgerError {
     NoCap,
     #[error("the month being spent does not fit the database's clock")]
     Time,
+    #[error("another transaction held the ledger for too long")]
+    Busy,
     #[error("the database refused or could not be reached: {0}")]
     Database(#[source] sqlx::Error),
 }
 
 impl From<sqlx::Error> for LedgerError {
     fn from(error: sqlx::Error) -> Self {
-        let constraint = error.as_database_error().and_then(|e| e.constraint());
-        match constraint {
+        let database = error.as_database_error();
+        if database.and_then(|e| e.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) {
+            return Self::Busy;
+        }
+        match database.and_then(|e| e.constraint()) {
             Some("ledger_account_balance_not_negative") => Self::WouldOverdraw,
             // Through `open_account`, only a parent with no account breaks this.
             Some("ledger_account_follows_the_registry") => Self::UnknownAccount,
@@ -44,6 +49,10 @@ impl From<sqlx::Error> for LedgerError {
         }
     }
 }
+
+// A cost or a cap waits on the month's total, which an open transaction can hold.
+const PATIENCE: &str = "set local lock_timeout = '5s'";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 /// An amount of at least one cent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,7 +201,8 @@ pub async fn record_cost(
     memo: &str,
 ) -> Result<(), LedgerError> {
     let from = Account::Agent(agent);
-    record(pool, "cost", from, Account::Cost, amount, memo).await
+    let query = transfer("cost", from, Account::Cost, amount, memo);
+    write_or_give_up(pool, query).await
 }
 
 /// Records simulated pay out of an agent's budget. It is never revenue.
@@ -227,7 +237,7 @@ pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerE
 
 /// Caps each month's cost from now on. The pool must hold the steward's role.
 pub async fn set_cap(pool: &PgPool, cap: Cents) -> Result<(), LedgerError> {
-    write(pool, sqlx::query(SET_CAP).bind(cap.get())).await
+    write_or_give_up(pool, sqlx::query(SET_CAP).bind(cap.get())).await
 }
 
 /// The cap in force and the current month's cost. It is an error if no cap is set.
@@ -250,22 +260,48 @@ async fn record(
     amount: Cents,
     memo: &str,
 ) -> Result<(), LedgerError> {
+    write(pool, transfer(kind, from, to, amount, memo)).await
+}
+
+fn transfer<'a>(
+    kind: &'a str,
+    from: Account<'a>,
+    to: Account<'a>,
+    amount: Cents,
+    memo: &'a str,
+) -> Query<'a, Postgres, PgArguments> {
     let (from_kind, from_uid) = from.key();
     let (to_kind, to_uid) = to.key();
-    let query = sqlx::query(RECORD)
+    sqlx::query(RECORD)
         .bind(kind)
         .bind(from_kind)
         .bind(from_uid)
         .bind(to_kind)
         .bind(to_uid)
         .bind(amount.get())
-        .bind(memo);
-    write(pool, query).await
+        .bind(memo)
 }
 
 /// Runs one insert durably. One that selected no account wrote nothing.
 async fn write(pool: &PgPool, query: Query<'_, Postgres, PgArguments>) -> Result<(), LedgerError> {
+    let transaction = durable::begin(pool).await?;
+    finish(transaction, query).await
+}
+
+/// `write`, with an end to the wait for a lock.
+async fn write_or_give_up(
+    pool: &PgPool,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<(), LedgerError> {
     let mut transaction = durable::begin(pool).await?;
+    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
+    finish(transaction, query).await
+}
+
+async fn finish(
+    mut transaction: Transaction<'_, Postgres>,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<(), LedgerError> {
     if query.execute(&mut *transaction).await?.rows_affected() != 1 {
         return Err(LedgerError::UnknownAccount);
     }
