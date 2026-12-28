@@ -62,6 +62,8 @@ impl Engine {
         })
     }
 
+    /// Context JSON an agent supplied must have been read by [`crate::context_from_json`].
+    /// Cedar runs an extension call while it builds a context, and that cannot be seen here.
     pub fn decide(&self, request: &ActionRequest<'_>) -> Decision {
         self.judge(request)
             .unwrap_or_else(|reason| Decision::Deny(*reason))

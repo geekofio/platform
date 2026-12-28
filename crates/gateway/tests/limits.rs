@@ -190,11 +190,36 @@ fn on_a_small_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 
 #[test]
 fn a_hundred_thousand_levels_of_json_are_refused_on_a_small_stack() {
-    let depth = 100_000;
     for shape in SHAPES {
-        let json = format!(r#"{{"v":{}}}"#, shape.json(depth));
-        assert_eq!(on_a_small_stack(|| refusal(&json)), too_deep(depth));
+        let json = format!(r#"{{"v":{}}}"#, shape.json(100_000));
+        let bytes = json.len();
+        assert_eq!(
+            on_a_small_stack(|| refusal(&json)),
+            DenyReason::ContextTooLarge { bytes }
+        );
     }
+}
+
+#[test]
+fn json_as_deep_as_the_size_limit_allows_is_refused_on_a_small_stack() {
+    let depth = 30_000;
+    let json = format!(r#"{{"v":{}}}"#, Shape::Sets.json(depth));
+    assert!(json.len() <= MAX_CONTEXT_BYTES);
+    assert_eq!(on_a_small_stack(|| refusal(&json)), too_deep(depth));
+}
+
+#[test]
+fn a_body_past_the_size_limit_is_refused_for_its_length_however_deep() {
+    let padded = |length: usize| {
+        let json = format!(r#"{{"v":{}}}"#, Shape::Sets.json(100));
+        format!("{json}{}", " ".repeat(length - json.len()))
+    };
+    assert_eq!(refusal(&padded(MAX_CONTEXT_BYTES)), too_deep(100));
+    let bytes = MAX_CONTEXT_BYTES + 1;
+    assert_eq!(
+        refusal(&padded(bytes)),
+        DenyReason::ContextTooLarge { bytes }
+    );
 }
 
 fn nested(shape: Shape, depth: usize) -> Expression {
@@ -246,13 +271,36 @@ fn a_built_value_a_thousand_deep_is_denied_on_a_small_stack() {
 }
 
 #[test]
+fn an_entity_refusal_is_reported_ahead_of_a_lapsed_lease() {
+    let engine = engine(PERMIT_ALL, PERMIT_ALL);
+    let ip = r#"{"__extn":{"fn":"ip","arg":"::1"}}"#.to_owned();
+    for (value, deep) in [(Shape::Sets.json(LIMIT + 1), true), (ip, false)] {
+        let mut case = Case::new(&["a"]);
+        case.lease_expires_at = case.now;
+        with_value(&mut case, "attrs", &value);
+        let uid = case.resource.clone();
+        let expected = match deep {
+            true => DenyReason::EntityTooDeep {
+                uid,
+                depth: LIMIT + 1,
+            },
+            false => DenyReason::EntityExtension {
+                uid,
+                name: "v".to_owned(),
+            },
+        };
+        assert_eq!(case.decide(&engine), deny(expected));
+    }
+}
+
+#[test]
 fn a_limit_is_reported_ahead_of_a_lapsed_lease() {
     let engine = engine(PERMIT_ALL, PERMIT_ALL);
     let mut case = Case::new(&[]);
     case.lease_expires_at = case.now;
     let json = json!({ "v": "x".repeat(MAX_CONTEXT_BYTES) });
     case.context = Context::from_json_value(json, None).unwrap();
-    let bytes = MAX_CONTEXT_BYTES + 2;
+    let bytes = MAX_CONTEXT_BYTES + 3;
     assert_eq!(
         case.decide(&engine),
         deny(DenyReason::ContextTooLarge { bytes })
@@ -271,14 +319,16 @@ fn depth_is_reported_ahead_of_size() {
 
 #[test]
 fn every_part_of_a_built_context_counts_towards_its_size() {
-    // `r`, its record, `key`, the set, two scalars, the entity with its type `A` and id `bb`,
-    // then `p` and its string. 14 bytes and the string.
+    // Two for each value, then names, text, digits and words. `r` and its record are 3,
+    // `key` and its set 5, the numbers 4 and 22, the booleans 6 and 7, the entity with its
+    // type `A` and id `bb` 5, and `p` 3 before its text.
     let context = |pad: usize| {
         let who = json!({ "__entity": { "type": "A", "id": "bb" } });
-        let value = json!({ "r": { "key": [1, true, who] }, "p": "x".repeat(pad) });
+        let key = json!([-1, i64::MIN, true, false, who]);
+        let value = json!({ "r": { "key": key }, "p": "x".repeat(pad) });
         Context::from_json_value(value, None).unwrap()
     };
-    let rest = 14;
+    let rest = 55;
     assert_eq!(check_context(&context(MAX_CONTEXT_BYTES - rest)), Ok(()));
     let bytes = MAX_CONTEXT_BYTES + 1;
     assert_eq!(
@@ -389,4 +439,37 @@ fn a_long_chain_of_groups_is_walked_on_a_small_stack() {
     });
 
     assert_eq!(decision, not_permitted("a"));
+}
+
+#[test]
+fn an_entity_escape_takes_a_type_an_id_and_nothing_else() {
+    let who = r#"{"type":"Agent","id":"a"}"#;
+    for escape in [
+        r#"{"__entity":{"type":"Agent","id":"a","amount":5}}"#.to_owned(),
+        r#"{"__entity":{"type":"Agent"}}"#.to_owned(),
+        r#"{"__entity":{"type":"Agent","name":"a"}}"#.to_owned(),
+        r#"{"__entity":{"type":1,"id":"a"}}"#.to_owned(),
+        r#"{"__entity":{"type":"Agent","id":1}}"#.to_owned(),
+        r#"{"__entity":"Agent"}"#.to_owned(),
+        format!(r#"{{"__entity":{who},"amount":5}}"#),
+    ] {
+        for json in [
+            format!(r#"{{"who":{escape}}}"#),
+            format!(r#"{{"who":[{{"a":{escape}}}]}}"#),
+        ] {
+            let DenyReason::InvalidContext { message } = refusal(&json) else {
+                panic!("{json} was not refused for its escape");
+            };
+            assert!(message.contains("`__entity`"), "{message}");
+            assert!(message.contains("`who`"), "{message}");
+        }
+    }
+    // The context's own keys are held to it too.
+    assert!(matches!(
+        refusal(&format!(r#"{{"__entity":{who}}}"#)),
+        DenyReason::InvalidContext { .. }
+    ));
+    let json = format!(r#"{{"who":{{"__entity":{who}}}}}"#);
+    let context = context_from_json(json.as_bytes()).unwrap();
+    assert!(context.get("who").is_some());
 }

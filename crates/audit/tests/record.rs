@@ -165,7 +165,7 @@ fn past_each_limit() -> [(Context, DenyReason); 2] {
         (
             context(json!({ "v": long })),
             DenyReason::ContextTooLarge {
-                bytes: MAX_CONTEXT_BYTES + 2,
+                bytes: MAX_CONTEXT_BYTES + 3,
             },
         ),
     ]

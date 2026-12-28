@@ -10,9 +10,14 @@ use crate::DenyReason;
 /// a tag. The context record itself does not count.
 pub const MAX_CONTEXT_DEPTH: usize = 32;
 
-/// The most bytes a context may hold.
-// Printing one for the approval queue takes under 7 bytes a byte, within its 1 MiB.
+/// The most bytes of JSON a context is read from, and the most [`check_context`] counts
+/// in one. It counts two for each value, then its names and text, a number's digits and a
+/// boolean's word.
+// The approval queue's column takes at most 15 bytes for each one counted and 32 besides,
+// which at this limit is under its 1 MiB.
 pub const MAX_CONTEXT_BYTES: usize = 64 * 1024;
+
+const BYTES_PER_VALUE: usize = 2;
 
 /// Denies a context that is too deep or too large to work on, or holds an extension value.
 /// Depth is checked first and size second.
@@ -72,8 +77,7 @@ pub(crate) fn check_entities(entities: &Entities) -> Result<(), Box<DenyReason>>
     Ok(())
 }
 
-/// What has been seen so far. `bytes` counts one for each value plus its names and text,
-/// which is never more than its JSON takes.
+/// What has been seen so far, with `bytes` as [`MAX_CONTEXT_BYTES`] counts them.
 #[derive(Default)]
 struct Measure {
     depth: usize,
@@ -93,7 +97,9 @@ impl Measure {
                     let id: &str = uid.eid().as_ref();
                     uid.entity_type().to_string().len() + id.len()
                 }
-                ValueKind::Lit(Literal::Bool(_) | Literal::Long(_)) => 0,
+                ValueKind::Lit(Literal::Bool(true)) => "true".len(),
+                ValueKind::Lit(Literal::Bool(false)) => "false".len(),
+                ValueKind::Lit(Literal::Long(long)) => long.to_string().len(),
                 ValueKind::Set(set) => {
                     self.depth = self.depth.max(level);
                     pending.extend(set.authoritative.iter().map(|item| (item, level + 1)));
@@ -110,7 +116,7 @@ impl Measure {
                     0
                 }
             };
-            self.bytes = self.bytes.saturating_add(text).saturating_add(1);
+            self.bytes = self.bytes.saturating_add(text + BYTES_PER_VALUE);
         }
         extension
     }

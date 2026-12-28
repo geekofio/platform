@@ -235,3 +235,55 @@ fn plain_cedar_takes_the_same_values() {
         );
     }
 }
+
+#[test]
+fn an_extension_call_in_agent_json_is_refused_whatever_it_returns() {
+    let ip = |text| value("ip", text);
+    let duration = value("duration", "1ms");
+    let decimal = |text| value("decimal", text);
+    let calls = [
+        value("ip", "10.0.0.1"),
+        json!({ "__extn": { "fn": "isIpv4", "arg": ip("10.0.0.1") } }),
+        json!({ "__extn": { "fn": "toMilliseconds", "arg": duration } }),
+        json!({ "__extn": { "fn": "lessThan", "args": [decimal("1.0"), decimal("2.0")] } }),
+        json!({ "__extn": { "fn": "isInRange", "args": [ip("10.0.0.1"), ip("10.0.0.0/8")] } }),
+        json!({ "__extn": { "fn": "no such function", "arg": "" } }),
+        json!({ "__extn": 1 }),
+        json!({ "__expr": "1 + 1" }),
+    ];
+    for call in calls {
+        for wrapped in [
+            call.clone(),
+            json!([1, call.clone()]),
+            json!({ "a": [{ "b": call }] }),
+        ] {
+            let json = json!({ "plain": 1, "v": wrapped }).to_string();
+            let name = "v".to_owned();
+            assert_eq!(
+                context_from_json(json.as_bytes()).map(drop),
+                Err(Box::new(DenyReason::ContextExtension { name })),
+                "{json}"
+            );
+        }
+    }
+    // The key is what it says once read, and it can be the context's own.
+    for (json, key) in [
+        (r#"{"v":{"\u005f_extn":{"fn":"ip","arg":"::1"}}}"#, "v"),
+        (r#"{"__extn":{"fn":"unknown","arg":"x"}}"#, "__extn"),
+        (r#"{"__expr":"x"}"#, "__expr"),
+    ] {
+        let name = key.to_owned();
+        assert_eq!(
+            context_from_json(json.as_bytes()).map(drop),
+            Err(Box::new(DenyReason::ContextExtension { name })),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn plain_cedar_runs_a_call_that_leaves_no_extension_value() {
+    let json = json!({ "v": { "__extn": { "fn": "isIpv4", "arg": value("ip", "10.0.0.1") } } });
+    let context = Context::from_json_value(json, None).unwrap();
+    assert_eq!(context.to_json_value().unwrap(), json!({ "v": true }));
+}

@@ -14,25 +14,74 @@ use crate::{DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH};
 const MAX_JSON_NESTING: usize = MAX_CONTEXT_DEPTH + 3;
 
 /// The context in `json`, which is in Cedar's JSON format with no schema, so entities are
-/// written with `__entity`. Every key is taken as written.
+/// written with `__entity`. Of the keys Cedar reads as escapes, `__extn` and `__expr` are
+/// refused, and `__entity` is taken only as an object's one key, over a `type` and an `id`.
+/// Every other key is taken as written.
+///
+/// JSON an agent supplied must be read here. Cedar runs an extension call while it builds a
+/// context, so one built any other way cannot be checked for calls that already ran.
 ///
 /// A refusal is the reason to deny with. Log it with an empty context.
 pub fn context_from_json(json: &[u8]) -> Result<Context, Box<DenyReason>> {
+    // Length first, so that a huge body is not read at all.
+    if json.len() > MAX_CONTEXT_BYTES {
+        let bytes = json.len();
+        return Err(DenyReason::ContextTooLarge { bytes }.into());
+    }
     let nesting = nesting(json);
     if nesting > MAX_JSON_NESTING {
         let depth = nesting - 1;
         return Err(DenyReason::ContextTooDeep { depth }.into());
     }
-    if json.len() > MAX_CONTEXT_BYTES {
-        let bytes = json.len();
-        return Err(DenyReason::ContextTooLarge { bytes }.into());
-    }
     let invalid = |message: String| Box::new(DenyReason::InvalidContext { message });
     let value = parse(json).map_err(|error| invalid(error.to_string()))?;
+    check_escapes(&value)?;
     let context =
         Context::from_json_value(value, None).map_err(|error| invalid(error.to_string()))?;
     check_context(&context)?;
     Ok(context)
+}
+
+/// Denies `__extn` and `__expr` anywhere, and `__entity` unless its object is exactly the
+/// escape, since Cedar drops any other key in one.
+fn check_escapes(context: &Value) -> Result<(), Box<DenyReason>> {
+    // Each value goes with the context key it is under, and the context itself with none.
+    let mut pending = vec![(None, context)];
+    while let Some((under, value)) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items.iter().map(|item| (under, item))),
+            Value::Object(object) => {
+                if let Some(key) = ["__extn", "__expr"]
+                    .into_iter()
+                    .find(|key| object.contains_key(*key))
+                {
+                    let name = under.map_or(key, String::as_str).to_owned();
+                    return Err(DenyReason::ContextExtension { name }.into());
+                }
+                if let Some(entity) = object.get("__entity")
+                    && (object.len() != 1 || !is_type_and_id(entity))
+                {
+                    let name = under.map_or("__entity", String::as_str);
+                    let message = format!(
+                        "the `__entity` under `{name}` takes a `type` and an `id` and nothing else"
+                    );
+                    return Err(DenyReason::InvalidContext { message }.into());
+                }
+                pending.extend(object.iter().map(|(key, item)| (under.or(Some(key)), item)));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_type_and_id(entity: &Value) -> bool {
+    entity.as_object().is_some_and(|inner| {
+        inner.len() == 2
+            && ["type", "id"]
+                .into_iter()
+                .all(|key| inner.get(key).is_some_and(Value::is_string))
+    })
 }
 
 /// How many arrays and objects are open at the deepest point, found without recursion.
