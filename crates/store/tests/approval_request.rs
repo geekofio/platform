@@ -4,7 +4,7 @@ mod common;
 
 use common::approval::*;
 use common::{DAY, migrate, run, session};
-use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
+use geekofio_gateway::cedar_policy::{Context, EntityId, EntityUid, RestrictedExpression};
 use geekofio_gateway::{DenyReason, MAX_CONTEXT_BYTES, check_context};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, RequestId};
@@ -158,34 +158,87 @@ async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPoo
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 }
 
-/// `count` distinct numbers of 20 digits, then `pad` bytes of text. The gateway counts 22
-/// for each number and 6 and the padding for the rest.
-fn of_long_numbers(count: i64, pad: usize) -> Value {
-    let numbers: Vec<_> = (0..count).map(|index| i64::MIN + index).collect();
-    json!({ "p": "x".repeat(pad), "v": numbers })
+/// `count` distinct numbers of 20 digits and `pad` bytes of text. It counts 6, 22 for each
+/// number and the padding.
+fn long_numbers(pad: usize) -> Context {
+    let numbers: Vec<_> = (0..2_978).map(|index| i64::MIN + index).collect();
+    context(json!({ "p": "x".repeat(pad), "v": numbers }))
+}
+
+/// An entity whose id is `length` control characters. It counts 4 and the length.
+fn entity_of_controls(length: usize) -> Context {
+    let id = EntityId::new("\u{1f}".repeat(length));
+    let uid = EntityUid::from_type_name_and_id("A".parse().unwrap(), id);
+    let value = RestrictedExpression::new_entity_uid(uid);
+    Context::from_pairs([("e".to_owned(), value)]).unwrap()
+}
+
+/// A name and a string of control characters. It counts 2 and the bytes of both.
+fn controls(length: usize) -> Context {
+    let name = "\u{1f}".repeat(length / 2);
+    context(json!({ name: "\u{1f}".repeat(length - length / 2) }))
+}
+
+/// A name, a string and an entity id of characters of two, three and four bytes, then
+/// `pad` bytes of text. It counts 12 and the bytes of all four.
+fn wide_characters(pad: usize) -> Context {
+    let wide = "é漢😀\u{200b}".repeat(1_000);
+    let text = |text: String| RestrictedExpression::new_string(text);
+    let id = EntityId::new(wide.clone());
+    let uid = EntityUid::from_type_name_and_id("A".parse().unwrap(), id);
+    let entity = RestrictedExpression::new_entity_uid(uid);
+    let record = RestrictedExpression::new_record([(wide.clone(), entity)]).unwrap();
+    Context::from_pairs([
+        ("s".to_owned(), text(wide)),
+        ("p".to_owned(), text("x".repeat(pad))),
+        ("r".to_owned(), record),
+    ])
+    .unwrap()
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_largest_context_the_gateway_takes_is_filed(pool: PgPool) {
+async fn the_largest_contexts_the_gateway_takes_are_filed(pool: PgPool) {
     migrate(&pool).await;
-    let count = 2_978;
-    let pad = MAX_CONTEXT_BYTES - 6 - 22 * 2_978;
-    let mut action = publish();
-    action.context = context(of_long_numbers(count, pad));
-    assert_eq!(check_context(&action.context), Ok(()));
-    let id = file(&pool, &action).await;
-    answer(&pool, id, true).await;
-    let outcome = claim(&pool, id, &action).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    let wide = "é漢😀\u{200b}".len() * 1_000;
+    // Each builder, the size that brings it to the limit, and the least its column holds.
+    type Largest = (fn(usize) -> Context, usize, i32);
+    let cases: [Largest; 4] = [
+        (long_numbers, MAX_CONTEXT_BYTES - 6 - 22 * 2_978, 100_000),
+        // Seven stored bytes for each one counted, the most any character takes.
+        (entity_of_controls, MAX_CONTEXT_BYTES - 4, 7 * 65_000),
+        (controls, MAX_CONTEXT_BYTES - 2, 6 * 65_000),
+        (wide_characters, MAX_CONTEXT_BYTES - 12 - 3 * wide, 65_000),
+    ];
+    for (case, (build, size, least)) in cases.into_iter().enumerate() {
+        let mut action = publish();
+        action.context = build(size);
+        assert_eq!(check_context(&action.context), Ok(()), "{case}");
+        let id = file(&pool, &action).await;
+        let stored: i32 = sqlx::query_scalar(
+            "select octet_length(context::text) from geekofio.approval_request where id = $1",
+        )
+        .bind(id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(least <= stored && stored <= 1_048_576, "{case}: {stored}");
+        answer(&pool, id, true).await;
+        let outcome = claim(&pool, id, &action).await;
+        assert!(matches!(outcome, Claim::Approved), "{case}: {outcome:?}");
 
-    action.context = context(of_long_numbers(count, pad + 1));
-    let bytes = MAX_CONTEXT_BYTES + 1;
-    assert_eq!(
-        check_context(&action.context),
-        Err(Box::new(DenyReason::ContextTooLarge { bytes }))
-    );
-    let refused = approval::request(&pool, &action.proposal(), DAY).await;
-    assert!(matches!(refused, Err(StoreError::Size)), "{refused:?}");
+        action.context = build(size + 1);
+        let bytes = MAX_CONTEXT_BYTES + 1;
+        assert_eq!(
+            check_context(&action.context),
+            Err(Box::new(DenyReason::ContextTooLarge { bytes })),
+            "{case}"
+        );
+        let refused = approval::request(&pool, &action.proposal(), DAY).await;
+        assert!(
+            matches!(refused, Err(StoreError::Size)),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]
