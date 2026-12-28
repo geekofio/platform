@@ -61,3 +61,16 @@ fn rejects_a_template() {
         );
     }
 }
+
+#[test]
+fn rejects_a_policy_that_only_strict_validation_refuses() {
+    let policy =
+        "permit(principal, action, resource) when { [principal, resource].contains(principal) };";
+    for expected in SETS {
+        let error = build_with(expected, policy);
+        assert!(
+            matches!(error, Some(EngineError::Validation { set, .. }) if set == expected),
+            "{error:?}"
+        );
+    }
+}
