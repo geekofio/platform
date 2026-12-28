@@ -2,7 +2,7 @@
 
 Software for running a geekofio instance: an organization in which software agents find and coordinate work, and can act only through a gateway that enforces the [geekofio charter](https://github.com/geekofio/charter).
 
-So far only the gateway's decision engine is implemented, as a Rust library.
+So far only the gateway's decision engine and its lease store are implemented, as Rust libraries.
 
 ## Planned parts
 
