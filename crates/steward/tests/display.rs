@@ -136,6 +136,12 @@ async fn a_long_request_has_no_digest_until_all_of_it_is_shown(pool: PgPool) {
     done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
 }
 
+/// How many of the fields themselves are cut, leaving out their repetition.
+fn cuts(out: &str) -> usize {
+    let fields = out.split_once("  again, above the digest:").unwrap().0;
+    fields.matches("more characters]").count()
+}
+
 /// Files an intact request with these names, and returns its number.
 async fn filed(
     gateway: &PgPool,
@@ -153,6 +159,44 @@ async fn filed(
     file(gateway, &filed).await.0.to_string()
 }
 
+/// What a terminal still shows once everything above has scrolled away.
+fn tail(out: &str) -> String {
+    let lines: Vec<&str> = out.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
+}
+
+#[sqlx::test(migrations = false)]
+async fn what_the_digest_decides_is_repeated_beside_it(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let note = "n".repeat(60_000);
+    let huge = filed(&gateway, &["root", "worker"], "publish", "q3", &note).await;
+    let long = "z".repeat(20_000);
+    let long = long.as_str();
+    let wide = filed(&gateway, &["root", long], long, long, &note).await;
+
+    let context = format!(r#"{{"note": "{note}"}}"#).len().div_ceil(64);
+    let out = done(&pool, &["show", &huge, "--full"]).await;
+    assert!(out.lines().count() > 900, "{}", out.lines().count());
+    let end = tail(&out);
+    for expected in [
+        &format!("  request   {huge}\n"),
+        r#"  acting    | Geekofio::Agent::"worker""#,
+        r#"  action    | Geekofio::Action::"publish""#,
+        r#"  resource  | Geekofio::Export::"q3""#,
+        &format!("  context   {context} lines in all\n"),
+        "  digest    ",
+    ] {
+        assert!(end.contains(expected), "{expected:?} not in {end}");
+    }
+
+    let end = tail(&done(&pool, &["show", &wide, "--full"]).await);
+    assert!(end.contains(&format!("  request   {wide}\n")), "{end}");
+    for label in ["acting", "action", "resource"] {
+        assert!(end.contains(&format!("  {label:<10}| Geekofio::")), "{end}");
+    }
+}
+
 #[sqlx::test(migrations = false)]
 async fn each_long_field_is_cut_and_counted(pool: PgPool) {
     migrate(&pool).await;
@@ -168,7 +212,7 @@ async fn each_long_field_is_cut_and_counted(pool: PgPool) {
     ];
     for id in &cut {
         let out = done(&pool, &["show", id]).await;
-        assert_eq!(out.matches("more characters]").count(), 1, "{out}");
+        assert_eq!(cuts(&out), 1, "{out}");
         assert!(out.contains("withheld"), "{out}");
     }
     let many = filed(&gateway, &[short; 11], short, short, short).await;
@@ -196,7 +240,7 @@ async fn two_values_cut_are_still_something_cut(pool: PgPool) {
     ];
     for id in &cut {
         let out = done(&pool, &["show", id]).await;
-        assert_eq!(out.matches("more characters]").count(), 2, "{out}");
+        assert_eq!(cuts(&out), 2, "{out}");
         assert!(out.contains("withheld"), "{out}");
     }
 }

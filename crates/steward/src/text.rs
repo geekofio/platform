@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 /// The most characters of one value shown unless all of it is asked for.
 pub(crate) const SHOWN: usize = 512;
 // With the label column this stays under 80, so a terminal that wide never wraps a line.
-const WIDTH: usize = 64;
+pub(crate) const WIDTH: usize = 64;
 
 /// Appends a line to a `String`, which cannot fail.
 macro_rules! say {

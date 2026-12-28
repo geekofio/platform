@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 use crate::cli::Decision;
 use crate::failure::{Failure, confirmed, unsure};
-use crate::text::{SHOWN, escape, field, printable, say, utc};
+use crate::text::{SHOWN, WIDTH, escape, field, printable, say, utc};
 
 // Why a request is not in the pending list.
 const STATE: &str = "
@@ -65,6 +65,7 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
     cut |= field(out, "action", &escape(&filed.action), limit);
     cut |= field(out, "resource", &escape(&filed.resource), limit);
     cut |= field(out, "context", &printable(&filed.context), limit);
+    again(out, filed);
     if !intact {
         say!(
             out,
@@ -86,6 +87,20 @@ fn body(out: &mut String, filed: &Filed, limit: Option<usize>, intact: bool) {
              approved, and no decision can be recorded. It will expire."
         );
     }
+}
+
+/// What the digest under this decides. A long context scrolls the fields above off the screen.
+fn again(out: &mut String, filed: &Filed) {
+    // Three lines a value, so that these always fit on one screen.
+    let limit = Some(3 * WIDTH);
+    let acting = filed.chain.last().map_or("", String::as_str);
+    say!(out, "  again, above the digest:");
+    say!(out, "  request   {}", filed.id.0);
+    field(out, "acting", &escape(acting), limit);
+    field(out, "action", &escape(&filed.action), limit);
+    field(out, "resource", &escape(&filed.resource), limit);
+    let lines = printable(&filed.context).len().div_ceil(WIDTH);
+    say!(out, "  context   {lines} lines in all");
 }
 
 fn id_of(entry: &Pending) -> RequestId {
