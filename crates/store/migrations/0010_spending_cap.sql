@@ -12,6 +12,7 @@ create table geekofio.spending_cap (
 
 -- One row holds the cap in force and one month's total. A cost takes both from the row it locks,
 -- so a transaction with an old snapshot fails to serialize rather than read an old cap or total.
+-- If a wrong clock left `month` ahead, the owner sets it to this month and `total_cents` to the sum of its costs.
 create table geekofio.spending_total (
     only_row pg_catalog.bool not null default true primary key,
     cap_cents pg_catalog.int8,

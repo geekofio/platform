@@ -45,6 +45,7 @@ impl From<sqlx::Error> for LedgerError {
             Some("ledger_account_follows_the_registry") => Self::UnknownAccount,
             Some("spending_cap_not_exceeded") => Self::CapExceeded,
             Some("spending_cap_set") => Self::NoCap,
+            Some("spending_month_not_past") => Self::Time,
             _ => Self::Database(error),
         }
     }

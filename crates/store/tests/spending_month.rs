@@ -157,6 +157,8 @@ async fn a_clock_behind_the_month_being_spent_refuses(pool: PgPool) {
     spend(&books, 100).await.unwrap();
 
     at(&books, "2100-01-31 23:59:00+00").await;
+    let cost = spend(&books, 1).await;
+    assert!(matches!(cost, Err(LedgerError::Time)), "{cost:?}");
     refused(
         &books.gateway,
         insert("cost", "root", "cost", "1"),
@@ -197,4 +199,32 @@ async fn even_the_owner_cannot_choose_the_month_of_a_cost(pool: PgPool) {
 
     assert_eq!(stamps(&books).await, ["2100-01-31 23:59"]);
     assert_spending(&books, month(JANUARY, 1)).await;
+}
+
+/// The statement the owner runs after a wrong clock.
+const REPAIR: &str = "
+    update geekofio.spending_total
+       set month = date_trunc('month', clock_timestamp(), 'UTC'),
+           total_cents = (select coalesce(sum(amount_cents), 0) from geekofio.ledger_transaction
+                           where kind = 'cost'
+                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC'))
+";
+
+#[sqlx::test(migrations = false)]
+async fn the_owner_can_repair_a_month_left_ahead(pool: PgPool) {
+    let books = january(pool).await;
+    at(&books, "2100-02-01 00:00:00+00").await;
+    spend(&books, 30).await.unwrap();
+    at(&books, "2100-01-31 23:59:00+00").await;
+
+    for role in [&books.gateway, &books.steward] {
+        denied(role, REPAIR).await;
+    }
+    ok(&books.owner, REPAIR).await;
+
+    // The cost stamped ahead was still spent, so it counts.
+    assert_spending(&books, month(JANUARY, 30)).await;
+    spend(&books, 70).await.unwrap();
+    let over = spend(&books, 1).await;
+    assert!(matches!(over, Err(LedgerError::CapExceeded)), "{over:?}");
 }

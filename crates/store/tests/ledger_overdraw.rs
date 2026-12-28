@@ -74,10 +74,15 @@ async fn a_second_spend_waits_for_the_first_and_then_overdraws(pool: PgPool) {
     let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
 
     let mut first = spenders.begin().await.unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("simulated_pay", "root", "simulated_pay", "60")))
-        .execute(&mut *first)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert(
+        "simulated_pay",
+        "root",
+        "simulated_pay",
+        "60",
+    )))
+    .execute(&mut *first)
+    .await
+    .unwrap();
     let commit = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
@@ -100,10 +105,15 @@ async fn a_serializable_default_still_lets_one_of_two_spends_through(pool: PgPoo
         .begin_with("begin isolation level read committed")
         .await
         .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("simulated_pay", "root", "simulated_pay", "60")))
-        .execute(&mut *first)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert(
+        "simulated_pay",
+        "root",
+        "simulated_pay",
+        "60",
+    )))
+    .execute(&mut *first)
+    .await
+    .unwrap();
     let commit = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
