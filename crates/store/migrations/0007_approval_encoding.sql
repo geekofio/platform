@@ -2,6 +2,17 @@
 
 -- The context is held as `json`, which keeps its text as written, so that the gateway can
 -- compare it exactly. Dropping the column drops its check and its grant with it.
+-- Requires an empty approval queue.
+do $$
+begin
+    if exists (select from geekofio.approval_request) then
+        raise exception using
+            errcode = 'object_not_in_prerequisite_state',
+            message = '0007_approval_encoding requires an empty geekofio.approval_request';
+    end if;
+end
+$$;
+
 alter table geekofio.approval_request drop column context;
 alter table geekofio.approval_request
     add column context pg_catalog.json not null,

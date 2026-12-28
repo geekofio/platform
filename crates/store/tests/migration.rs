@@ -180,6 +180,36 @@ async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
     assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_filed_request_stops_the_encoding_migration_by_name(pool: PgPool) {
+    let mut before = sqlx::migrate!();
+    before.dangerous_set_table_name("public._sqlx_migrations");
+    before.run_to(6, &pool).await.unwrap();
+    run(
+        &pool,
+        "insert into geekofio.approval_request
+             (expires_at, chain, action, resource, context, digest)
+         values (now() + interval '1 day', '{a}', 'a', 'a', '{}',
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .await;
+
+    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+
+    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 7)) = &error else {
+        panic!("{error}");
+    };
+    // object_not_in_prerequisite_state
+    assert_eq!(code(cause).as_deref(), Some("55000"), "{cause}");
+    assert_eq!(
+        cause.as_database_error().map(|e| e.message()),
+        Some("0007_approval_encoding requires an empty geekofio.approval_request")
+    );
+    run(&pool, "delete from geekofio.approval_request").await;
+    migrate(&pool).await;
+    assert_happy_path(&pool).await;
+}
+
 /// Runs the migration again over roles changed by `change`, and rolls all of it back.
 async fn migrate_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error> {
     let mut transaction = pool.begin().await?;
