@@ -63,6 +63,9 @@ const PLANTED: &str = "
     create operator public.= (leftarg = oid, rightarg = oid, function = public.compare);
     create operator public.<> (leftarg = oid, rightarg = oid, function = public.compare);
     create operator public.= (leftarg = name, rightarg = text, function = public.compare);
+    create function public.compare(\"char\", \"char\") returns boolean language sql as
+      $$ select public.planted() $$;
+    create operator public.= (leftarg = \"char\", rightarg = \"char\", function = public.compare);
     create function public.join(text, text) returns text language sql as
       $$ select public.planted()::text $$;
     create operator public.|| (leftarg = text, rightarg = text, function = public.join);
@@ -188,6 +191,13 @@ async fn names_planted_on_the_search_path_change_nothing(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
+    // Grants for the revoke loop to take back, so that all of it runs.
+    ok(
+        &pool,
+        "alter default privileges grant all on tables to public;
+         alter default privileges grant all on sequences to public",
+    )
+    .await;
     ok(&pool, PLANTED).await;
     let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
 

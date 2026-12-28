@@ -155,7 +155,7 @@ begin
         select granted.target,
                coalesce(pg_catalog.quote_ident(r.rolname::pg_catalog.text), 'public')
           from (
-              select case c.relkind when 'S' then 'sequence ' else 'table ' end
+              select case when c.relkind operator(pg_catalog.=) 'S' then 'sequence ' else 'table ' end
                          operator(pg_catalog.||)
                          c.oid::pg_catalog.regclass::pg_catalog.text as target,
                      c.relacl as acl, c.relowner as owner
