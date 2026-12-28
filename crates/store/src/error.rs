@@ -14,6 +14,32 @@ pub enum StoreError {
          record in public._sqlx_migrations, so recreate the database"
     )]
     MigrationUnrecorded,
+    #[error("no agent is registered as {0}")]
+    AgentUnknown(String),
+    #[error("an agent above {0} is missing")]
+    AgentOrphan(String),
+    #[error("the agent {0} is only proposed")]
+    AgentProposed(String),
+    #[error("the agent {0} is not a live proposal")]
+    AgentNotProposed(String),
+    #[error("the agent {0} is retired")]
+    AgentRetired(String),
+    #[error("the agent {0} has expired")]
+    AgentExpired(String),
+    #[error("the agent has more than seven agents above it")]
+    AgentTooDeep,
+    #[error("an agent is already registered as {0}")]
+    AgentTaken(String),
+    #[error("the parent {0} is not an active agent")]
+    AgentParentInactive(String),
+    #[error("the agent {0} would outlive its parent")]
+    AgentOutlivesParent(String),
+    #[error("there is already an orchestrator")]
+    AgentSecondOrchestrator,
+    #[error("another writer held the agent registry for too long")]
+    AgentBusy,
+    #[error("`{0}` does not name an agent")]
+    AgentUid(String),
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the period does not fit the database's clock")]

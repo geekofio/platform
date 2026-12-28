@@ -1,0 +1,338 @@
+//! Who each agent is, who made it, and whether it may still act.
+//!
+//! The database enforces the rules. An agent's row never changes.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
+use sqlx::postgres::types::PgInterval;
+use sqlx::postgres::{PgArguments, PgQueryResult};
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres};
+
+use crate::time::{from_micros, interval};
+use crate::{StoreError, durable};
+
+/// The most agents a chain can hold, the root included.
+pub const MAX_CHAIN: usize = 8;
+
+const AGENT_TYPE: &str = "Geekofio::Agent";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    pub uid: EntityUid,
+    pub orchestrator: bool,
+}
+
+/// An agent and all above it, read at one moment. A chain is read for one decision, and must
+/// be refused from `valid_until` on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    agents: Vec<Agent>,
+    read_at: SystemTime,
+    valid_until: SystemTime,
+}
+
+impl Chain {
+    /// From the root down. Never empty.
+    pub fn agents(&self) -> &[Agent] {
+        &self.agents
+    }
+
+    pub fn uids(&self) -> Vec<EntityUid> {
+        self.agents.iter().map(|agent| agent.uid.clone()).collect()
+    }
+
+    /// The database's clock at the read.
+    pub fn read_at(&self) -> SystemTime {
+        self.read_at
+    }
+
+    /// The earliest expiry of any agent in the chain.
+    pub fn valid_until(&self) -> SystemTime {
+        self.valid_until
+    }
+
+    /// Each agent as a Cedar entity whose parent is the one above it.
+    pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
+        let mut above = None;
+        let mut entities = Vec::with_capacity(self.agents.len());
+        for agent in &self.agents {
+            let flag = RestrictedExpression::new_bool(agent.orchestrator);
+            let entity = Entity::new(
+                agent.uid.clone(),
+                HashMap::from([("orchestrator".to_owned(), flag)]),
+                above.iter().cloned().collect::<HashSet<_>>(),
+            )
+            .map_err(|_| StoreError::AgentUid(agent.uid.to_string()))?;
+            entities.push(entity);
+            above = Some(agent.uid.clone());
+        }
+        Ok(entities)
+    }
+}
+
+/// A subordinate that may not act yet, with all above it. It has no chain of principals, and
+/// like a chain it is read for one decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal(Chain);
+
+impl Proposal {
+    /// The proposed subordinate and all above it, for a request whose resource it is.
+    pub fn entities(&self) -> Result<Vec<Entity>, StoreError> {
+        self.0.entities()
+    }
+
+    pub fn read_at(&self) -> SystemTime {
+        self.0.read_at()
+    }
+
+    pub fn valid_until(&self) -> SystemTime {
+        self.0.valid_until()
+    }
+}
+
+// Every function, operator and type is schema-qualified, so nothing planted on the search path
+// stands in for one.
+// Any role can take the registry's lock, so the wait for it is bounded.
+const PATIENCE: &str = "set local lock_timeout = '5s'";
+
+const CREATE_ROOT: &str = "
+    insert into geekofio.agent (uid, orchestrator, expires_at)
+    values ($1, $2, '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3)
+";
+
+const PROPOSE: &str = "
+    insert into geekofio.agent (uid, parent_id, expires_at)
+    select $1, p.id,
+           '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $2
+      from geekofio.agent p
+     where p.uid operator(pg_catalog.=) $3
+";
+
+const ACTIVATE: &str = "
+    insert into geekofio.agent_activation (agent_id)
+    select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
+";
+
+const RETIRE: &str = "
+    insert into geekofio.agent_retirement (agent_id)
+    select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
+";
+
+// Times travel as microseconds since 1970.
+const LINE: &str = "
+    with recursive clock as materialized (select pg_catalog.clock_timestamp() as now),
+    line as (
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, 1 as steps
+          from geekofio.agent a
+         where a.uid operator(pg_catalog.=) $1
+        union all
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at,
+               l.steps operator(pg_catalog.+) 1
+          from line l
+          join geekofio.agent a on a.id operator(pg_catalog.=) l.parent_id
+         where l.steps operator(pg_catalog.<) $2
+    )
+    select l.uid,
+           l.orchestrator,
+           l.parent_id is null as root,
+           l.parent_id is null or exists (
+               select from geekofio.agent_activation v
+                where v.agent_id operator(pg_catalog.=) l.id) as activated,
+           exists (
+               select from geekofio.agent_retirement r
+                where r.agent_id operator(pg_catalog.=) l.id) as retired,
+           l.expires_at operator(pg_catalog.>) c.now as unexpired,
+           (pg_catalog.extract('epoch', l.expires_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as expires,
+           (pg_catalog.extract('epoch', c.now)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as read
+      from line l, clock c
+     order by l.steps desc
+";
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    uid: String,
+    orchestrator: bool,
+    root: bool,
+    activated: bool,
+    retired: bool,
+    unexpired: bool,
+    expires: i64,
+    read: i64,
+}
+
+/// Registers an agent with no parent. The pool must hold the steward's role.
+pub async fn create_root(
+    pool: &PgPool,
+    agent: &EntityUid,
+    orchestrator: bool,
+    expires_at: SystemTime,
+) -> Result<(), StoreError> {
+    let insert = sqlx::query(CREATE_ROOT)
+        .bind(name(agent)?)
+        .bind(orchestrator)
+        .bind(since_epoch(expires_at)?);
+    written(write(pool, insert).await, agent, agent)
+}
+
+/// Registers a subordinate, which cannot act until `activate`.
+pub async fn propose_subordinate(
+    pool: &PgPool,
+    parent: &EntityUid,
+    agent: &EntityUid,
+    expires_at: SystemTime,
+) -> Result<(), StoreError> {
+    let insert = sqlx::query(PROPOSE)
+        .bind(name(agent)?)
+        .bind(since_epoch(expires_at)?)
+        .bind(name(parent)?);
+    written(write(pool, insert).await, agent, parent)
+}
+
+pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
+    let insert = sqlx::query(ACTIVATE).bind(name(agent)?);
+    written(write(pool, insert).await, agent, agent)
+}
+
+/// Retires an agent for good, and with it every agent below.
+pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
+    let insert = sqlx::query(RETIRE).bind(name(agent)?);
+    written(write(pool, insert).await, agent, agent)
+}
+
+/// The chain of an agent that may act: it and all above it are active.
+pub async fn chain(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError> {
+    read(pool, agent, false).await
+}
+
+/// A proposed subordinate, under agents that may act.
+pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Proposal, StoreError> {
+    read(pool, agent, true).await.map(Proposal)
+}
+
+async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
+    let rows: Vec<Row> = sqlx::query_as(LINE)
+        .bind(name(agent)?)
+        .bind(i32::try_from(MAX_CHAIN).map_err(|_| StoreError::AgentTooDeep)?)
+        .fetch_all(pool)
+        .await?;
+    match rows.first() {
+        None => return Err(StoreError::AgentUnknown(agent.to_string())),
+        Some(top) if !top.root && rows.len() >= MAX_CHAIN => return Err(StoreError::AgentTooDeep),
+        Some(top) if !top.root => return Err(StoreError::AgentOrphan(agent.to_string())),
+        Some(_) => {}
+    }
+    let last = rows.len().saturating_sub(1);
+    let mut agents = Vec::with_capacity(rows.len());
+    let mut read_at = None;
+    let mut valid_until: Option<SystemTime> = None;
+    for (place, row) in rows.into_iter().enumerate() {
+        let awaited = proposed && place == last;
+        if row.retired {
+            return Err(StoreError::AgentRetired(row.uid));
+        }
+        if !row.unexpired {
+            return Err(StoreError::AgentExpired(row.uid));
+        }
+        if awaited && row.activated {
+            return Err(StoreError::AgentNotProposed(row.uid));
+        }
+        if !awaited && !row.activated {
+            return Err(StoreError::AgentProposed(row.uid));
+        }
+        let expires = from_micros(row.expires).ok_or(StoreError::Time)?;
+        valid_until = Some(valid_until.map_or(expires, |earliest| earliest.min(expires)));
+        read_at = from_micros(row.read);
+        agents.push(Agent {
+            uid: parse(row.uid)?,
+            orchestrator: row.orchestrator,
+        });
+    }
+    let (Some(read_at), Some(valid_until)) = (read_at, valid_until) else {
+        return Err(StoreError::Time);
+    };
+    Ok(Chain {
+        agents,
+        read_at,
+        valid_until,
+    })
+}
+
+/// The text an agent is stored under.
+fn name(agent: &EntityUid) -> Result<String, StoreError> {
+    let text = agent.to_string();
+    if agent.type_name().to_string() == AGENT_TYPE {
+        Ok(text)
+    } else {
+        Err(StoreError::AgentUid(text))
+    }
+}
+
+/// Only the canonical spelling is read, so that no two rows name one agent.
+fn parse(stored: String) -> Result<EntityUid, StoreError> {
+    match stored.parse::<EntityUid>() {
+        Ok(uid) if name(&uid)? == stored => Ok(uid),
+        _ => Err(StoreError::AgentUid(stored)),
+    }
+}
+
+fn since_epoch(time: SystemTime) -> Result<PgInterval, StoreError> {
+    interval(
+        time.duration_since(UNIX_EPOCH)
+            .map_err(|_| StoreError::Period)?,
+    )
+}
+
+async fn write(
+    pool: &PgPool,
+    insert: Query<'static, Postgres, PgArguments>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    let mut transaction = durable::begin(pool).await?;
+    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
+    let done = insert.execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    Ok(done)
+}
+
+/// An insert that selected no agent wrote nothing. `sought` is the agent it selected by.
+fn written(
+    done: Result<PgQueryResult, sqlx::Error>,
+    agent: &EntityUid,
+    sought: &EntityUid,
+) -> Result<(), StoreError> {
+    let done = done.map_err(|error| refusal(error, agent, sought))?;
+    if done.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::AgentUnknown(sought.to_string()))
+    }
+}
+
+/// Names the rule of the registry that a write broke.
+fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreError {
+    let database = error.as_database_error();
+    if database.and_then(|e| e.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) {
+        return StoreError::AgentBusy;
+    }
+    let constraint = database.and_then(|e| e.constraint());
+    let agent = agent.to_string();
+    match constraint {
+        Some("agent_uid_once") => StoreError::AgentTaken(agent),
+        Some("agent_uid_length") => StoreError::AgentUid(agent),
+        Some("agent_parent_is_active") => StoreError::AgentParentInactive(sought.to_string()),
+        Some("agent_expires_within_parent") => StoreError::AgentOutlivesParent(agent),
+        Some("agent_expires_after_creation") => StoreError::AgentExpired(agent),
+        Some("agent_depth_bounded") => StoreError::AgentTooDeep,
+        Some("agent_one_orchestrator") => StoreError::AgentSecondOrchestrator,
+        Some("agent_activation_of_a_proposal" | "agent_activation_once") => {
+            StoreError::AgentNotProposed(agent)
+        }
+        Some("agent_retirement_once") => StoreError::AgentRetired(agent),
+        _ => StoreError::Database(error),
+    }
+}

@@ -13,6 +13,7 @@ use sqlx::PgPool;
 
 const LEASE_MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const LEDGER_MIGRATION: &str = include_str!("../migrations/0003_ledger.sql");
+const AGENT_MIGRATION: &str = include_str!("../migrations/0005_agents.sql");
 
 /// Raising functions and operators, and unusable types and catalogs, in `public`.
 const PLANTED: &str = "
@@ -169,6 +170,8 @@ async fn names_planted_in_a_session_change_nothing(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn names_planted_on_the_search_path_change_nothing(pool: PgPool) {
     let books = tree(pool).await;
+    register(&books.owner, "x", Some("root")).await;
+    register(&books.owner, "y", None).await;
     ok(&books.owner, PLANTED).await;
     let gateway = session(
         &books.owner,
@@ -182,10 +185,8 @@ async fn names_planted_on_the_search_path_change_nothing(pool: PgPool) {
     .await;
 
     // Only the Rust statements and the database's own run on the planted path.
-    ledger::open_account(&gateway, "x", Some("root"))
-        .await
-        .unwrap();
-    ledger::open_account(&gateway, "y", None).await.unwrap();
+    ledger::open_account(&gateway, "x").await.unwrap();
+    ledger::open_account(&gateway, "y").await.unwrap();
     assert_ledger_works(&books, &gateway, &steward).await;
 }
 
@@ -204,12 +205,14 @@ async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
     // The migrator's own bookkeeping is unqualified, so the files run by themselves.
     ok(&shadowed, LEASE_MIGRATION).await;
     ok(&shadowed, LEDGER_MIGRATION).await;
+    ok(&shadowed, AGENT_MIGRATION).await;
 
     check_in(&pool, common::DAY).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
     for (agent, parent) in [("root", None), ("a", Some("root")), ("c", Some("root"))] {
-        ledger::open_account(&gateway, agent, parent).await.unwrap();
+        register(&pool, agent, parent).await;
+        ledger::open_account(&gateway, agent).await.unwrap();
     }
     let books = Books {
         owner: pool,

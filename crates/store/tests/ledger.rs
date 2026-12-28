@@ -102,7 +102,7 @@ async fn a_refusal_that_is_not_an_overdraw_says_so(pool: PgPool) {
             CHECK_VIOLATION,
         ),
         (
-            ledger::open_account(gateway, "root", None).await,
+            ledger::open_account(gateway, "root").await,
             UNIQUE_VIOLATION,
         ),
         (
@@ -121,7 +121,15 @@ async fn a_name_with_no_account_is_an_error(pool: PgPool) {
     let one = cents(1);
 
     assert_unknown(ledger::balance(gateway, Account::Agent("nobody")).await);
-    assert_unknown(ledger::open_account(gateway, "x", Some("nobody")).await);
+    let unregistered = ledger::open_account(gateway, "nobody").await;
+    assert!(
+        matches!(unregistered, Err(LedgerError::Unregistered)),
+        "{unregistered:?}"
+    );
+    // A registered agent whose parent has no account yet.
+    register(&books.owner, "d", Some("root")).await;
+    register(&books.owner, "e", Some("d")).await;
+    assert_unknown(ledger::open_account(gateway, "e").await);
     assert_unknown(ledger::fund(&books.steward, "nobody", one, "").await);
     assert_unknown(ledger::delegate(gateway, "root", "nobody", one, "").await);
     assert_unknown(ledger::delegate(gateway, "nobody", "a", one, "").await);
