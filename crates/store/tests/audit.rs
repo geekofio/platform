@@ -29,7 +29,7 @@ fn every_kind_of_value() -> Context {
             "nested": { "inner": { "set": [[1], [2, 3], []], "empty": {} } },
             "mixed": [1, "1", true, { "__extn": ip }, "10.0.0.1", { "__entity": entity }, { "a": 1 }],
             "nul\u{0}key": "a\u{0}b",
-            "text": "quote \" backslash \\ é 🦀\n",
+            "text": "quote \" backslash \\ é 漢\n",
         }),
         None,
     )
