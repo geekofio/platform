@@ -151,35 +151,48 @@ async fn a_nul_in_a_denial_is_still_logged(pool: PgPool) {
     assert_sound(&pool).await;
 }
 
+/// A thousand sets and records, one inside the other.
+fn a_thousand_deep() -> Context {
+    let value = (0..1000).fold(json!(1), |inner, level| match level % 2 {
+        0 => Value::Array(vec![inner]),
+        _ => Value::Object([("a".to_owned(), inner)].into_iter().collect()),
+    });
+    Context::from_json_value(json!({ "deep": value }), None).unwrap()
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_context_too_deep_to_read_back_is_not_written(pool: PgPool) {
+async fn a_context_far_deeper_than_json_parsers_go_is_written(pool: PgPool) {
     migrate(&pool).await;
-    let nested = |depth| {
-        let value = (0..depth).fold(json!(1), |inner, _| Value::Array(vec![inner]));
-        let mut case = Case::new(&["a"]);
-        case.context = Context::from_json_value(json!({ "deep": value }), None).unwrap();
-        case
-    };
+    let options = pool.connect_options().as_ref().clone();
 
-    let fits = nested(50);
-    audit::append(&pool, &request(&fits), &Decision::Allow)
-        .await
+    // Cedar and the entry's own type recurse, and need more than a test thread's stack.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let pool = PgPool::connect_with(options).await.unwrap();
+                let shut = case::engine("forbid(principal, action, resource);", case::PERMIT_ALL);
+                let mut case = Case::new(&["a"]);
+                case.context = a_thousand_deep();
+                let decision = case.decide(&shut);
+                assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+                let request = request(&case);
+
+                let entry = audit::append(&pool, &request, &decision).await.unwrap();
+
+                let time = UNIX_EPOCH + Duration::from_micros(entry.time_micros);
+                let expected = Entry::record(None, time, &request, &decision).unwrap();
+                assert_eq!(entry, expected);
+                assert_eq!(assert_sound(&pool).await.hash, entry.hash);
+            });
+        })
+        .unwrap()
+        .join()
         .unwrap();
-    let deep = nested(80);
-    let refused = audit::append(&pool, &request(&deep), &Decision::Allow).await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(StoreError::Row {
-                sequence: Some(1),
-                column: "context"
-            })
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(assert_sound(&pool).await.count, 1);
-    assert_eq!(append(&pool).await.sequence, 1);
 }
 
 #[sqlx::test(migrations = false)]
@@ -257,4 +270,27 @@ async fn the_charters_decisions_under_a_real_lease_are_logged(pool: PgPool) {
     let head = audit::head(&gateway).await.unwrap();
     assert_eq!(head, Head::of(entries.last()).unwrap());
     audit::verify(&gateway, &head).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_key_the_json_parser_reserves_is_still_logged(pool: PgPool) {
+    migrate(&pool).await;
+    let shut = case::engine("forbid(principal, action, resource);", case::PERMIT_ALL);
+    // Keys are kept in order, so `$` comes first.
+    let reserved = json!({ "x": 0, "$serde_json::private::RawValue": 1 });
+
+    for value in [
+        reserved.clone(),
+        json!({ "nested": [{ "deep": reserved }] }),
+    ] {
+        let mut case = Case::new(&["a"]);
+        case.context = Context::from_json_value(value, None).unwrap();
+        let decision = case.decide(&shut);
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+        audit::append(&pool, &request(&case), &decision)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(assert_sound(&pool).await.count, 2);
 }

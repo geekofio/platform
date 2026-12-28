@@ -127,7 +127,7 @@ const ALTERATIONS: [Alteration; 11] = [
     Alteration {
         column: "context",
         row: 1,
-        set: r#"context = '{"size":{"string":"1"}}'"#,
+        set: r#"context = '[[null,"record",1],["size","string","1"]]'"#,
         apply: |e| {
             e.context
                 .insert("size".to_owned(), ContextValue::String("1".to_owned()));
@@ -311,21 +311,67 @@ async fn a_row_that_cannot_be_rebuilt_is_an_error_naming_it(pool: PgPool) {
         ("chain = array[null]::text[]", "chain"),
         ("previous_hash = '\\x00'::bytea", "previous_hash"),
         ("hash = hash || '\\x00'::bytea", "hash"),
-        ("context = '[]'", "context"),
-        ("context = '{\"size\":1}'", "context"),
-        ("context = '{\"size\":{\"long\":1.0}}'", "context"),
+        (r#"context = '{}'"#, "context"),
+        (r#"context = '[]'"#, "context"),
         (
-            "context = '{\"size\":{\"long\":9223372036854775808}}'",
-            "context",
-        ),
-        ("context = '{\"size\": {\"long\":1}}'", "context"),
-        // The first value is what SQL reads, the second what a JSON parser keeps.
-        (
-            "context = '{\"size\":{\"long\":2},\"size\":{\"long\":1}}'",
+            r#"context = '[[null,"record",1],["size","long",1.0]]'"#,
             "context",
         ),
         (
-            "context = '{\"size\":{\"long\":1,\"bool\":true}}'",
+            r#"context = '[[null,"record",1],["size","long",9223372036854775808]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1], ["size","long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",2],["size","long",2],["size","long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","long",1],["x","long",2]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",2],["size","long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",-1],["size","long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],[null,"long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[["a","record",1],["size","long",1]]'"#,
+            "context",
+        ),
+        (r#"context = '[[null,"set",1],[null,"long",1]]'"#, "context"),
+        (
+            r#"context = '[[null,"record",1],["size","set",1],["x","long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","set",2],[null,"long",2],[null,"long",1]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","long",true]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","long",1,0]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","long"]]'"#,
+            "context",
+        ),
+        (
+            r#"context = '[[null,"record",1],["size","other",1]]'"#,
             "context",
         ),
     ] {
