@@ -1,0 +1,114 @@
+//! What a call comes to.
+
+use geekofio_audit::Entry;
+use geekofio_gateway::DenyReason;
+use geekofio_gateway::cedar_policy::EntityUid;
+use geekofio_store::approval::RequestId;
+
+use crate::Call;
+
+/// What was decided and logged.
+#[derive(Debug)]
+#[must_use]
+pub enum Outcome {
+    Permitted(Permit),
+    /// The steward has to approve it. Ask again with [`crate::Gateway::claim`].
+    Held(RequestId),
+    Refused(Refusal),
+}
+
+/// Why a call was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The log's entry records this reason.
+    Denied(DenyReason),
+    /// The log's entry records what the policies answered, not that the claim failed.
+    Approval(ApprovalRefusal),
+}
+
+/// Why an approval did not permit its call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalRefusal {
+    /// The steward has not decided.
+    Pending,
+    Refused,
+    Expired,
+    AlreadyUsed,
+    /// No request with this id is for this agent, this call and the records as they are.
+    Unknown,
+    Unreadable(String),
+}
+
+/// Leave to carry out one call, once. It names the log's entry for the decision.
+///
+/// Nothing outside this crate can make one:
+///
+/// ```compile_fail
+/// use geekofio_service::{Call, Permit};
+///
+/// let permit = Permit {
+///     agent: r#"Geekofio::Agent::"a""#.parse().unwrap(),
+///     call: Call::ReadTask { task: "t".to_owned() },
+///     sequence: 0,
+///     hash: [0; 32],
+/// };
+/// ```
+///
+/// Nor copy one:
+///
+/// ```compile_fail
+/// fn twice(permit: geekofio_service::Permit) -> [geekofio_service::Permit; 2] {
+///     [permit.clone(), permit]
+/// }
+/// ```
+///
+/// Nor take one from nothing:
+///
+/// ```compile_fail
+/// let permit = geekofio_service::Permit::default();
+/// ```
+#[derive(Debug)]
+#[must_use]
+pub struct Permit {
+    agent: EntityUid,
+    call: Call,
+    sequence: u64,
+    hash: [u8; 32],
+}
+
+impl Permit {
+    pub(crate) fn new(agent: EntityUid, call: Call, entry: &Entry) -> Self {
+        Self {
+            agent,
+            call,
+            sequence: entry.sequence,
+            hash: entry.hash,
+        }
+    }
+
+    pub fn agent(&self) -> &EntityUid {
+        &self.agent
+    }
+
+    pub fn call(&self) -> &Call {
+        &self.call
+    }
+
+    /// The sequence number of the decision's log entry.
+    #[must_use]
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// The hash of the decision's log entry.
+    #[must_use]
+    pub fn hash(&self) -> [u8; 32] {
+        self.hash
+    }
+
+    /// Uses the permit up, giving who may do what.
+    #[must_use]
+    pub fn redeem(self) -> (EntityUid, Call) {
+        (self.agent, self.call)
+    }
+}
