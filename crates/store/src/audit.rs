@@ -75,7 +75,8 @@ struct LastRow {
     count: i64,
 }
 
-/// Writes the decision as the log's next entry, stamped by the database's clock. An error
+/// Writes the decision as the log's next entry, stamped by the database's clock or, if that
+/// has stepped back, with the time of the entry before it. An error
 /// means the action must not go ahead. A connection lost during the commit can leave the
 /// entry in the log all the same.
 #[must_use = "an action must not go ahead unless it is in the log"]
@@ -108,11 +109,14 @@ async fn write(
     let now: i64 = sqlx::query_scalar(CLOCK)
         .fetch_one(&mut *transaction)
         .await?;
-    let now = u64::try_from(now)
-        .ok()
-        .and_then(|micros| UNIX_EPOCH.checked_add(Duration::from_micros(micros)))
-        .ok_or(StoreError::Time)?;
+    let now = u64::try_from(now).map_err(|_| StoreError::Time)?;
     let previous = last(&mut *transaction).await?;
+    let now = previous
+        .as_ref()
+        .map_or(now, |previous| now.max(previous.time_micros));
+    let now = UNIX_EPOCH
+        .checked_add(Duration::from_micros(now))
+        .ok_or(StoreError::Time)?;
     let entry = Entry::record(previous.as_ref(), now, request, decision)?;
 
     // A row that would not verify, such as a context nested too deep to parse, rolls back.

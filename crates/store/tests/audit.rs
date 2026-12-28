@@ -209,6 +209,23 @@ async fn the_time_is_the_databases_clock(pool: PgPool) {
     assert_eq!(append(&pool).await.time_micros, 4_102_444_800_000_007);
     assert_sound(&pool).await;
 
+    // A clock that steps back does not take the log with it, and one that moves on does.
+    for (clock, stamped) in [
+        ("2000-01-01", 4_102_444_800_000_007),
+        ("2100-01-02", 4_102_531_200_000_000),
+    ] {
+        let replace = format!(
+            "create or replace function pg_catalog.clock_timestamp() returns timestamptz
+               language sql as $$ select timestamptz '{clock} 00:00:00Z' $$"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(replace))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(append(&pool).await.time_micros, stamped, "{clock}");
+    }
+    assert_sound(&pool).await;
+
     run(
         &pool,
         "create or replace function pg_catalog.clock_timestamp() returns timestamptz
@@ -217,7 +234,7 @@ async fn the_time_is_the_databases_clock(pool: PgPool) {
     .await;
     let refused = common::audit::try_append(&pool).await;
     assert!(matches!(refused, Err(StoreError::Time)), "{refused:?}");
-    assert_eq!(assert_sound(&pool).await.count, 1);
+    assert_eq!(assert_sound(&pool).await.count, 3);
 }
 
 /// The charter's answer to one agent acting on one resource under the lease as it is now.
