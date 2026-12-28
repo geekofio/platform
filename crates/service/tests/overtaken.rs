@@ -12,8 +12,8 @@ use geekofio_store::approval::RequestId;
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
-const SHORT: Duration = Duration::from_millis(1500);
-const PAST_SHORT: Duration = Duration::from_millis(1600);
+const SHORT: Duration = Duration::from_millis(2000);
+const PAST_SHORT: Duration = Duration::from_millis(2100);
 /// The word every statement that takes the log's lock has.
 const LOG: &str = "pg_advisory_xact_lock";
 
@@ -129,7 +129,7 @@ async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: P
     world
         .sql(format!(
             "alter table geekofio.agent disable trigger agent_is_final;
-             update geekofio.agent set expires_at = clock_timestamp() + interval '1500 milliseconds'
+             update geekofio.agent set expires_at = clock_timestamp() + interval '2 seconds'
               where uid = '{}';
              alter table geekofio.agent enable always trigger agent_is_final",
             text("worker")

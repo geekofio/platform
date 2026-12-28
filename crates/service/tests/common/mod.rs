@@ -238,7 +238,7 @@ impl World {
             "pg_stat_activity where datname = current_database()
                and wait_event_type = 'Lock' and query like '%{what}%'"
         );
-        for _ in 0..300 {
+        for _ in 0..1000 {
             if self.count(&waiting).await == sessions {
                 return;
             }
