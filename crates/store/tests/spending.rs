@@ -330,9 +330,11 @@ async fn the_migration_counts_what_this_month_already_spent(pool: PgPool) {
             .replace("'raw')", &format!("'raw', '{at}')"));
         ok(&pool, stamped).await;
     }
-    ledger::record_simulated_pay(&gateway, "root", cents(11), "")
-        .await
-        .unwrap();
+    // Not a cost, and inside the month the migration counts.
+    let pay = insert("simulated_pay", "root", "simulated_pay", "11")
+        .replace("memo)", "memo, recorded_at)")
+        .replace("'raw')", "'raw', '2100-01-15 00:00:00+00')");
+    ok(&pool, pay).await;
     // Late in January by UTC, and already February fourteen hours ahead.
     ok(
         &pool,
