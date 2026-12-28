@@ -2,8 +2,9 @@
 
 mod common;
 
-use common::{DAY, check_in, decide, migrate, run, session};
+use common::{DAY, check_in, code, decide, migrate, reading_code, run, session};
 use geekofio_gateway::Decision;
+use geekofio_store::StoreError;
 use geekofio_store::lease;
 use sqlx::PgPool;
 
@@ -13,8 +14,11 @@ const PERMISSION_DENIED: &str = "42501";
 
 async fn assert_denied(pool: &PgPool, sql: &'static str) {
     let error = sqlx::query(sql).execute(pool).await.expect_err(sql);
-    let code = error.as_database_error().and_then(|e| e.code());
-    assert_eq!(code.as_deref(), Some(PERMISSION_DENIED), "{sql}: {error}");
+    assert_eq!(
+        code(&error).as_deref(),
+        Some(PERMISSION_DENIED),
+        "{sql}: {error}"
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -32,7 +36,11 @@ async fn the_gateway_can_only_read(pool: PgPool) {
     ] {
         assert_denied(&gateway, sql).await;
     }
-    assert!(lease::check_in(&gateway, DAY).await.is_err());
+    let refused = lease::check_in(&gateway, DAY).await;
+    assert!(
+        matches!(&refused, Err(StoreError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
+        "{refused:?}"
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -61,7 +69,7 @@ async fn a_role_with_no_grant_reads_a_lapsed_lease(pool: PgPool) {
     let stranger = session(&pool, "set role pg_monitor").await;
 
     let reading = lease::read(&stranger).await;
-    assert!(reading.error.is_some());
+    assert_eq!(reading_code(&reading).as_deref(), Some(PERMISSION_DENIED));
     assert_eq!(decide(&reading), common::LAPSED);
 }
 

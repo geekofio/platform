@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason};
+use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
 use serde_json::json;
 use sqlx::PgPool;
@@ -72,6 +73,20 @@ pub async fn session(pool: &PgPool, setup: &'static str) -> PgPool {
         .connect_with(pool.connect_options().as_ref().clone())
         .await
         .unwrap()
+}
+
+/// The SQLSTATE of a database error.
+pub fn code(error: &sqlx::Error) -> Option<String> {
+    let code = error.as_database_error()?.code()?;
+    Some(code.into_owned())
+}
+
+/// The SQLSTATE behind a reading the database refused to give.
+pub fn reading_code(reading: &LeaseReading) -> Option<String> {
+    match &reading.error {
+        Some(StoreError::Database(error)) => code(error),
+        _ => None,
+    }
 }
 
 /// Whether two clocks on one machine, or a machine and its container, roughly agree.

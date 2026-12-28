@@ -4,17 +4,19 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{DAY, LAPSED, check_in, decide, migrate, near, run, session};
+use common::{DAY, LAPSED, check_in, code, decide, migrate, near, reading_code, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+const CHECK_VIOLATION: &str = "23514";
+const UNDEFINED_TABLE: &str = "42P01";
+
 fn assert_refuses(reading: &LeaseReading) {
     assert_eq!(reading.expires_at, UNIX_EPOCH);
     assert!(near(reading.now, SystemTime::now()), "{:?}", reading.now);
-    assert!(reading.error.is_some());
     assert_eq!(decide(reading), LAPSED);
 }
 
@@ -265,12 +267,18 @@ async fn a_check_in_that_would_never_lapse_or_is_already_over_is_refused(pool: P
         );
     }
 
-    assert!(lease::check_in(&pool, Duration::ZERO).await.is_err());
+    let zero = lease::check_in(&pool, Duration::ZERO).await;
+    assert!(
+        matches!(&zero, Err(StoreError::Database(e)) if code(e).as_deref() == Some(CHECK_VIOLATION)),
+        "{zero:?}"
+    );
     assert!(matches!(
         lease::check_in(&pool, Duration::MAX).await,
         Err(StoreError::Period)
     ));
-    assert_refuses(&lease::read(&pool).await);
+    let reading = lease::read(&pool).await;
+    assert!(matches!(reading.error, Some(StoreError::NoCheckIn)));
+    assert_refuses(&reading);
 }
 
 #[sqlx::test(migrations = false)]
@@ -283,7 +291,10 @@ async fn an_infinite_expiry_that_gets_past_the_constraint_denies(pool: PgPool) {
     )
     .await;
 
-    assert_refuses(&lease::read(&pool).await);
+    let reading = lease::read(&pool).await;
+    // feature_not_supported: infinity has no bigint.
+    assert_eq!(reading_code(&reading).as_deref(), Some("0A000"));
+    assert_refuses(&reading);
 }
 
 #[sqlx::test(migrations = false)]
@@ -304,7 +315,7 @@ async fn an_expiry_the_clock_cannot_hold_denies(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_missing_table_denies(pool: PgPool) {
     let reading = lease::read(&pool).await;
-    assert!(matches!(reading.error, Some(StoreError::Database(_))));
+    assert_eq!(reading_code(&reading).as_deref(), Some(UNDEFINED_TABLE));
     assert_refuses(&reading);
 }
 
@@ -315,7 +326,9 @@ async fn a_dropped_table_denies_after_a_current_lease(pool: PgPool) {
     assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
 
     run(&pool, "drop table steward_check_in").await;
-    assert_refuses(&lease::read(&pool).await);
+    let reading = lease::read(&pool).await;
+    assert_eq!(reading_code(&reading).as_deref(), Some(UNDEFINED_TABLE));
+    assert_refuses(&reading);
 }
 
 #[sqlx::test(migrations = false)]
@@ -326,6 +339,15 @@ async fn an_unreachable_database_denies(pool: PgPool) {
         .connect_lazy_with(nowhere);
 
     let reading = lease::read(&unreachable).await;
-    assert!(matches!(reading.error, Some(StoreError::Database(_))));
+    assert!(
+        matches!(
+            reading.error,
+            Some(StoreError::Database(
+                sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut
+            ))
+        ),
+        "{:?}",
+        reading.error
+    );
     assert_refuses(&reading);
 }
