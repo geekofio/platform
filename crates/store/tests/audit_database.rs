@@ -151,6 +151,25 @@ async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
     assert_eq!(count(&pool).await, 0);
 }
 
+// The trigger refuses a wrong link first, so the constraint is tried without it.
+#[sqlx::test(migrations = false)]
+async fn a_previous_hash_of_the_wrong_length_is_refused_without_the_trigger(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "alter table geekofio.audit_entry disable trigger audit_entry_follows",
+    )
+    .await;
+
+    for wrong in [&[][..], &[0; 31], &[0; 33]] {
+        assert_eq!(
+            refusal(raw_insert(&pool, 0, wrong, &HASH).await),
+            check("audit_entry_previous_hash_length")
+        );
+    }
+    raw_insert(&pool, 0, &[0; 32], &HASH).await.unwrap();
+}
+
 const REWRITES: [&str; 3] = [
     "update geekofio.audit_entry set time_micros = 0",
     "delete from geekofio.audit_entry",
