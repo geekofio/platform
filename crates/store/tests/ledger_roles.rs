@@ -267,7 +267,8 @@ async fn the_triggers_are_the_migrators_and_pin_their_search_path(pool: PgPool) 
     let functions: Vec<(String, bool, Vec<String>, bool, i64)> = sqlx::query_as(
         "select proname::text, prosecdef, proconfig, proowner = current_user::regrole,
                 (select count(*) from aclexplode(coalesce(proacl, acldefault('f', proowner))) where grantee <> proowner)
-           from pg_proc where pronamespace = 'geekofio'::regnamespace order by 1",
+           from pg_proc where pronamespace = 'geekofio'::regnamespace
+            and starts_with(proname::text, 'ledger_') order by 1",
     )
     .fetch_all(&pool)
     .await

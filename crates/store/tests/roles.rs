@@ -82,7 +82,8 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
          exception when duplicate_object or unique_violation then null; end $$;
          alter default privileges grant all on schemas to public, geekofio_gateway, pg_monitor;
          alter default privileges grant all on tables to public, geekofio_gateway, pg_monitor;
-         alter default privileges grant all on sequences to public, geekofio_gateway, pg_monitor",
+         alter default privileges grant all on sequences to public, geekofio_gateway, pg_monitor;
+         alter default privileges grant all on functions to public, geekofio_gateway, pg_monitor",
     )
     .await;
     migrate(&pool).await;
@@ -98,6 +99,10 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             select relname || '.' || attname, (aclexplode(attacl)).*, relowner
               from pg_attribute join pg_class on pg_class.oid = attrelid
              where relnamespace = 'geekofio'::regnamespace
+            union all
+            select proname || '()', (aclexplode(coalesce(proacl, acldefault('f', proowner)))).*,
+                   proowner
+              from pg_proc where pronamespace = 'geekofio'::regnamespace
          )
          select coalesce(rolname, 'public')::text, privilege_type, target::text, is_grantable
            from acls left join pg_roles on pg_roles.oid = grantee
@@ -119,6 +124,13 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
     assert_eq!(
         grants,
         [
+            grant("geekofio_gateway", "INSERT", "approval_request.action"),
+            grant("geekofio_gateway", "INSERT", "approval_request.chain"),
+            grant("geekofio_gateway", "INSERT", "approval_request.context"),
+            grant("geekofio_gateway", "INSERT", "approval_request.digest"),
+            grant("geekofio_gateway", "INSERT", "approval_request.expires_at"),
+            grant("geekofio_gateway", "INSERT", "approval_request.resource"),
+            grant("geekofio_gateway", "INSERT", "approval_use.request_id"),
             grant("geekofio_gateway", "INSERT", "ledger_account.agent_uid"),
             grant("geekofio_gateway", "INSERT", "ledger_account.parent_id"),
             grant(
@@ -138,10 +150,16 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "INSERT",
                 "ledger_transaction.to_account_id"
             ),
+            grant("geekofio_gateway", "SELECT", "approval_decision.*"),
+            grant("geekofio_gateway", "SELECT", "approval_request.*"),
+            grant("geekofio_gateway", "SELECT", "approval_use.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
+            grant("geekofio_steward", "INSERT", "approval_decision.approved"),
+            grant("geekofio_steward", "INSERT", "approval_decision.digest"),
+            grant("geekofio_steward", "INSERT", "approval_decision.request_id"),
             grant(
                 "geekofio_steward",
                 "INSERT",
@@ -160,6 +178,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "ledger_transaction.to_account_id"
             ),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
+            grant("geekofio_steward", "SELECT", "approval_decision.*"),
+            grant("geekofio_steward", "SELECT", "approval_request.*"),
+            grant("geekofio_steward", "SELECT", "approval_use.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),

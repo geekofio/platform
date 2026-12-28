@@ -3,9 +3,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::PgPool;
-use sqlx::postgres::types::PgInterval;
 
 use crate::StoreError;
+use crate::time::{from_micros, interval};
 
 /// The lease as of one moment. Pass `now` and `expires_at` to the engine together.
 #[derive(Debug)]
@@ -29,12 +29,10 @@ impl LeaseReading {
 
 /// Records a check-in that holds the lease for `period` from the database's now.
 pub async fn check_in(pool: &PgPool, period: Duration) -> Result<(), StoreError> {
-    let period = PgInterval {
-        months: 0,
-        days: 0,
-        microseconds: i64::try_from(period.as_micros()).map_err(|_| StoreError::Period)?,
-    };
-    sqlx::query(CHECK_IN).bind(period).execute(pool).await?;
+    sqlx::query(CHECK_IN)
+        .bind(interval(period)?)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -83,8 +81,4 @@ pub async fn read(pool: &PgPool) -> LeaseReading {
         },
         None => LeaseReading::refusing(now, StoreError::Time),
     }
-}
-
-fn from_micros(micros: i64) -> Option<SystemTime> {
-    UNIX_EPOCH.checked_add(Duration::from_micros(u64::try_from(micros).ok()?))
 }

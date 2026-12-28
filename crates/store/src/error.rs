@@ -7,8 +7,18 @@ pub enum StoreError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("the steward has never checked in")]
     NoCheckIn,
-    #[error("the lease period does not fit the database's clock")]
+    #[error("the period does not fit the database's clock")]
     Period,
     #[error("a stored time is outside the range this clock can hold")]
     Time,
+    #[error("a request cannot wait longer than 30 days")]
+    Wait,
+    #[error("the context nests sets and records more than 32 deep")]
+    Depth,
+    #[error("the context is longer than 1 MiB")]
+    Size,
+    #[error("the context value `{0}` cannot be read")]
+    Context(String),
+    #[error("a stored request no longer matches its digest")]
+    Altered,
 }
