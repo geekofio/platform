@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -40,30 +42,55 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked --release
 
+  # A pull request mutates the lines it changes. Pushes and the schedule mutate all of
+  # the two crates without I/O, the store being too slow to mutate in full.
   mutants:
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 240 || 35 }}
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
+          # The merge commit's first parent is the base branch.
+          fetch-depth: 2
       - run: rustup toolchain install
       - run: cargo install cargo-mutants --version 27.1.0 --locked
-      # Exits non-zero on a missed or timed out mutant. The store tests take too long to run here.
       - id: mutants
-        run: cargo mutants --package geekofio-gateway --package geekofio-audit --cargo-arg=--locked
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+            cargo mutants --workspace --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked
+          else
+            cargo mutants --package geekofio-gateway --package geekofio-audit --cargo-arg=--locked
+          fi
+      # A diff with nothing to mutate writes no mutants.out, which counts as zeros.
       - name: put the mutant counts in the job summary
         if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
         run: |
           {
             echo "| crate | caught | missed | timeout | unviable |"
             echo "| --- | --- | --- | --- | --- |"
-            for crate in gateway audit; do
-              row="| $crate |"
+            for dir in crates/*/; do
+              row="| $dir |"
               for outcome in caught missed timeout unviable; do
-                row="$row $(grep -c "^crates/$crate/" "mutants.out/$outcome.txt" || true) |"
+                count=$(cat "mutants.out/$outcome.txt" 2>/dev/null | grep -c "^$dir" || true)
+                row="$row $count |"
               done
               echo "$row"
             done
