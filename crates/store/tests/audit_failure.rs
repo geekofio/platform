@@ -243,3 +243,33 @@ async fn an_entry_is_stamped_after_the_appends_ahead_of_it(pool: PgPool) {
     assert!(entry.unwrap().time_micros >= u64::try_from(released).unwrap());
     assert_sound(&pool).await;
 }
+
+/// The lock other appends queue on, and a row another writer has not committed.
+const HOLDS: [&str; 2] = [
+    "select pg_advisory_xact_lock(7450479463790048372)",
+    "insert into geekofio.audit_entry
+        (sequence, time_micros, chain, action, resource, context, outcome, previous_hash, hash)
+     values (1, 1, '{}', 'a', 'r', '[[null,\"record\",0]]', 'allow',
+             (select hash from geekofio.audit_entry), decode(repeat('01', 32), 'hex'))",
+];
+
+#[sqlx::test(migrations = false)]
+async fn an_append_does_not_wait_for_ever(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    append(&gateway).await;
+
+    for hold in HOLDS {
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query(hold).execute(&mut *holder).await.unwrap();
+
+        let refused = tokio::time::timeout(Duration::from_secs(30), try_append(&gateway))
+            .await
+            .expect(hold);
+
+        assert!(matches!(refused, Err(StoreError::Busy)), "{refused:?}");
+        holder.rollback().await.unwrap();
+        assert_eq!(assert_sound(&pool).await.count, 1);
+    }
+    assert_eq!(append(&gateway).await.sequence, 1);
+}

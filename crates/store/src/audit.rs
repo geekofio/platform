@@ -28,6 +28,10 @@ const DURABLE: &str = "
      where pg_catalog.current_setting('synchronous_commit') operator(pg_catalog.=) 'off'
 ";
 
+// Any role can take the lock below, so the wait for it has an end.
+const PATIENCE: &str = "set local lock_timeout = '5s'";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
 // Any number will do, as long as nothing else in the database locks it.
 const LOCK: &str = "select pg_catalog.pg_advisory_xact_lock(7450479463790048372)";
 
@@ -80,8 +84,26 @@ pub async fn append(
     request: &ActionRequest<'_>,
     decision: &Decision,
 ) -> Result<Entry, StoreError> {
+    write(pool, request, decision)
+        .await
+        .map_err(|error| match &error {
+            StoreError::Database(sqlx::Error::Database(refusal))
+                if refusal.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
+            {
+                StoreError::Busy
+            }
+            _ => error,
+        })
+}
+
+async fn write(
+    pool: &PgPool,
+    request: &ActionRequest<'_>,
+    decision: &Decision,
+) -> Result<Entry, StoreError> {
     let mut transaction = pool.begin_with(BEGIN).await?;
     sqlx::query(DURABLE).execute(&mut *transaction).await?;
+    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
     sqlx::query(LOCK).execute(&mut *transaction).await?;
     let now: i64 = sqlx::query_scalar(CLOCK)
         .fetch_one(&mut *transaction)

@@ -21,6 +21,8 @@ pub enum StoreError {
     Context(String),
     #[error("a stored request no longer matches its digest")]
     Altered,
+    #[error("another writer held the audit log for too long")]
+    Busy,
     #[error(transparent)]
     Audit(#[from] geekofio_audit::AuditError),
     #[error("the {column} of the stored entry {sequence:?} cannot be read back")]
