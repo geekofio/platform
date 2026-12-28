@@ -152,6 +152,17 @@ async fn only_regular_files_are_read() {
         "{refused:?}"
     );
     fs::remove_dir(scratch.path().join(TEN)).unwrap();
+
+    // Recovery must not read through a link either.
+    let pending = scratch.path().join(".pending-1-5");
+    symlink(elsewhere.path().join(TEN), &pending).unwrap();
+    let refused = list(&store).await;
+    assert!(
+        matches!(refused, Err(StorageError::NotAFile { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(scratch.names(), [".lock", ".pending-1-5", NINE]);
+    fs::remove_file(pending).unwrap();
     assert_eq!(list(&store).await.unwrap(), [head(9, 1)]);
 }
 
@@ -179,11 +190,13 @@ async fn a_directory_that_cannot_be_read_is_not_an_empty_one() {
     fs::remove_file(scratch.path().join("file")).unwrap();
 
     for locked in [scratch.path().to_owned(), scratch.path().join(NINE)] {
+        // Locked first, so that it is the listing that meets the mode.
+        let held = store.lock().await.unwrap();
         let mode = fs::metadata(&locked).unwrap().permissions();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads whatever the mode says.
         let ignored = fs::File::open(&locked).is_ok();
-        let refused = list(&store).await;
+        let refused = store.list(&held).await;
         fs::set_permissions(&locked, mode).unwrap();
         if ignored {
             eprintln!("skipped: file modes do not stop this user, as when run by root");
