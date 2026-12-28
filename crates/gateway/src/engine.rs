@@ -15,7 +15,7 @@ pub struct ActionRequest<'a> {
     pub action: &'a EntityUid,
     pub resource: &'a EntityUid,
     pub context: &'a Context,
-    /// Action entities come from the schema and can be left out.
+    /// Must hold every principal in `chain` and `resource`, while actions come from the schema.
     pub entities: &'a Entities,
     pub now: SystemTime,
     pub lease_expires_at: SystemTime,
@@ -65,6 +65,12 @@ impl Engine {
                     message: error.to_string(),
                 },
             )?;
+
+        // `in` is false for an absent entity, with no error, so a group forbid would not match.
+        let mut required = request.chain.iter().chain([request.resource]);
+        if let Some(uid) = required.find(|uid| entities.get(uid).is_none()) {
+            return Err(DenyReason::MissingEntity { uid: uid.clone() }.into());
+        }
 
         let mut refused = None;
         let mut autonomous = true;

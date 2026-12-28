@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::{
-    Authorizer, Context, Entities, EntityUid, PolicySet, Request, Schema,
+    Authorizer, Context, Entities, Entity, EntityUid, PolicySet, Request, Schema,
 };
 use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine, PolicySetName};
 
@@ -19,6 +20,14 @@ fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
+fn entity(uid: EntityUid, parents: &[EntityUid]) -> Entity {
+    Entity::new_no_attrs(uid, HashSet::from_iter(parents.iter().cloned()))
+}
+
+fn store(entities: impl IntoIterator<Item = Entity>) -> Entities {
+    Entities::from_entities(entities, None).unwrap()
+}
+
 struct Case {
     chain: Vec<EntityUid>,
     action: EntityUid,
@@ -31,12 +40,20 @@ struct Case {
 
 impl Case {
     fn new(chain: &[&str]) -> Self {
+        let chain: Vec<_> = chain.iter().map(|id| agent(id)).collect();
+        let resource = uid(r#"Repo::"octo-org/example""#);
+        let entities = store(
+            chain
+                .iter()
+                .chain([&resource])
+                .map(|uid| entity(uid.clone(), &[])),
+        );
         Self {
-            chain: chain.iter().map(|id| agent(id)).collect(),
+            chain,
             action: uid(r#"Action::"push""#),
-            resource: uid(r#"Repo::"octo-org/example""#),
+            resource,
             context: Context::empty(),
-            entities: Entities::empty(),
+            entities,
             now: at(100),
             lease_expires_at: at(200),
         }
@@ -134,15 +151,15 @@ const OVERFLOWING_FORBID: &str = r#"
     when { context.size + 9223372036854775807 > 0 };
 "#;
 
-fn overflow_case() -> Case {
-    let mut case = Case::new(&["root"]);
+fn overflow_case(chain: &[&str]) -> Case {
+    let mut case = Case::new(chain);
     case.context = Context::from_json_value(serde_json::json!({ "size": 1 }), None).unwrap();
     case
 }
 
 #[test]
 fn cedar_skips_an_erroring_forbid_and_allows() {
-    let case = overflow_case();
+    let case = overflow_case(&["root"]);
     let request = Request::new(
         case.chain[0].clone(),
         case.action.clone(),
@@ -168,7 +185,7 @@ fn evaluation_error_in_either_set_denies() {
         (PolicySetName::Autonomous, PERMIT_ALL, OVERFLOWING_FORBID),
     ] {
         let engine = Engine::new(OVERFLOW_SCHEMA, permitted, autonomous).unwrap();
-        match overflow_case().decide(&engine) {
+        match overflow_case(&["root"]).decide(&engine) {
             Decision::Deny(DenyReason::EvaluationError {
                 set,
                 principal,
@@ -192,8 +209,7 @@ fn evaluation_error_outranks_an_earlier_refusal() {
         when { context.size + 9223372036854775807 > 0 };
     "#;
     let engine = Engine::new(OVERFLOW_SCHEMA, permitted, "").unwrap();
-    let mut case = overflow_case();
-    case.chain = vec![agent("root"), agent("child")];
+    let case = overflow_case(&["root", "child"]);
     assert!(matches!(
         case.decide(&engine),
         Decision::Deny(DenyReason::EvaluationError { .. })
@@ -301,20 +317,91 @@ fn forbid_on_an_action_group_applies_without_caller_supplied_actions() {
     assert_eq!(case.decide(&engine), not_permitted("root"));
 
     let (schema, _) = Schema::from_cedarschema_str(schema).unwrap();
-    case.entities = schema.action_entities().unwrap();
+    let base = case.entities.clone();
+    let actions = schema.action_entities().unwrap();
+    case.entities = base
+        .clone()
+        .add_entities(actions.iter().cloned(), None)
+        .unwrap();
     assert_eq!(case.decide(&engine), not_permitted("root"));
 
-    case.entities = Entities::from_json_value(
-        serde_json::json!([{
-            "uid": { "type": "Action", "id": "push" },
-            "attrs": {},
-            "parents": []
-        }]),
-        None,
-    )
-    .unwrap();
+    let forged = entity(uid(r#"Action::"push""#), &[]);
+    case.entities = base.add_entities([forged], None).unwrap();
     assert!(matches!(
         case.decide(&engine),
         Decision::Deny(DenyReason::InvalidEntities { .. })
     ));
+}
+
+const GROUP_SCHEMA: &str = r#"
+    entity Group;
+    entity Agent in [Group];
+    entity Repo;
+    action push appliesTo { principal: Agent, resource: Repo };
+"#;
+
+const GROUP_FORBID: &str = r#"
+    permit(principal, action, resource);
+    forbid(principal in Group::"x", action, resource);
+"#;
+
+fn group_engine() -> Engine {
+    Engine::new(GROUP_SCHEMA, GROUP_FORBID, PERMIT_ALL).unwrap()
+}
+
+fn missing(uid: EntityUid) -> Decision {
+    Decision::Deny(DenyReason::MissingEntity { uid })
+}
+
+#[test]
+fn forbid_on_a_group_denies_a_member() {
+    let mut case = Case::new(&["root"]);
+    case.entities = store([
+        entity(agent("root"), &[uid(r#"Group::"x""#)]),
+        entity(case.resource.clone(), &[]),
+    ]);
+    assert_eq!(case.decide(&group_engine()), not_permitted("root"));
+}
+
+#[test]
+fn missing_principal_denies_where_cedar_would_allow() {
+    let mut case = Case::new(&["root"]);
+    case.entities = store([entity(case.resource.clone(), &[])]);
+
+    let request = Request::new(
+        agent("root"),
+        case.action.clone(),
+        case.resource.clone(),
+        case.context.clone(),
+        None,
+    )
+    .unwrap();
+    let policies: PolicySet = GROUP_FORBID.parse().unwrap();
+    let response = Authorizer::new().is_authorized(&request, &policies, &case.entities);
+    assert_eq!(
+        response.decision(),
+        geekofio_gateway::cedar_policy::Decision::Allow
+    );
+    assert_eq!(response.diagnostics().errors().count(), 0);
+
+    assert_eq!(case.decide(&group_engine()), missing(agent("root")));
+}
+
+#[test]
+fn missing_resource_denies() {
+    let engine = engine(PERMIT_ALL, PERMIT_ALL);
+    let mut case = Case::new(&["root"]);
+    case.entities = store([entity(agent("root"), &[])]);
+    assert_eq!(case.decide(&engine), missing(case.resource.clone()));
+}
+
+#[test]
+fn missing_ancestor_in_the_chain_denies() {
+    let engine = engine(PERMIT_ALL, PERMIT_ALL);
+    let mut case = Case::new(&["root", "child"]);
+    case.entities = store([
+        entity(agent("child"), &[]),
+        entity(case.resource.clone(), &[]),
+    ]);
+    assert_eq!(case.decide(&engine), missing(agent("root")));
 }

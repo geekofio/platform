@@ -24,6 +24,10 @@ pub enum DenyReason {
     InvalidEntities {
         message: String,
     },
+    /// A principal in the chain or the resource is not among the entities.
+    MissingEntity {
+        uid: EntityUid,
+    },
     /// Cedar skips a policy that errors, so the response cannot be trusted.
     EvaluationError {
         set: PolicySetName,
