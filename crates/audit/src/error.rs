@@ -26,4 +26,16 @@ pub enum AuditError {
     },
     #[error("entry {sequence} is not the one the head names")]
     HeadMismatch { sequence: u64 },
+    #[error("no anchored head was given")]
+    NoAnchor,
+    #[error("an anchored head counts no entries and has a hash")]
+    EmptyAnchorWithHash,
+    #[error("the anchored head of {count} entries follows one of {after}")]
+    AnchorOutOfOrder { count: u64, after: u64 },
+    #[error("two anchored heads of {count} entries have different hashes")]
+    ConflictingAnchors { count: u64 },
+    #[error("the log ends before entry {sequence} and the anchored head counts {anchored}")]
+    Truncated { sequence: u64, anchored: u64 },
+    #[error("the log up to entry {sequence} is not the one the anchored head names")]
+    Rewritten { sequence: u64 },
 }
