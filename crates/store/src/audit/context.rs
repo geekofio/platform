@@ -50,7 +50,7 @@ fn push_record<'a>(
 /// Accepts only the exact text `encode` writes, so no change to the column goes unseen.
 pub(super) fn decode(text: &str) -> Option<BTreeMap<String, ContextValue>> {
     let nodes: Vec<Node> = serde_json::from_str(text).ok()?;
-    // Read backwards, a set or record finds its members finished, the first one on top.
+    // Read backwards, a set or record finds its members finished, on top of the stack.
     let mut built: Vec<(Option<String>, ContextValue)> = Vec::new();
     for (name, tag, payload) in nodes.into_iter().rev() {
         let value = match (tag.as_str(), payload) {
@@ -77,9 +77,7 @@ fn members(
 ) -> Option<Vec<(Option<String>, ContextValue)>> {
     let count = usize::try_from(count.as_u64()?).ok()?;
     let first = built.len().checked_sub(count)?;
-    let mut members = built.split_off(first);
-    members.reverse();
-    Some(members)
+    Some(built.split_off(first))
 }
 
 fn set(members: Vec<(Option<String>, ContextValue)>) -> Option<BTreeSet<ContextValue>> {
