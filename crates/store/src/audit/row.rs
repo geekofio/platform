@@ -1,6 +1,7 @@
 //! An entry as its row holds it.
 
 use geekofio_audit::{Entry, Outcome};
+use geekofio_gateway::MAX_CONTEXT_DEPTH;
 
 use crate::{StoreError, context};
 
@@ -55,7 +56,8 @@ impl Row {
             resource: self.resource.ok_or_else(|| bad("resource"))?,
             context: self
                 .context
-                .and_then(|text| context::decode(&text, usize::MAX))
+                // A row can be written past the engine. The context record is one level more.
+                .and_then(|text| context::decode(&text, MAX_CONTEXT_DEPTH + 1))
                 .ok_or_else(|| bad("context"))?,
             outcome,
             previous_hash: hash(self.previous_hash, "previous_hash")?,
