@@ -121,7 +121,7 @@ async fn write(
         .ok_or(StoreError::Time)?;
     let entry = Entry::record(previous.as_ref(), now, request, decision)?;
 
-    // A row that would not verify, such as a context nested too deep to parse, rolls back.
+    // A row that does not read back as the entry rolls back.
     let stored = insert(&mut *transaction, &entry).await?;
     if stored != entry {
         return Err(StoreError::NotStored {
