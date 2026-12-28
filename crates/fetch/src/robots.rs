@@ -32,7 +32,7 @@ impl Rules {
                 if value.is_empty() {
                     continue;
                 }
-                let rule = (key == "allow", normalise(value));
+                let rule = (key == "allow", pattern(value));
                 if in_own {
                     own.push(rule.clone());
                 }
@@ -46,13 +46,25 @@ impl Rules {
 
     /// The longest matching rule decides, and `Allow` wins a tie.
     pub(crate) fn allows(&self, path_and_query: &str) -> bool {
-        let path = normalise(path_and_query);
+        // In a request these two are ordinary bytes, which a rule writes encoded.
+        let path = normalise(path_and_query)
+            .replace('*', "%2A")
+            .replace('$', "%24");
         self.0
             .iter()
             .filter(|(_, pattern)| matches(pattern, &path))
             .map(|(allow, pattern)| (pattern.len(), *allow))
             .max()
             .is_none_or(|(_, allow)| allow)
+    }
+}
+
+// `$` anchors only at the end of a rule, and anywhere else is an ordinary byte.
+fn pattern(rule: &str) -> String {
+    let rule = normalise(rule);
+    match rule.strip_suffix('$') {
+        Some(rest) => format!("{}$", rest.replace('$', "%24")),
+        None => rule.replace('$', "%24"),
     }
 }
 
@@ -75,7 +87,7 @@ fn normalise(path: &str) -> String {
         let unreserved = octet.is_ascii_alphanumeric() || b"-._~".contains(&octet);
         // The URL parser encodes these in a path or a query, so both sides must.
         let literal =
-            escaped.is_none() && octet.is_ascii_graphic() && !b"\"'<>^`{}".contains(&octet);
+            escaped.is_none() && octet.is_ascii_graphic() && !b"\"'<>^`{|}".contains(&octet);
         if unreserved || literal {
             out.push(char::from(octet));
         } else {
@@ -142,6 +154,13 @@ mod tests {
             ("/a%2fb", "/a%2Fb", "/a/b"),
             ("/é", "/%C3%A9", "/e"),
             ("/100%", "/100%", "/100"),
+            ("/file-%2A", "/file-*", "/file-x"),
+            ("/file-%2a", "/file-%2A", "/file-x"),
+            ("/a%24", "/a$", "/a"),
+            ("/a%24$", "/a$", "/a$b"),
+            ("/a$b", "/a$b", "/ab"),
+            ("/a|b", "/a%7Cb", "/ab"),
+            ("/a%7Cb", "/a|b", "/ab"),
         ] {
             let robots = format!("User-agent: *\nDisallow: {pattern}");
             assert!(!allows(&robots, matching), "{pattern} {matching}");
@@ -151,12 +170,18 @@ mod tests {
 
     #[test]
     fn a_rule_matches_what_the_url_parser_sends() {
-        // `#` starts a comment, `\` is read as `/`, and the others are pattern or URL syntax.
-        let bytes = (b'!'..=b'~').filter(|byte| !b"#$%*?\\".contains(byte));
+        // `#` starts a comment, `\` is read as `/`, and `%` and `?` are URL syntax.
+        let bytes = (b'!'..=b'~').filter(|byte| !b"#%?\\".contains(byte));
         for c in bytes.map(char::from).chain([' ', 'é']) {
             let url = url::Url::parse(&format!("https://a.test/x{c}y?q={c}z")).unwrap();
             let sent = &url[url::Position::BeforePath..url::Position::AfterQuery];
-            for pattern in [format!("/x{c}y"), format!("/*?q={c}z")] {
+            // A rule can name `*` and `$` only encoded.
+            let written = match c {
+                '*' => "%2A".to_owned(),
+                '$' => "%24".to_owned(),
+                c => c.to_string(),
+            };
+            for pattern in [format!("/x{written}y"), format!("/*?q={written}z")] {
                 let robots = format!("User-agent: *\nDisallow: {pattern}");
                 assert!(!allows(&robots, sent), "{pattern} {sent}");
             }
