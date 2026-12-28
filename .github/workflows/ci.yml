@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -54,8 +52,9 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked --release
 
-  # A pull request mutates the lines it changes, in shards. Otherwise one job mutates all of
-  # the two crates without I/O, the store being too slow to mutate in full.
+  # A pull request mutates the lines it changes, in shards. A push to main mutates all of
+  # the two crates without I/O, the store being too slow to mutate in full. A mutant is
+  # tested by its own package's tests only, so each crate has to catch its own.
   mutants:
     needs: test
     runs-on: ubuntu-latest
@@ -106,11 +105,17 @@ jobs:
           else
             cargo mutants "${args[@]}" --package geekofio-gateway --package geekofio-audit
           fi
-      # A run with nothing to mutate writes no mutants.out, which counts as zeros.
+      # A run with nothing to mutate succeeds and writes no mutants.out, which counts as zeros.
       - name: put the mutant counts in the job summary
         if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
+        env:
+          OUTCOME: ${{ steps.mutants.outcome }}
         run: |
           {
+            if [ "$OUTCOME" != success ] && [ ! -s mutants.out/missed.txt ] && [ ! -s mutants.out/timeout.txt ]; then
+              echo "No mutant results: cargo mutants stopped before testing any."
+              exit 0
+            fi
             echo "| crate | caught | missed | timeout | unviable |"
             echo "| --- | --- | --- | --- | --- |"
             for dir in crates/*/; do
