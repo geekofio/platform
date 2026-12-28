@@ -258,6 +258,18 @@ alter table geekofio.agent_retirement enable always trigger agent_is_final;
 
 -- The foreign key keeps a registered agent from being removed under its account. It does not
 -- compare parents, and a replica session skips it, so the trigger checks both.
+-- The registry starts empty, so an agent account opened before it cannot be registered.
+do $$
+begin
+    if exists (
+        select from geekofio.ledger_account a where a.kind operator(pg_catalog.=) 'agent')
+    then
+        raise exception using
+            errcode = 'object_not_in_prerequisite_state',
+            message = '0005 needs geekofio.ledger_account to hold no agent accounts';
+    end if;
+end
+$$;
 alter table geekofio.ledger_account
     add constraint ledger_account_agent_is_registered
     foreign key (agent_uid) references geekofio.agent (uid);

@@ -186,3 +186,33 @@ async fn even_the_owner_cannot_change_an_account_or_remove_its_agent(pool: PgPoo
     let registered = Some("ledger_account_agent_is_registered");
     refused(&books.owner, remove, FOREIGN_KEY_VIOLATION, registered).await;
 }
+
+const BEFORE_THE_REGISTRY: [&str; 4] = [
+    include_str!("../migrations/0001_lease.sql"),
+    include_str!("../migrations/0002_approval.sql"),
+    include_str!("../migrations/0003_ledger.sql"),
+    include_str!("../migrations/0004_audit.sql"),
+];
+const REGISTRY: &str = include_str!("../migrations/0005_agents.sql");
+
+#[sqlx::test(migrations = false)]
+async fn an_account_older_than_the_registry_stops_its_migration_by_name(pool: PgPool) {
+    for migration in BEFORE_THE_REGISTRY {
+        ok(&pool, migration).await;
+    }
+    ok(&pool, account("early", None)).await;
+
+    let error = execute(&pool, REGISTRY).await.unwrap_err();
+
+    // object_not_in_prerequisite_state
+    assert_eq!(common::code(&error).as_deref(), Some("55000"), "{error}");
+    assert_eq!(
+        error.as_database_error().map(|e| e.message()),
+        Some("0005 needs geekofio.ledger_account to hold no agent accounts")
+    );
+    let registry: bool = sqlx::query_scalar("select to_regclass('geekofio.agent') is not null")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!registry);
+}
