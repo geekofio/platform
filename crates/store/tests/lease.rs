@@ -183,6 +183,23 @@ async fn now_comes_from_the_database_clock(pool: PgPool) {
     assert_eq!(decide(&reading), LAPSED);
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_database_time_before_1970_denies(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    run(
+        &pool,
+        "alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
+         create function pg_catalog.clock_timestamp() returns timestamptz
+           language sql as $$ select timestamptz '1960-01-01' $$",
+    )
+    .await;
+
+    let reading = lease::read(&pool).await;
+    assert!(matches!(reading.error, Some(StoreError::Time)));
+    assert_refuses(&reading);
+}
+
 /// Wrong-answer `int8`, functions and operators in `public`.
 const PLANTED: &str = "
     create domain public.int8 as pg_catalog.int8 check (value < 0);
