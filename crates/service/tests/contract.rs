@@ -43,6 +43,31 @@ fn number(call: &Call) -> usize {
 
 const VARIANTS: usize = 19;
 
+/// Written out by hand, so that two actions of one shape cannot trade names in `Call`.
+fn expected_action(call: &Call) -> &'static str {
+    match call {
+        Call::ReadPublicPage { .. } => "readPublicPage",
+        Call::WriteFinding { .. } => "writeFinding",
+        Call::WriteTask { .. } => "writeTask",
+        Call::RecordSimulatedLedgerEntry { .. } => "recordSimulatedLedgerEntry",
+        Call::ReadFinding { .. } => "readFinding",
+        Call::ReadTask { .. } => "readTask",
+        Call::ReadLedgerEntry { .. } => "readLedgerEntry",
+        Call::PublishExport { .. } => "publishExport",
+        Call::ChangeWorkerProfile { .. } => "changeWorkerProfile",
+        Call::ProposeAmendment { .. } => "proposeAmendment",
+        Call::ModifyRules { .. } => "modifyRules",
+        Call::AccessCredential { .. } => "accessCredential",
+        Call::MakeRealPayment { .. } => "makeRealPayment",
+        Call::CreateOutsideAccount { .. } => "createOutsideAccount",
+        Call::ExtendLease { .. } => "extendLease",
+        Call::ContactOutsideParty { .. } => "contactOutsideParty",
+        Call::CreateSubordinate { .. } => "createSubordinate",
+        Call::FundSubordinate { .. } => "fundSubordinate",
+        Call::RetireSubordinate { .. } => "retireSubordinate",
+    }
+}
+
 fn examples() -> Vec<Call> {
     let mut calls = free();
     calls.extend(approval_tier());
@@ -95,6 +120,9 @@ fn the_calls_are_the_schemas_actions_one_for_one() {
         .collect();
     assert_eq!(calls.len(), VARIANTS);
     assert_eq!(calls, charters());
+    for call in &examples {
+        assert_eq!(call.action(), expected_action(call), "{call:?}");
+    }
 }
 
 /// The engine checks each request against the schema, so none may come back as invalid.
@@ -102,7 +130,7 @@ fn the_calls_are_the_schemas_actions_one_for_one() {
 async fn every_call_makes_a_request_the_schema_accepts(pool: PgPool) {
     let world = World::new(pool).await;
     for call in examples() {
-        let (action, keys) = (call.action(), call.context_keys());
+        let (action, keys) = (expected_action(&call), call.context_keys());
         let _ = world.call("boss", call).await;
         let row = world.last().await;
         assert!(
