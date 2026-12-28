@@ -180,8 +180,6 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
         "create role passed_through; grant pg_write_all_data to passed_through;
          grant passed_through to geekofio_gateway"
             .to_owned(),
-        "grant geekofio_steward to geekofio_gateway with inherit false".to_owned(),
-        "grant geekofio_steward to geekofio_gateway with set false".to_owned(),
         // Owning the database makes a role a member of `pg_database_owner`.
         format!("alter database \"{database}\" owner to geekofio_gateway"),
     ] {
@@ -191,6 +189,19 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
         ));
     }
 
+    // Options on a membership arrived in PostgreSQL 16.
+    let version: i32 = sqlx::query_scalar("select current_setting('server_version_num')::int4")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if version >= 160_000 {
+        for option in ["inherit false", "set false"] {
+            changes.push((
+                format!("grant geekofio_steward to geekofio_gateway with {option}"),
+                "role geekofio_gateway is a member of another role".to_owned(),
+            ));
+        }
+    }
     changes.push((
         format!(
             "grant create on database \"{database}\" to geekofio_gateway;
