@@ -33,6 +33,8 @@ const WATCH: &str = "
       for each row execute function public.note();
     create trigger note after insert on geekofio.ledger_transaction
       for each row execute function public.note();
+    create trigger note after insert on geekofio.spending_cap
+      for each row execute function public.note();
     create trigger note after insert on geekofio.agent
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_activation
@@ -43,13 +45,14 @@ const WATCH: &str = "
 
 /// Every write the lease, the ledger and the agent registry make, and the table each inserts
 /// into. The ledger's agents, `root` and `a`, are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 12] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
     check_in(pool, DAY).await;
     ledger::open_account(pool, "root").await.unwrap();
     ledger::open_account(pool, "a").await.unwrap();
     ledger::fund(pool, "root", cents(100), "month")
         .await
         .unwrap();
+    ledger::set_cap(pool, cents(100)).await.unwrap();
     ledger::delegate(pool, "root", "a", cents(10), "task")
         .await
         .unwrap();
@@ -76,6 +79,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 12] {
         "ledger_account",
         "ledger_account",
         "ledger_transaction",
+        "spending_cap",
         "ledger_transaction",
         "ledger_transaction",
         "ledger_transaction",

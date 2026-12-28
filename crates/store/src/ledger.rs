@@ -2,14 +2,13 @@
 //!
 //! The database enforces the rules. Each transaction moves one amount between two accounts.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use sqlx::postgres::PgArguments;
-use sqlx::postgres::types::PgInterval;
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres};
 
-use crate::durable;
+use crate::{durable, time};
 
 /// Why a call failed. After `Database` a write may or may not have happened: read before a retry.
 #[derive(Debug, thiserror::Error)]
@@ -22,7 +21,11 @@ pub enum LedgerError {
     Unregistered,
     #[error("an amount must be at least one cent")]
     NotPositive,
-    #[error("the time is outside the range the ledger can search")]
+    #[error("the cost would exceed the month's spending cap")]
+    CapExceeded,
+    #[error("no spending cap is set")]
+    NoCap,
+    #[error("the month being spent does not fit the database's clock")]
     Time,
     #[error("the database refused or could not be reached: {0}")]
     Database(#[source] sqlx::Error),
@@ -35,6 +38,8 @@ impl From<sqlx::Error> for LedgerError {
             Some("ledger_account_balance_not_negative") => Self::WouldOverdraw,
             // Through `open_account`, only a parent with no account breaks this.
             Some("ledger_account_follows_the_registry") => Self::UnknownAccount,
+            Some("spending_cap_not_exceeded") => Self::CapExceeded,
+            Some("spending_cap_set") => Self::NoCap,
             _ => Self::Database(error),
         }
     }
@@ -106,17 +111,28 @@ const BALANCE: &str = "
        and ($2::pg_catalog.text is null or a.agent_uid operator(pg_catalog.=) $2)
 ";
 
-// A missing amount gives null rather than a smaller total, a missing time counts, and a total
-// past `bigint` fails the cast.
-const SPENT_SINCE: &str = "
-    select case when pg_catalog.count(*) operator(pg_catalog.=) pg_catalog.count(t.amount_cents)
-                then coalesce(pg_catalog.sum(t.amount_cents), 0)::pg_catalog.int8 end
-      from geekofio.ledger_transaction t
-     where t.kind operator(pg_catalog.=) 'cost'
-       and (t.recorded_at operator(pg_catalog.>=)
-               ('1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $1))
-           is not false
+const SET_CAP: &str = "
+    insert into geekofio.spending_cap (cents) values ($1)
 ";
+
+// The total is null, not zero, when the stored month is ahead of the clock.
+const SPENDING: &str = "
+    select s.cap_cents,
+           (pg_catalog.extract('epoch', m.start) operator(pg_catalog.*) 1000000)::pg_catalog.int8,
+           case when s.month operator(pg_catalog.<) m.start then 0::pg_catalog.int8
+                when s.month operator(pg_catalog.=) m.start then s.total_cents end
+      from geekofio.spending_total s,
+           (select pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC') as start) m
+";
+
+/// The cap and what has been spent against it in one calendar month, UTC, in cents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spending {
+    pub cap: i64,
+    pub spent: i64,
+    /// The first instant of the month, by the database's clock.
+    pub month: SystemTime,
+}
 
 /// Opens an empty budget account for a registered agent, under the account of its parent in
 /// the registry. The parent's account is opened first.
@@ -168,7 +184,7 @@ pub async fn give_back(
     record(pool, "return", from, to, amount, memo).await
 }
 
-/// Records model or cloud spend against an agent's budget.
+/// Records model or cloud spend against an agent's budget, within the month's cap.
 pub async fn record_cost(
     pool: &PgPool,
     agent: &str,
@@ -209,20 +225,21 @@ pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerE
         .ok_or(LedgerError::UnknownAccount)
 }
 
-/// Total cost in cents recorded at or after `since`, by the database's clock.
-pub async fn spent_since(pool: &PgPool, since: SystemTime) -> Result<i64, LedgerError> {
-    let since = since
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| LedgerError::Time)?;
-    let since = PgInterval {
-        months: 0,
-        days: 0,
-        microseconds: i64::try_from(since.as_micros()).map_err(|_| LedgerError::Time)?,
-    };
-    Ok(sqlx::query_scalar(SPENT_SINCE)
-        .bind(since)
-        .fetch_one(pool)
-        .await?)
+/// Caps each month's cost from now on. The pool must hold the steward's role.
+pub async fn set_cap(pool: &PgPool, cap: Cents) -> Result<(), LedgerError> {
+    write(pool, sqlx::query(SET_CAP).bind(cap.get())).await
+}
+
+/// The cap in force and the current month's cost. It is an error if no cap is set.
+pub async fn spending(pool: &PgPool) -> Result<Spending, LedgerError> {
+    let row: Option<(Option<i64>, i64, Option<i64>)> =
+        sqlx::query_as(SPENDING).fetch_optional(pool).await?;
+    let (cap, month, spent) = row.ok_or(LedgerError::NoCap)?;
+    Ok(Spending {
+        cap: cap.ok_or(LedgerError::NoCap)?,
+        spent: spent.ok_or(LedgerError::Time)?,
+        month: time::from_micros(month).ok_or(LedgerError::Time)?,
+    })
 }
 
 async fn record(

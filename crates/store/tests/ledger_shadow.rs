@@ -4,8 +4,6 @@
 mod books;
 mod common;
 
-use std::time::UNIX_EPOCH;
-
 use books::*;
 use common::{check_in, session};
 use geekofio_store::ledger::{self, Account};
@@ -14,6 +12,7 @@ use sqlx::PgPool;
 const LEASE_MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const LEDGER_MIGRATION: &str = include_str!("../migrations/0003_ledger.sql");
 const AGENT_MIGRATION: &str = include_str!("../migrations/0005_agents.sql");
+const CAP_MIGRATION: &str = include_str!("../migrations/0010_spending_cap.sql");
 
 /// Raising functions and operators, and unusable types and catalogs, in `public`.
 const PLANTED: &str = "
@@ -85,7 +84,23 @@ const PLANTED: &str = "
     create domain public.regclass as pg_catalog.regclass check (false);
     create table public.pg_roles ();
     create table public.pg_class ();
-    create table public.pg_proc ()
+    create table public.pg_proc ();
+
+    create function public.date_trunc(text, timestamptz, text) returns timestamptz
+      language sql as $$ select timestamptz '2000-01-01' $$;
+    create function public.extract(text, timestamptz) returns numeric language sql as
+      $$ select 0::numeric $$;
+    create function public.compare(timestamptz, timestamptz) returns boolean language sql as
+      $$ select public.planted() $$;
+    create operator public.= (leftarg = timestamptz, rightarg = timestamptz,
+        function = public.compare);
+    create operator public.< (leftarg = timestamptz, rightarg = timestamptz,
+        function = public.compare);
+    create operator public.> (leftarg = timestamptz, rightarg = timestamptz,
+        function = public.compare);
+    create operator public.>= (leftarg = timestamptz, rightarg = timestamptz,
+        function = public.compare);
+    create operator public.<= (leftarg = bigint, rightarg = bigint, function = public.compare)
 ";
 
 /// Temporary tables and functions under the ledger's names.
@@ -103,6 +118,13 @@ const SHADOW: &str = "
     create function pg_temp.ledger_apply() returns trigger language plpgsql as
       $$ begin return null; end $$;
     create function pg_temp.ledger_authorise() returns trigger language plpgsql as
+      $$ begin return new; end $$;
+    create temp table spending_cap (cents bigint);
+    insert into pg_temp.spending_cap values (0);
+    create temp table spending_total (
+        only_row boolean, cap_cents bigint, month timestamptz, total_cents bigint);
+    insert into pg_temp.spending_total values (true, 0, now(), 0);
+    create function pg_temp.spending_enforce() returns trigger language plpgsql as
       $$ begin return new; end $$
 ";
 
@@ -143,7 +165,7 @@ async fn assert_ledger_works(books: &Books, gateway: &PgPool, steward: &PgPool) 
         ledger::balance(gateway, Account::Funding).await.unwrap(),
         -100
     );
-    assert_eq!(ledger::spent_since(gateway, UNIX_EPOCH).await.unwrap(), 30);
+    assert_eq!(ledger::spending(gateway).await.unwrap().spent, 30);
     assert_eq!(assert_balanced(&books.owner).await, 5);
 }
 
@@ -206,6 +228,7 @@ async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
     ok(&shadowed, LEASE_MIGRATION).await;
     ok(&shadowed, LEDGER_MIGRATION).await;
     ok(&shadowed, AGENT_MIGRATION).await;
+    ok(&shadowed, CAP_MIGRATION).await;
 
     check_in(&pool, common::DAY).await;
     let gateway = session(&pool, AS_GATEWAY).await;
@@ -214,6 +237,7 @@ async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
         register(&pool, agent, parent).await;
         ledger::open_account(&gateway, agent).await.unwrap();
     }
+    ledger::set_cap(&steward, cents(100)).await.unwrap();
     let books = Books {
         owner: pool,
         gateway,

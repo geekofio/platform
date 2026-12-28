@@ -258,7 +258,7 @@ async fn an_unknown_kind_or_a_long_memo_is_refused(pool: PgPool) {
 async fn a_time_that_is_not_finite_is_refused(pool: PgPool) {
     let books = funded(pool).await;
     let at = |time: &str| {
-        insert("cost", "root", "cost", "1")
+        insert("delegate", "root", "a", "1")
             .replace("memo)", "memo, recorded_at)")
             .replace("'raw')", &format!("'raw', '{time}')"))
     };
