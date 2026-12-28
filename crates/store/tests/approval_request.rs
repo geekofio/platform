@@ -107,7 +107,7 @@ async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPoo
     assert_eq!(
         shown[0].context,
         format!(
-            r#"{{"{key}":"{{\"amount\":1}}","nested":{{"record":{{"{key}":"2"}}}},"set":[{{"record":{{"{key}":"[3]"}}}},{{"record":{{"{key}":"x"}}}}]}}"#
+            r#"{{"{key}": "{{\"amount\":1}}", "nested": {{"{key}": "2"}}, "set": [{{"{key}": "[3]"}}, {{"{key}": "x"}}]}}"#
         )
     );
     answer(&pool, id, true).await;
@@ -119,15 +119,15 @@ async fn a_context_key_that_serde_json_treats_as_its_own_round_trips(pool: PgPoo
 async fn a_context_longer_than_the_database_takes_is_refused_by_name(pool: PgPool) {
     migrate(&pool).await;
     let mut action = publish();
-    // `{"a": "..."}` is nine bytes around the string as the database prints it.
+    // `[[null,"record",1],["a","string","..."]]` is 37 bytes around the string.
     let text = |length: usize| context(json!({ "a": "x".repeat(length) }));
-    action.context = text(1_048_576 - 9);
+    action.context = text(1_048_576 - 37);
     let id = file(&pool, &action).await;
     answer(&pool, id, true).await;
     let outcome = claim(&pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
 
-    action.context = text(1_048_576 - 8);
+    action.context = text(1_048_576 - 36);
     let refused = approval::request(&pool, &action.proposal(), DAY).await;
     assert!(matches!(refused, Err(StoreError::Size)), "{refused:?}");
 }

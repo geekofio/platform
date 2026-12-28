@@ -383,6 +383,30 @@ async fn a_row_that_cannot_be_rebuilt_is_an_error_naming_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_object_under_a_reserved_key_is_no_payload(pool: PgPool) {
+    tamperable_log(&pool).await;
+    let head = assert_sound(&pool).await;
+    // The writer's own text but for the payload, which `serde_json::Value` reads as 1.
+    let forge = r#"update geekofio.audit_entry set context = pg_catalog.replace(context::text,
+        '"long",1]', '"long",{"$serde_json::private::RawValue":"1"}]')::json
+        where sequence = 1"#;
+    execute(&pool, forge.to_owned()).await;
+
+    let refused = audit::verify(&pool, &head).await;
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::Row {
+                sequence: Some(1),
+                column: "context"
+            })
+        ),
+        "{refused:?}"
+    );
+    restore(&pool, &head).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn nothing_is_built_or_anchored_on_an_altered_last_entry(pool: PgPool) {
     tamperable_log(&pool).await;
     let head = assert_sound(&pool).await;

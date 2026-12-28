@@ -2,17 +2,18 @@
 //! the gateway claims the approval once, when it carries the action out.
 
 mod digest;
-mod parse;
 mod pending;
+mod render;
 
 use std::time::Duration;
 
+use geekofio_audit::record_context;
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::StoreError;
 use crate::time::interval;
-use digest::Rendered;
+use crate::{StoreError, context};
+use digest::{MAX_DEPTH, Request, too_deep};
 pub use pending::{Filed, Pending, pending};
 
 /// An action that needs a human decision.
@@ -26,12 +27,16 @@ pub struct Proposal<'a> {
 }
 
 impl Proposal<'_> {
-    fn render(&self) -> Result<Rendered, StoreError> {
-        Ok(Rendered {
+    fn to_request(self) -> Result<Request, StoreError> {
+        let context = record_context(self.context)?;
+        if too_deep(&context) {
+            return Err(StoreError::Depth);
+        }
+        Ok(Request {
             chain: self.chain.iter().map(ToString::to_string).collect(),
             action: self.action.to_string(),
             resource: self.resource.to_string(),
-            context: digest::context_value(self.context)?,
+            context,
         })
     }
 }
@@ -61,7 +66,7 @@ pub enum Claim {
 // stands in for one.
 const REQUEST: &str = "
     insert into geekofio.approval_request (chain, action, resource, context, digest, expires_at)
-    values ($1, $2, $3, $4::pg_catalog.jsonb, $5, pg_catalog.now() operator(pg_catalog.+) $6)
+    values ($1, $2, $3, $4::pg_catalog.json, $5, pg_catalog.now() operator(pg_catalog.+) $6)
     returning id
 ";
 
@@ -118,14 +123,14 @@ pub async fn request(
     if wait > MAX_WAIT {
         return Err(StoreError::Wait);
     }
-    let request = proposal.render()?;
+    let request = proposal.to_request()?;
     let digest = request.digest();
     let mut transaction = begin(pool).await?;
     let id = sqlx::query_scalar(REQUEST)
         .bind(&request.chain)
         .bind(&request.action)
         .bind(&request.resource)
-        .bind(request.context.to_string())
+        .bind(context::encode(&request.context))
         .bind(&digest[..])
         .bind(interval(wait)?)
         .fetch_one(&mut *transaction)
@@ -135,7 +140,7 @@ pub async fn request(
     Ok(RequestId(id))
 }
 
-// The database measures the context as it prints it, so only it can say that it is too long.
+// The database holds the limit on the stored text, so only it says that a context is too long.
 fn refusal(error: sqlx::Error) -> StoreError {
     let constraint = error.as_database_error().and_then(|e| e.constraint());
     if constraint == Some("approval_request_context_at_most_1mib") {
@@ -180,12 +185,12 @@ fn stored(
     action: String,
     resource: String,
     context: &str,
-) -> Result<Rendered, StoreError> {
-    Ok(Rendered {
+) -> Result<Request, StoreError> {
+    Ok(Request {
         chain,
         action,
         resource,
-        context: parse::parse(context).map_err(|_| StoreError::Altered)?,
+        context: context::decode(context, MAX_DEPTH + 1).ok_or(StoreError::Altered)?,
     })
 }
 
@@ -214,7 +219,7 @@ async fn try_claim(
     id: RequestId,
     proposal: &Proposal<'_>,
 ) -> Result<Claim, StoreError> {
-    let wanted = proposal.render()?.digest();
+    let wanted = proposal.to_request()?.digest();
     let mut transaction = begin(pool).await?;
     let row: Option<Row> = sqlx::query_as(LOOK_UP)
         .bind(id.0)

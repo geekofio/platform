@@ -12,6 +12,7 @@ const PERMISSION_DENIED: &str = "42501";
 const CHECK_VIOLATION: &str = "23514";
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
+const NOT_NULL_VIOLATION: &str = "23502";
 
 /// Runs `sql`, binding `id`, and expects this refusal from the database.
 async fn assert_refused(pool: &PgPool, sql: &str, id: RequestId, state: &str, by: Option<&str>) {
@@ -354,18 +355,30 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     );
 }
 
-/// Each number is a few bytes in `jsonb` and 131,072 digits as text.
+/// The bound is on the text as stored, spaces and all.
 #[sqlx::test(migrations = false)]
-async fn a_context_that_is_small_to_store_and_huge_to_print_is_refused(pool: PgPool) {
+async fn the_database_takes_a_context_of_1mib_and_no_more(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
 
-    let sql = "insert into geekofio.approval_request
-             (expires_at, chain, action, resource, context, digest)
-         select now() + interval '1 day', '{a}', 'a', 'a',
-                jsonb_agg('1e131071'::numeric), decode(repeat('00', 32), 'hex')
-           from generate_series(1, 9)";
+    let insert = |length: usize| {
+        format!(
+            "insert into geekofio.approval_request
+                 (expires_at, chain, action, resource, context, digest)
+             values (now() + interval '1 day', '{{a}}', 'a', 'a',
+                     ('{{}}' || repeat(' ', {length} - 2))::json,
+                     decode(repeat('00', 32), 'hex'))"
+        )
+    };
     let by = Some("approval_request_context_at_most_1mib");
-    assert_refused(&gateway, sql, RequestId(0), CHECK_VIOLATION, by).await;
-    assert_happy_path(&pool).await;
+    let over = insert(1_048_577);
+    assert_refused(&gateway, &over, RequestId(0), CHECK_VIOLATION, by).await;
+    sqlx::query(sqlx::AssertSqlSafe(insert(1_048_576)))
+        .execute(&gateway)
+        .await
+        .unwrap();
+
+    let none = "insert into geekofio.approval_request (expires_at, chain, action, resource, digest)
+        values (now() + interval '1 day', '{a}', 'a', 'a', decode(repeat('00', 32), 'hex'))";
+    assert_refused(&gateway, none, RequestId(0), NOT_NULL_VIOLATION, None).await;
 }

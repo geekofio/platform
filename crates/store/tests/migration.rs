@@ -12,6 +12,7 @@ use sqlx::migrate::MigrateError;
 
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
+const ENCODING: &str = include_str!("../migrations/0007_approval_encoding.sql");
 
 /// Gives the migration's revoke loop something to take back.
 const OPEN_DEFAULTS: &str = "
@@ -95,6 +96,7 @@ const PLANTED: &str = "
     create domain public.text as pg_catalog.text check (false);
     create domain public.bool as pg_catalog.bool check (false);
     create domain public.bytea as pg_catalog.bytea check (false);
+    create domain public.json as pg_catalog.json check (false);
     create domain public.jsonb as pg_catalog.jsonb check (false);
     create domain public.int8 as pg_catalog.int8 check (false);
     create domain public.timestamptz as pg_catalog.timestamptz check (false);
@@ -159,6 +161,7 @@ async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool
     // The migrator's own bookkeeping is unqualified, so the file runs by itself.
     run(&shadowed, MIGRATION).await;
     run(&shadowed, APPROVAL).await;
+    run(&shadowed, ENCODING).await;
 
     assert_lease_works(&shadowed).await;
     assert_happy_path(&shadowed).await;
@@ -175,6 +178,36 @@ async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
     };
     // duplicate_schema
     assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_filed_request_stops_the_encoding_migration_by_name(pool: PgPool) {
+    let mut before = sqlx::migrate!();
+    before.dangerous_set_table_name("public._sqlx_migrations");
+    before.run_to(6, &pool).await.unwrap();
+    run(
+        &pool,
+        "insert into geekofio.approval_request
+             (expires_at, chain, action, resource, context, digest)
+         values (now() + interval '1 day', '{a}', 'a', 'a', '{}',
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .await;
+
+    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+
+    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 7)) = &error else {
+        panic!("{error}");
+    };
+    // object_not_in_prerequisite_state
+    assert_eq!(code(cause).as_deref(), Some("55000"), "{cause}");
+    assert_eq!(
+        cause.as_database_error().map(|e| e.message()),
+        Some("0007_approval_encoding requires an empty geekofio.approval_request")
+    );
+    run(&pool, "delete from geekofio.approval_request").await;
+    migrate(&pool).await;
+    assert_happy_path(&pool).await;
 }
 
 /// Runs the migration again over roles changed by `change`, and rolls all of it back.

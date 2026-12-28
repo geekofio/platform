@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
-use super::{RequestId, stored};
+use super::{RequestId, render::render, stored};
 use crate::StoreError;
 use crate::time::from_micros;
 
@@ -19,8 +19,8 @@ pub struct Filed {
     pub chain: Vec<String>,
     pub action: String,
     pub resource: String,
-    /// The context as JSON, the very text the digest covers. Parsing it as a
-    /// `serde_json::Value` can show something else.
+    /// The context written out to be read, from the values the digest covers. Two contexts
+    /// never read the same. It holds printable ASCII only: any other character is `\u{..}`.
     pub context: String,
     /// What to hand back to `decide`.
     pub digest: [u8; 32],
@@ -85,7 +85,7 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
         id,
         requested_at: time(1)?,
         expires_at: time(2)?,
-        context: request.context_json(),
+        context: render(&request.context),
         chain: request.chain,
         action: request.action,
         resource: request.resource,

@@ -21,7 +21,8 @@ mod error;
 mod outcome;
 mod verify;
 
-pub use context::ContextValue;
+pub use context::{ContextValue, record_context};
+pub use encode::encode_request;
 pub use entry::Entry;
 pub use error::AuditError;
 pub use outcome::{Outcome, ReasonCode};

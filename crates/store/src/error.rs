@@ -17,8 +17,6 @@ pub enum StoreError {
     Depth,
     #[error("the context is longer than 1 MiB")]
     Size,
-    #[error("the context value `{0}` cannot be read")]
-    Context(String),
     #[error("a stored request no longer matches its digest")]
     Altered,
     #[error("another writer held the audit log for too long")]
