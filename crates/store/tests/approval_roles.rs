@@ -224,6 +224,12 @@ async fn a_request_must_be_well_formed(pool: PgPool) {
         ),
         (
             soon,
+            "'[0:1]={a,b}'",
+            digest,
+            "approval_request_chain_flat_and_whole",
+        ),
+        (
+            soon,
             "'{{a},{b}}'",
             digest,
             "approval_request_chain_flat_and_whole",

@@ -23,6 +23,7 @@ create table geekofio.approval_request (
     constraint approval_request_chain_flat_and_whole check (
         pg_catalog.cardinality(chain) operator(pg_catalog.>) 0
         and pg_catalog.array_ndims(chain) operator(pg_catalog.=) 1
+        and pg_catalog.array_lower(chain, 1) operator(pg_catalog.=) 1
         and pg_catalog.array_position(chain, null) is null),
     constraint approval_request_digest_sha256
         check (pg_catalog.octet_length(digest) operator(pg_catalog.=) 32)
