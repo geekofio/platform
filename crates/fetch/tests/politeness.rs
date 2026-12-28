@@ -121,6 +121,26 @@ async fn a_queue_for_one_host_holds_no_shared_slot() {
     slow.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_out_an_interval_holds_no_shared_slot() {
+    let server = Server::start(|_| ok("page")).await;
+    let interval = Duration::from_secs(3);
+    let mut config = config();
+    config.min_host_interval = interval;
+    config.max_concurrent = 2;
+    let client = Arc::new(client(&server, config));
+    let urls = || ["a", "b"].map(|host| format!("https://{host}.test/robots.txt"));
+    all(&client, urls().to_vec()).await;
+
+    let queued = client.clone();
+    let waiting = tokio::spawn(async move { all(&queued, urls().to_vec()).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    client.get("https://c.test/robots.txt").await.unwrap();
+    assert!(started.elapsed() < interval / 2);
+    waiting.await.unwrap();
+}
+
 /// The first page request gets `status` with `retry_after`, later ones succeed.
 async fn refusing_once(status: u16, retry_after: Option<String>) -> (Server, Client) {
     let count = AtomicUsize::new(0);

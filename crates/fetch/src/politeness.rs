@@ -53,13 +53,13 @@ impl HostLimits {
         self.check_backoff(host)?;
         // Neither semaphore is ever closed.
         let closed = |_| FetchError::Connect(host.to_owned());
-        // The host's slot comes first, so that a queue for one host holds no shared slot.
+        // The shared slot comes last, so that nothing waiting on one host holds it.
         let own = self.slots.acquire().await.map_err(closed)?;
-        let shared = all.acquire().await.map_err(closed)?;
         let mut last = self.last_start.lock().await;
         if let Some(next) = last.and_then(|last| last.checked_add(config.min_host_interval)) {
             sleep_until(next).await;
         }
+        let shared = all.acquire().await.map_err(closed)?;
         self.check_backoff(host)?;
         *last = Some(Instant::now());
         Ok(Permits {
