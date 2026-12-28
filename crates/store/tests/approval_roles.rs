@@ -186,12 +186,6 @@ async fn a_transaction_left_open_past_expiry_can_neither_decide_nor_use(pool: Pg
     let undecided = file(&gateway, &publish()).await;
     let approved = file(&gateway, &publish()).await;
     answer(&steward, approved, true).await;
-    run(
-        &pool,
-        "update geekofio.approval_request set expires_at = now() + interval '2 seconds'",
-    )
-    .await;
-
     for (role, sql, id, by) in [
         (
             AS_STEWARD,
@@ -202,6 +196,11 @@ async fn a_transaction_left_open_past_expiry_can_neither_decide_nor_use(pool: Pg
         (AS_GATEWAY, USE, approved, "approval_use_approved"),
     ] {
         let session = session(&pool, role).await;
+        run(
+            &pool,
+            "update geekofio.approval_request set expires_at = now() + interval '2 seconds'",
+        )
+        .await;
         let mut transaction = session.begin().await.unwrap();
         sqlx::query("select pg_sleep(3)")
             .execute(&mut *transaction)
@@ -329,4 +328,15 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     .await
     .unwrap();
     assert!(!executable);
+
+    let settings: Vec<Option<Vec<String>>> = sqlx::query_scalar(
+        "select proconfig from pg_proc where pronamespace = 'geekofio'::regnamespace",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settings,
+        vec![Some(vec!["search_path=pg_catalog, pg_temp".to_owned()]); 2]
+    );
 }

@@ -69,6 +69,10 @@ async fn the_charter_asks_for_approval_and_one_approval_is_one_use(pool: PgPool)
     let second = approval::claim(&gateway, id, &proposal).await;
     assert!(matches!(second, Claim::AlreadyUsed), "{second:?}");
     assert_eq!(uses(&pool).await, 1);
+
+    expire(&pool, id).await;
+    let later = approval::claim(&gateway, id, &proposal).await;
+    assert!(matches!(later, Claim::AlreadyUsed), "{later:?}");
 }
 
 #[sqlx::test(migrations = false)]
