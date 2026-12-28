@@ -1,0 +1,21 @@
+[package]
+name = "geekofio-store"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "tls-native-tls",
+] }
+thiserror = "2"
+
+[dev-dependencies]
+geekofio-gateway = { path = "../gateway", version = "0.1.0" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros"] }

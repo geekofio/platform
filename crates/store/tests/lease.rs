@@ -1,0 +1,256 @@
+//! The lease read from a real database, judged by the engine and the pinned charter.
+
+mod common;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use common::{DAY, LAPSED, check_in, decide, migrate, near, run, session};
+use geekofio_gateway::Decision;
+use geekofio_store::StoreError;
+use geekofio_store::lease::{self, LeaseReading};
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+
+fn assert_refuses(reading: &LeaseReading) {
+    assert_eq!(reading.expires_at, UNIX_EPOCH);
+    assert!(near(reading.now, SystemTime::now()), "{:?}", reading.now);
+    assert!(reading.error.is_some());
+    assert_eq!(decide(reading), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn no_check_in_denies_and_a_check_in_allows(pool: PgPool) {
+    migrate(&pool).await;
+
+    let empty = lease::read(&pool).await;
+    assert!(matches!(empty.error, Some(StoreError::NoCheckIn)));
+    assert_refuses(&empty);
+
+    check_in(&pool, DAY).await;
+    let current = lease::read(&pool).await;
+    assert!(current.error.is_none(), "{:?}", current.error);
+    assert!(near(current.now, SystemTime::now()), "{:?}", current.now);
+    let left = current.expires_at.duration_since(current.now).unwrap();
+    assert!(
+        left <= DAY && left > DAY - Duration::from_secs(60),
+        "{left:?}"
+    );
+    assert_eq!(decide(&current), Decision::Allow);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_in_is_stamped_and_expired_by_the_database(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+
+    let (age, period): (f64, f64) = sqlx::query_as(
+        "select extract(epoch from now() - checked_in_at)::float8,
+                extract(epoch from expires_at - checked_in_at)::float8
+           from steward_check_in",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert!((0.0..60.0).contains(&age), "{age}");
+    assert_eq!(period, DAY.as_secs_f64());
+}
+
+#[sqlx::test(migrations = false)]
+async fn migrating_twice_keeps_the_lease(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    migrate(&pool).await;
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_expired_check_in_denies_despite_an_earlier_current_one(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "insert into steward_check_in (checked_in_at, expires_at) overriding system value values
+            (now() - interval '2 days', now() + interval '5 days'),
+            (now() - interval '1 day', now() - interval '1 second')",
+    )
+    .await;
+
+    let reading = lease::read(&pool).await;
+    assert!(reading.error.is_none(), "{:?}", reading.error);
+    assert!(reading.expires_at < reading.now);
+    assert_eq!(decide(&reading), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_later_shorter_check_in_overrides_a_longer_one(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, 7 * DAY).await;
+    check_in(&pool, DAY).await;
+
+    let reading = lease::read(&pool).await;
+    let left = reading.expires_at.duration_since(reading.now).unwrap();
+    assert!(left <= DAY, "{left:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_latest_check_in_time_wins_over_the_highest_id(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "insert into steward_check_in (checked_in_at, expires_at) values
+            (now() - interval '1 day', now() - interval '1 second'),
+            (now() - interval '2 days', now() + interval '5 days')",
+    )
+    .await;
+
+    assert_eq!(decide(&lease::read(&pool).await), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_highest_id_wins_between_equal_check_in_times(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "insert into steward_check_in (checked_in_at, expires_at) values
+            (now() - interval '1 day', now() + interval '5 days'),
+            (now() - interval '1 day', now() - interval '1 second')",
+    )
+    .await;
+
+    assert_eq!(decide(&lease::read(&pool).await), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn now_comes_from_the_database_clock(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    run(
+        &pool,
+        "create function public.clock_timestamp() returns timestamptz
+           language sql as $$ select pg_catalog.now() + interval '2 days' $$",
+    )
+    .await;
+    let ahead = session(&pool, "set search_path = public, pg_catalog").await;
+
+    let reading = lease::read(&ahead).await;
+    assert!(reading.now > SystemTime::now() + DAY, "{:?}", reading.now);
+    assert_eq!(decide(&reading), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn now_is_taken_after_waiting_for_a_lock(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, Duration::from_secs(1)).await;
+
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("lock table steward_check_in in access exclusive mode")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let release = async {
+        sqlx::query("select pg_sleep(2)")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        lock.commit().await.unwrap();
+    };
+    let (reading, ()) = tokio::join!(lease::read(&pool), release);
+
+    assert!(reading.error.is_none(), "{:?}", reading.error);
+    assert_eq!(decide(&reading), LAPSED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_in_that_would_never_lapse_or_is_already_over_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+
+    for (sql, constraint) in [
+        (
+            "insert into steward_check_in (expires_at) values ('infinity')",
+            "steward_check_in_expires_at_finite",
+        ),
+        (
+            "insert into steward_check_in (expires_at) values (now())",
+            "steward_check_in_expires_after_check_in",
+        ),
+        (
+            "insert into steward_check_in (expires_at) values (now() - interval '1 second')",
+            "steward_check_in_expires_after_check_in",
+        ),
+        (
+            "insert into steward_check_in (expires_at) values ('-infinity')",
+            "steward_check_in_expires",
+        ),
+    ] {
+        let error = sqlx::query(sql).execute(&pool).await.unwrap_err();
+        let refused_by = error.as_database_error().and_then(|e| e.constraint());
+        assert!(
+            refused_by.is_some_and(|name| name.starts_with(constraint)),
+            "{sql}: {error}"
+        );
+    }
+
+    assert!(lease::check_in(&pool, Duration::ZERO).await.is_err());
+    assert!(matches!(
+        lease::check_in(&pool, Duration::MAX).await,
+        Err(StoreError::Period)
+    ));
+    assert_refuses(&lease::read(&pool).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_infinite_expiry_that_gets_past_the_constraint_denies(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "alter table steward_check_in drop constraint steward_check_in_expires_at_finite;
+         insert into steward_check_in (expires_at) values ('infinity')",
+    )
+    .await;
+
+    assert_refuses(&lease::read(&pool).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_expiry_the_clock_cannot_hold_denies(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "insert into steward_check_in (checked_in_at, expires_at)
+         values ('1900-01-01', '1950-01-01')",
+    )
+    .await;
+
+    let reading = lease::read(&pool).await;
+    assert!(matches!(reading.error, Some(StoreError::Time)));
+    assert_refuses(&reading);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_missing_table_denies(pool: PgPool) {
+    let reading = lease::read(&pool).await;
+    assert!(matches!(reading.error, Some(StoreError::Database(_))));
+    assert_refuses(&reading);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_dropped_table_denies_after_a_current_lease(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+
+    run(&pool, "drop table steward_check_in").await;
+    assert_refuses(&lease::read(&pool).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unreachable_database_denies(pool: PgPool) {
+    let nowhere = pool.connect_options().as_ref().clone().port(1);
+    let unreachable = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy_with(nowhere);
+
+    let reading = lease::read(&unreachable).await;
+    assert!(matches!(reading.error, Some(StoreError::Database(_))));
+    assert_refuses(&reading);
+}
