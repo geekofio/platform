@@ -6,6 +6,8 @@ pub mod ranges;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
 pub const HOSTS: [&str; 5] = ["a.test", "b.test", "c.test", "d.test", "xn--bcher-kva.test"];
 
@@ -78,7 +80,8 @@ struct Load {
 
 pub struct Server {
     pub port: u16,
-    pub root: CertificateDer<'static>,
+    /// The certificate authority, in PEM.
+    pub root: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     load: Arc<Mutex<Load>>,
 }
@@ -119,7 +122,7 @@ impl Server {
         let mut authority = CertificateParams::new(Vec::new()).unwrap();
         authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let authority_key = KeyPair::generate().unwrap();
-        let root = authority.self_signed(&authority_key).unwrap().der().clone();
+        let root = authority.self_signed(&authority_key).unwrap().pem();
         let issuer = Issuer::new(authority, authority_key);
         let key = KeyPair::generate().unwrap();
         let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
@@ -265,16 +268,12 @@ async fn serve(
 /// Nothing is rerouted: what the policy passed is what is dialled, on the server's port.
 pub fn unrouted(
     server: &Server,
-    roots: Vec<CertificateDer<'static>>,
+    roots: Vec<String>,
     answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
 ) -> Client {
-    let mut client = hooks(
-        AddressPolicy::public_and_loopback_for_tests(),
-        roots,
-        answers,
-    );
+    let mut client = hooks(AddressPolicy::public_and_loopback_for_tests(), answers);
     client.0.port = server.port;
-    build(config(), client)
+    build(config(), roots, client)
 }
 
 type Answers = dyn Fn(&str, usize) -> Vec<IpAddr> + Send + Sync;
@@ -297,8 +296,33 @@ impl Client {
     }
 }
 
+/// A file that is removed when this is dropped.
+pub struct Bundle(PathBuf);
+
+impl Bundle {
+    pub fn new(contents: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::SeqCst);
+        let name = format!("geekofio-fetch-{}-{number}.pem", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, contents).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub fn config() -> Config {
-    let mut config = Config::new(HOSTS);
+    // The helpers that build a fetcher name the bundle.
+    let mut config = Config::new(HOSTS, "");
     config.min_host_interval = Duration::ZERO;
     config.total_timeout = Duration::from_secs(20);
     config
@@ -334,20 +358,27 @@ pub fn resolving(
 pub fn hooked(
     config: Config,
     policy: AddressPolicy,
-    roots: Vec<CertificateDer<'static>>,
+    roots: Vec<String>,
     answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
     reroute: impl Fn(SocketAddr) -> SocketAddr + Send + Sync + 'static,
 ) -> Client {
-    let (mut hooks, network) = hooks(policy, roots, answers);
+    let (mut hooks, network) = hooks(policy, answers);
     let dials = network.clone();
     hooks.reroute = Some(Arc::new(move |checked| {
         dials.dials.lock().unwrap().push(checked);
         reroute(checked)
     }));
-    build(config, (hooks, network))
+    build(config, roots, (hooks, network))
 }
 
-fn build(config: Config, (hooks, network): (TestHooks, Arc<Network>)) -> Client {
+fn build(
+    mut config: Config,
+    roots: Vec<String>,
+    (hooks, network): (TestHooks, Arc<Network>),
+) -> Client {
+    // Read at construction, so the file need not outlive this.
+    let bundle = Bundle::new(&roots.concat());
+    config.root_certificates = bundle.path().to_owned();
     Client {
         fetcher: Fetcher::with_test_hooks(config, hooks).unwrap(),
         network,
@@ -356,7 +387,6 @@ fn build(config: Config, (hooks, network): (TestHooks, Arc<Network>)) -> Client 
 
 fn hooks(
     policy: AddressPolicy,
-    roots: Vec<CertificateDer<'static>>,
     answers: impl Fn(&str, usize) -> Vec<IpAddr> + Send + Sync + 'static,
 ) -> (TestHooks, Arc<Network>) {
     let network = Arc::new(Network::default());
@@ -364,7 +394,6 @@ fn hooks(
     let answers: Arc<Answers> = Arc::new(answers);
     let hooks = TestHooks {
         policy,
-        roots,
         resolve: Arc::new(move |name: String| {
             let mut asked = lookups.lookups.lock().unwrap();
             let found = answers(&name, asked.len());

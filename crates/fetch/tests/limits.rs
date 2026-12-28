@@ -255,7 +255,7 @@ async fn oversized_response_headers_are_refused() {
 
 #[test]
 fn defaults() {
-    let config = Config::new(["a.test"]);
+    let config = Config::new(["a.test"], "bundle.pem");
     assert_eq!(config.connect_timeout, Duration::from_secs(10));
     assert_eq!(config.total_timeout, Duration::from_secs(30));
     assert_eq!(config.max_body_bytes, 2 * 1024 * 1024);

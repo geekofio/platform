@@ -25,9 +25,14 @@ fn the_default_policy_refuses_every_range() {
     }
 }
 
+// Needs the system resolver to map `localhost.` to loopback, as RFC 6761 asks of it.
 #[tokio::test]
 async fn a_name_for_this_machine_is_refused() {
-    let fetcher = Fetcher::new(Config::new(["localhost"])).unwrap();
+    let authority = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let bundle = std::env::temp_dir().join(format!("default-policy-{}.pem", std::process::id()));
+    std::fs::write(&bundle, authority.cert.pem()).unwrap();
+    let fetcher = Fetcher::new(Config::new(["localhost"], &bundle)).unwrap();
+    std::fs::remove_file(&bundle).unwrap();
     let error = fetcher.get("https://localhost/").await.unwrap_err();
     assert!(
         matches!(

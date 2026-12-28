@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The only thing a server learns about who is asking.
@@ -34,6 +35,9 @@ pub(crate) const CONTENT_TYPES: [&str; 11] = [
 pub struct Config {
     /// Exact host names. An empty list refuses every request.
     pub allowed_hosts: Vec<String>,
+    /// A PEM bundle of root certificates, typically the gateway host's system bundle. It is the
+    /// only source of trust, and it is read once.
+    pub root_certificates: PathBuf,
     /// Covers name resolution, the TCP connection and the TLS handshake.
     pub connect_timeout: Duration,
     /// Covers one `get`, with its redirects, robots.txt and waits.
@@ -49,9 +53,13 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(allowed_hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn new(
+        allowed_hosts: impl IntoIterator<Item = impl Into<String>>,
+        root_certificates: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             allowed_hosts: allowed_hosts.into_iter().map(Into::into).collect(),
+            root_certificates: root_certificates.into(),
             connect_timeout: Duration::from_secs(10),
             total_timeout: Duration::from_secs(30),
             max_body_bytes: 2 * 1024 * 1024,

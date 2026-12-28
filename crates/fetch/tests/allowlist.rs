@@ -2,9 +2,7 @@
 
 mod common;
 
-use std::process::Command;
-
-use common::{Server, client, config, ok};
+use common::{Bundle, Server, client, config, ok};
 use geekofio_fetch::{Config, ConfigError, FetchError, Fetcher, MAX_URL_BYTES, USER_AGENT};
 
 #[tokio::test]
@@ -91,6 +89,9 @@ async fn an_empty_allowlist_refuses_everything() {
 
 #[test]
 fn entries_that_are_not_host_names_are_refused() {
+    let authority = rcgen::generate_simple_self_signed(vec!["a.test".to_owned()]).unwrap();
+    let bundle = Bundle::new(&authority.cert.pem());
+    let new = |hosts: &[&str]| Config::new(hosts.iter().copied(), bundle.path());
     for entry in [
         "",
         ".",
@@ -107,54 +108,22 @@ fn entries_that_are_not_host_names_are_refused() {
         "a.test/path",
         "a b.test",
     ] {
-        let error = Fetcher::new(Config::new(["a.test", entry])).err();
+        let error = Fetcher::new(new(&["a.test", entry])).err();
         assert_eq!(
             error,
             Some(ConfigError::Host(entry.to_owned())),
             "{entry:?}"
         );
     }
-    assert!(Fetcher::new(Config::new(["a.test"])).is_ok());
+    assert!(Fetcher::new(new(&["a.test"])).is_ok());
     for set in [
         |c: &mut Config| c.max_concurrent = 0,
         |c: &mut Config| c.max_concurrent_per_host = 0,
         |c: &mut Config| c.max_concurrent = usize::MAX,
     ] {
-        let mut config = Config::new(["a.test"]);
+        let mut config = new(&["a.test"]);
         set(&mut config);
         assert_eq!(Fetcher::new(config).err(), Some(ConfigError::Concurrency));
-    }
-}
-
-// Each case runs in a child of this test binary, so no other test sees the variable.
-#[test]
-fn certificate_variables_in_the_environment_are_refused() {
-    const CASE: &str = "GEEKOFIO_TEST_CASE";
-    if let Ok(case) = std::env::var(CASE) {
-        let expected = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
-            .into_iter()
-            .find(|name| *name == case)
-            .map(ConfigError::RootsOverridden);
-        assert_eq!(Fetcher::new(Config::new(["a.test"])).err(), expected);
-        return;
-    }
-    for case in ["SSL_CERT_FILE", "SSL_CERT_DIR", "neither"] {
-        let mut child = Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "certificate_variables_in_the_environment_are_refused",
-            ])
-            .env_remove("SSL_CERT_FILE")
-            .env_remove("SSL_CERT_DIR")
-            .env(CASE, case);
-        if case != "neither" {
-            child.env(case, "");
-        }
-        let output = child.output().unwrap();
-        let report = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{case}: {report}");
-        assert!(report.contains("1 passed"), "{case}: {report}");
     }
 }
 

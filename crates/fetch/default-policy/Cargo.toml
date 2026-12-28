@@ -8,4 +8,5 @@ publish = false
 
 [dev-dependencies]
 geekofio-fetch = { path = "..", version = "0.1.0" }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 tokio = { version = "1", features = ["macros", "rt"] }

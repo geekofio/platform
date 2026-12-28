@@ -1,4 +1,5 @@
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::Range;
@@ -9,10 +10,12 @@ pub enum ConfigError {
     Host(String),
     #[error("a concurrency cap is zero or too large")]
     Concurrency,
-    #[error("{0} is set, which would change the trusted certificates")]
-    RootsOverridden(&'static str),
-    #[error("no root certificate could be loaded")]
-    Roots,
+    #[error("cannot read the root certificates at {0:?}: {1}")]
+    RootsUnreadable(PathBuf, std::io::ErrorKind),
+    #[error("{0:?} is not a PEM bundle with a usable certificate")]
+    Roots(PathBuf),
+    #[error("TLS cannot be set up")]
+    Tls,
 }
 
 /// The messages carry nothing from the resolver and no text a server chose, except the name of a

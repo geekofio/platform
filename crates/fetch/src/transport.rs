@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 
 use http_body_util::Empty;
@@ -13,6 +14,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use url::Url;
@@ -35,23 +37,28 @@ pub(crate) struct Exchange {
     pub(crate) _connection: JoinSet<()>,
 }
 
-pub(crate) fn system_roots() -> Vec<CertificateDer<'static>> {
-    rustls_native_certs::load_native_certs().certs
+/// The roots in the bundle at `path` and no others.
+pub(crate) fn roots(path: &Path) -> Result<RootCertStore, ConfigError> {
+    let pem = std::fs::read(path)
+        .map_err(|error| ConfigError::RootsUnreadable(path.to_owned(), error.kind()))?;
+    let refused = || ConfigError::Roots(path.to_owned());
+    let certificates = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| refused())?;
+    let mut roots = RootCertStore::empty();
+    // A system bundle may hold a few certificates that rustls cannot use.
+    roots.add_parsable_certificates(certificates);
+    if roots.is_empty() {
+        return Err(refused());
+    }
+    Ok(roots)
 }
 
 impl Transport {
-    pub(crate) fn new(
-        policy: AddressPolicy,
-        certificates: Vec<CertificateDer<'static>>,
-    ) -> Result<Self, ConfigError> {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(certificates);
-        if roots.is_empty() {
-            return Err(ConfigError::Roots);
-        }
+    pub(crate) fn new(policy: AddressPolicy, roots: RootCertStore) -> Result<Self, ConfigError> {
         let mut tls = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
-            .map_err(|_| ConfigError::Roots)?
+            .map_err(|_| ConfigError::Tls)?
             .with_root_certificates(roots)
             .with_no_client_auth();
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -168,12 +175,12 @@ impl Transport {
 
 #[cfg(test)]
 mod tests {
-    use super::{Transport, system_roots};
+    use super::{RootCertStore, Transport};
     use crate::AddressPolicy;
 
     #[test]
     fn the_shipped_transport_dials_the_https_port() {
-        let transport = Transport::new(AddressPolicy::public(), system_roots()).unwrap();
+        let transport = Transport::new(AddressPolicy::public(), RootCertStore::empty()).unwrap();
         assert_eq!(transport.port(), 443);
     }
 }
