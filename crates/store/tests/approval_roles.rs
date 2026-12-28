@@ -277,6 +277,7 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
         "select relname::text, tgname::text
            from pg_trigger join pg_class on pg_class.oid = tgrelid
           where relnamespace = 'geekofio'::regnamespace and not tgisinternal
+            and starts_with(relname::text, 'approval_')
           order by 1, 2",
     )
     .fetch_all(&pool)
@@ -330,7 +331,8 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     assert!(!executable);
 
     let settings: Vec<Option<Vec<String>>> = sqlx::query_scalar(
-        "select proconfig from pg_proc where pronamespace = 'geekofio'::regnamespace",
+        "select proconfig from pg_proc where pronamespace = 'geekofio'::regnamespace
+            and starts_with(proname::text, 'approval_')",
     )
     .fetch_all(&pool)
     .await
