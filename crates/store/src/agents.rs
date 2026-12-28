@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
-use sqlx::PgPool;
-use sqlx::postgres::PgQueryResult;
 use sqlx::postgres::types::PgInterval;
+use sqlx::postgres::{PgArguments, PgQueryResult};
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres};
 
 use crate::StoreError;
 use crate::time::interval;
@@ -17,6 +18,7 @@ use crate::time::interval;
 pub const MAX_CHAIN: usize = 8;
 
 const AGENT_TYPE: &str = "Geekofio::Agent";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -70,6 +72,21 @@ impl Proposal {
 
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
+// The registry refuses any other level, whatever the session's default.
+const BEGIN: &str = "begin isolation level read committed";
+
+// Any role can take the registry's lock, so the wait for it is bounded. With
+// `synchronous_commit` off, a crash can lose a retirement that was reported as made.
+const SETTINGS: &str = "
+    select pg_catalog.set_config('lock_timeout', '5s', true),
+           pg_catalog.set_config('synchronous_commit',
+               case when pg_catalog.current_setting('synchronous_commit')
+                             operator(pg_catalog.=) 'off'
+                    then 'on'
+                    else pg_catalog.current_setting('synchronous_commit') end,
+               true)
+";
+
 const CREATE_ROOT: &str = "
     insert into geekofio.agent (uid, orchestrator, expires_at)
     values ($1, $2, '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3)
@@ -136,13 +153,11 @@ pub async fn create_root(
     orchestrator: bool,
     expires_at: SystemTime,
 ) -> Result<(), StoreError> {
-    let done = sqlx::query(CREATE_ROOT)
+    let insert = sqlx::query(CREATE_ROOT)
         .bind(name(agent)?)
         .bind(orchestrator)
-        .bind(since_epoch(expires_at)?)
-        .execute(pool)
-        .await;
-    written(done, agent, agent)
+        .bind(since_epoch(expires_at)?);
+    written(write(pool, insert).await, agent, agent)
 }
 
 /// Registers a subordinate, which cannot act until `activate`.
@@ -152,24 +167,22 @@ pub async fn propose_subordinate(
     agent: &EntityUid,
     expires_at: SystemTime,
 ) -> Result<(), StoreError> {
-    let done = sqlx::query(PROPOSE)
+    let insert = sqlx::query(PROPOSE)
         .bind(name(agent)?)
         .bind(since_epoch(expires_at)?)
-        .bind(name(parent)?)
-        .execute(pool)
-        .await;
-    written(done, agent, parent)
+        .bind(name(parent)?);
+    written(write(pool, insert).await, agent, parent)
 }
 
 pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
-    let done = sqlx::query(ACTIVATE).bind(name(agent)?).execute(pool).await;
-    written(done, agent, agent)
+    let insert = sqlx::query(ACTIVATE).bind(name(agent)?);
+    written(write(pool, insert).await, agent, agent)
 }
 
 /// Retires an agent for good, and with it every agent below.
 pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
-    let done = sqlx::query(RETIRE).bind(name(agent)?).execute(pool).await;
-    written(done, agent, agent)
+    let insert = sqlx::query(RETIRE).bind(name(agent)?);
+    written(write(pool, insert).await, agent, agent)
 }
 
 /// The chain of an agent that may act: it and all above it are active.
@@ -243,6 +256,17 @@ fn since_epoch(time: SystemTime) -> Result<PgInterval, StoreError> {
     )
 }
 
+async fn write(
+    pool: &PgPool,
+    insert: Query<'static, Postgres, PgArguments>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    let mut transaction = pool.begin_with(BEGIN).await?;
+    sqlx::query(SETTINGS).execute(&mut *transaction).await?;
+    let done = insert.execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    Ok(done)
+}
+
 /// An insert that selected no agent wrote nothing. `sought` is the agent it selected by.
 fn written(
     done: Result<PgQueryResult, sqlx::Error>,
@@ -259,7 +283,11 @@ fn written(
 
 /// Names the rule of the registry that a write broke.
 fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreError {
-    let constraint = error.as_database_error().and_then(|e| e.constraint());
+    let database = error.as_database_error();
+    if database.and_then(|e| e.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) {
+        return StoreError::AgentBusy;
+    }
+    let constraint = database.and_then(|e| e.constraint());
     let agent = agent.to_string();
     match constraint {
         Some("agent_uid_once") => StoreError::AgentTaken(agent),

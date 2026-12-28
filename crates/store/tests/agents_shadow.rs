@@ -27,6 +27,8 @@ const PLANTED: &str = "
       $$ begin raise exception 'a planted name was used'; end $$;
     create function public.current_setting(text) returns text language sql as
       $$ select public.planted()::text $$;
+    create function public.set_config(text, text, boolean) returns text language sql as
+      $$ select public.planted()::text $$;
     create function public.pg_advisory_xact_lock(bigint) returns void language plpgsql as
       $$ begin raise exception 'a planted name was used'; end $$;
     create function public.hashtextextended(text, integer) returns bigint language sql as

@@ -36,6 +36,8 @@ pub enum StoreError {
     AgentOutlivesParent(String),
     #[error("there is already an orchestrator")]
     AgentSecondOrchestrator,
+    #[error("another writer held the agent registry for too long")]
+    AgentBusy,
     #[error("`{0}` does not name an agent")]
     AgentUid(String),
     #[error("the steward has never checked in")]
