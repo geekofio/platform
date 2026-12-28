@@ -306,6 +306,7 @@ async fn absent_data_refuses(pool: PgPool) {
     assert_eq!(assert_balanced(&books.owner).await, 1);
 }
 
+/// The migration counts from the first instant of the month in UTC, whatever zone runs it.
 #[sqlx::test(migrations = false)]
 async fn the_migration_counts_what_this_month_already_spent(pool: PgPool) {
     ok(&pool, LEASE_MIGRATION).await;
@@ -319,21 +320,37 @@ async fn the_migration_counts_what_this_month_already_spent(pool: PgPool) {
     ledger::fund(&steward, "root", cents(100), "")
         .await
         .unwrap();
-    for amount in [7, 2] {
-        ledger::record_cost(&gateway, "root", cents(amount), "")
-            .await
-            .unwrap();
+    for (amount, at) in [
+        (20, "2099-12-31 23:59:59.999999+00"),
+        (7, "2100-01-01 00:00:00+00"),
+        (2, "2100-01-31 09:00:00+00"),
+    ] {
+        let stamped = cost(amount)
+            .replace("memo)", "memo, recorded_at)")
+            .replace("'raw')", &format!("'raw', '{at}')"));
+        ok(&pool, stamped).await;
     }
     ledger::record_simulated_pay(&gateway, "root", cents(11), "")
         .await
         .unwrap();
-    let old = cost(20)
-        .replace("memo)", "memo, recorded_at)")
-        .replace("'raw')", "'raw', '2000-01-01')");
-    ok(&pool, old).await;
+    // Late in January by UTC, and already February fourteen hours ahead.
+    ok(
+        &pool,
+        "alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
+         create function pg_catalog.clock_timestamp() returns timestamptz
+           language sql as $$ select timestamptz '2100-01-31 23:00:00+00' $$",
+    )
+    .await;
+    let east = session(&pool, "set timezone = 'Pacific/Kiritimati'").await;
 
-    ok(&pool, CAP_MIGRATION).await;
+    ok(&east, CAP_MIGRATION).await;
 
+    let month: bool =
+        sqlx::query_scalar("select month = '2100-01-01 00:00:00+00' from geekofio.spending_total")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(month);
     ledger::set_cap(&steward, cents(10)).await.unwrap();
     assert_eq!(ledger::spending(&gateway).await.unwrap().spent, 9);
     assert_exceeds(ledger::record_cost(&gateway, "root", cents(2), "").await);
