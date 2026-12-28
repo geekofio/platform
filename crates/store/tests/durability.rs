@@ -1,12 +1,17 @@
 //! A write that has returned is on disk, whatever the session's `synchronous_commit` says.
 
+#[path = "common/agents.rs"]
+mod agent;
 #[path = "common/ledger.rs"]
 mod books;
 mod common;
 
-use books::cents;
+use std::time::Duration;
+
+use agent::{tomorrow, uid};
+use books::{cents, register};
 use common::{DAY, check_in, migrate, run, session};
-use geekofio_store::ledger;
+use geekofio_store::{agents, ledger};
 use sqlx::PgPool;
 
 /// Records the setting each insert commits under.
@@ -27,14 +32,21 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.ledger_account
       for each row execute function public.note();
     create trigger note after insert on geekofio.ledger_transaction
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_activation
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_retirement
       for each row execute function public.note()
 ";
 
-/// Every write the lease and the ledger make, and the table each inserts into.
-async fn write_everything(pool: &PgPool) -> [&'static str; 8] {
+/// Every write the lease, the ledger and the agent registry make, and the table each inserts
+/// into. The ledger's agents, `root` and `a`, are registered already.
+async fn write_everything(pool: &PgPool) -> [&'static str; 12] {
     check_in(pool, DAY).await;
-    ledger::open_account(pool, "root", None).await.unwrap();
-    ledger::open_account(pool, "a", Some("root")).await.unwrap();
+    ledger::open_account(pool, "root").await.unwrap();
+    ledger::open_account(pool, "a").await.unwrap();
     ledger::fund(pool, "root", cents(100), "month")
         .await
         .unwrap();
@@ -50,6 +62,15 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 8] {
     ledger::record_simulated_pay(pool, "a", cents(3), "pay")
         .await
         .unwrap();
+    let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());
+    agents::create_root(pool, &boss, false, expires)
+        .await
+        .unwrap();
+    agents::propose_subordinate(pool, &boss, &sub, expires - Duration::from_secs(60))
+        .await
+        .unwrap();
+    agents::activate(pool, &sub).await.unwrap();
+    agents::retire(pool, &sub).await.unwrap();
     [
         "steward_check_in",
         "ledger_account",
@@ -59,12 +80,18 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 8] {
         "ledger_transaction",
         "ledger_transaction",
         "ledger_transaction",
+        "agent",
+        "agent",
+        "agent_activation",
+        "agent_retirement",
     ]
 }
 
 /// What the writes of a session set up by `setup` committed under.
 async fn settings(pool: PgPool, setup: &'static str, expected: &str) {
     migrate(&pool).await;
+    register(&pool, "root", None).await;
+    register(&pool, "a", Some("root")).await;
     run(&pool, WATCH).await;
     let writer = session(&pool, setup).await;
     let before: String = sqlx::query_scalar("show synchronous_commit")

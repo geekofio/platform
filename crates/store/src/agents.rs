@@ -11,8 +11,8 @@ use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres};
 
-use crate::StoreError;
 use crate::time::{from_micros, interval};
+use crate::{StoreError, durable};
 
 /// The most agents a chain can hold, the root included.
 pub const MAX_CHAIN: usize = 8;
@@ -96,20 +96,8 @@ impl Proposal {
 
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
-// The registry refuses any other level, whatever the session's default.
-const BEGIN: &str = "begin isolation level read committed";
-
-// Any role can take the registry's lock, so the wait for it is bounded. With
-// `synchronous_commit` off, a crash can lose a retirement that was reported as made.
-const SETTINGS: &str = "
-    select pg_catalog.set_config('lock_timeout', '5s', true),
-           pg_catalog.set_config('synchronous_commit',
-               case when pg_catalog.current_setting('synchronous_commit')
-                             operator(pg_catalog.=) 'off'
-                    then 'on'
-                    else pg_catalog.current_setting('synchronous_commit') end,
-               true)
-";
+// Any role can take the registry's lock, so the wait for it is bounded.
+const PATIENCE: &str = "set local lock_timeout = '5s'";
 
 const CREATE_ROOT: &str = "
     insert into geekofio.agent (uid, orchestrator, expires_at)
@@ -304,8 +292,8 @@ async fn write(
     pool: &PgPool,
     insert: Query<'static, Postgres, PgArguments>,
 ) -> Result<PgQueryResult, sqlx::Error> {
-    let mut transaction = pool.begin_with(BEGIN).await?;
-    sqlx::query(SETTINGS).execute(&mut *transaction).await?;
+    let mut transaction = durable::begin(pool).await?;
+    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
     let done = insert.execute(&mut *transaction).await?;
     transaction.commit().await?;
     Ok(done)

@@ -8,9 +8,11 @@ mod common;
 
 use agent::*;
 use books::*;
-use common::session;
+use common::{migrate, session};
+use geekofio_store::StoreError;
 use geekofio_store::ledger::{self, Account, LedgerError};
 use sqlx::PgPool;
+use sqlx::migrate::MigrateError;
 
 const RESTRICT_VIOLATION: &str = "23001";
 const FOLLOWS: Option<&str> = Some("ledger_account_follows_the_registry");
@@ -187,32 +189,30 @@ async fn even_the_owner_cannot_change_an_account_or_remove_its_agent(pool: PgPoo
     refused(&books.owner, remove, FOREIGN_KEY_VIOLATION, registered).await;
 }
 
-const BEFORE_THE_REGISTRY: [&str; 4] = [
-    include_str!("../migrations/0001_lease.sql"),
-    include_str!("../migrations/0002_approval.sql"),
-    include_str!("../migrations/0003_ledger.sql"),
-    include_str!("../migrations/0004_audit.sql"),
-];
-const REGISTRY: &str = include_str!("../migrations/0005_agents.sql");
-
 #[sqlx::test(migrations = false)]
 async fn an_account_older_than_the_registry_stops_its_migration_by_name(pool: PgPool) {
-    for migration in BEFORE_THE_REGISTRY {
-        ok(&pool, migration).await;
-    }
+    // A database that stopped at 0004, with its record where `migrate` keeps it.
+    ok(&pool, "create schema geekofio_migrations").await;
+    let mut before = sqlx::migrate!();
+    before.dangerous_set_table_name("geekofio_migrations._sqlx_migrations");
+    before.run_to(4, &pool).await.unwrap();
     ok(&pool, account("early", None)).await;
 
-    let error = execute(&pool, REGISTRY).await.unwrap_err();
+    let error = geekofio_store::migrate(&pool).await.unwrap_err();
 
+    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 5)) = &error else {
+        panic!("{error}");
+    };
     // object_not_in_prerequisite_state
-    assert_eq!(common::code(&error).as_deref(), Some("55000"), "{error}");
+    assert_eq!(common::code(cause).as_deref(), Some("55000"), "{cause}");
     assert_eq!(
-        error.as_database_error().map(|e| e.message()),
+        cause.as_database_error().map(|e| e.message()),
         Some("0005 needs geekofio.ledger_account to hold no agent accounts")
     );
-    let registry: bool = sqlx::query_scalar("select to_regclass('geekofio.agent') is not null")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!registry);
+    ok(
+        &pool,
+        "delete from geekofio.ledger_account where kind = 'agent'",
+    )
+    .await;
+    migrate(&pool).await;
 }
