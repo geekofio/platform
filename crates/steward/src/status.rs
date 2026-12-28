@@ -1,0 +1,58 @@
+//! One screen.
+
+use geekofio_store::approval::{self, Pending};
+use geekofio_store::lease;
+use sqlx::PgPool;
+
+use crate::failure::Failure;
+use crate::text::say;
+use crate::{agents, log};
+
+/// Prints every part it can, and fails with the first that it cannot.
+pub(crate) async fn show(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+    let mut failed = Ok(());
+    let lease = crate::lease::describe(&lease::read(pool).await).map(|(line, _)| line);
+    part(out, &mut failed, "lease", lease);
+    let waiting = approval::pending(pool).await.map_err(Failure::from);
+    let waiting = waiting.map(|entries| {
+        let damaged = entries
+            .iter()
+            .filter(|entry| !matches!(entry, Pending::Intact(_)))
+            .count();
+        match damaged {
+            0 => entries.len().to_string(),
+            _ => format!(
+                "{}, of which {damaged} ALTERED or UNREADABLE",
+                entries.len()
+            ),
+        }
+    });
+    part(out, &mut failed, "requests waiting", waiting);
+    let log = log::check(pool, None)
+        .await
+        .map(|head| format!("{} entries, verifies", head.count));
+    part(out, &mut failed, "audit log", log);
+    say!(out, "root agents");
+    if let Err(failure) = agents::roots(pool, out).await {
+        say!(out, "  CANNOT BE READ");
+        failed = failed.and(Err(failure));
+    }
+    failed
+}
+
+fn part(
+    out: &mut String,
+    failed: &mut Result<(), Failure>,
+    name: &str,
+    value: Result<String, Failure>,
+) {
+    match value {
+        Ok(value) => say!(out, "{name}: {value}"),
+        Err(failure) => {
+            say!(out, "{name}: CANNOT BE TRUSTED, see the error");
+            if failed.is_ok() {
+                *failed = Err(failure);
+            }
+        }
+    }
+}

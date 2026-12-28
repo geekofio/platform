@@ -1,0 +1,142 @@
+//! The lease, charter 3.5 and 3.6.
+
+use std::time::Duration;
+
+use geekofio_store::StoreError;
+use geekofio_store::lease::{self, LeaseReading};
+use sqlx::PgPool;
+
+use crate::failure::{Failure, confirmed, unsure};
+use crate::text::{say, span, utc};
+
+/// The shortest period the database can express, which has passed by the time it commits.
+const AT_ONCE: Duration = Duration::from_micros(1);
+
+/// One line on the lease, and whether it is current.
+pub(crate) fn describe(reading: &LeaseReading) -> Result<(String, bool), Failure> {
+    match &reading.error {
+        None => {}
+        Some(StoreError::NoCheckIn) => {
+            return Ok(("lapsed: there has never been a check-in".to_owned(), false));
+        }
+        Some(error) => {
+            return Err(Failure::Database(format!(
+                "the lease cannot be read: {}",
+                crate::text::escape(&error.to_string())
+            )));
+        }
+    }
+    let left = reading
+        .expires_at
+        .duration_since(reading.now)
+        .ok()
+        .filter(|left| !left.is_zero());
+    Ok(match left {
+        Some(left) => (
+            format!(
+                "current, expires {} (in {})",
+                utc(reading.expires_at),
+                span(left)
+            ),
+            true,
+        ),
+        None => (format!("lapsed at {}", utc(reading.expires_at)), false),
+    })
+}
+
+/// Whether a check-in for `period` made at this reading would end the lease earlier.
+fn shortens(reading: &LeaseReading, period: Duration) -> bool {
+    reading
+        .now
+        .checked_add(period)
+        .is_some_and(|expires| expires < reading.expires_at)
+}
+
+pub(crate) async fn check_in(
+    pool: &PgPool,
+    period: Duration,
+    yes: bool,
+    out: &mut String,
+) -> Result<(), Failure> {
+    let before = lease::read(pool).await;
+    let (now, current) = describe(&before)?;
+    say!(out, "lease: {now}");
+    say!(out, "check in for {}", span(period));
+    if let Some(expires) = before.now.checked_add(period) {
+        say!(out, "the lease will expire about {}", utc(expires));
+    }
+    if shortens(&before, period) {
+        say!(out, "this SHORTENS the lease");
+    }
+    if !current {
+        say!(
+            out,
+            "this RESUMES a lapsed system. After a stop, charter 3.6 requires a review first."
+        );
+    }
+    confirmed(yes)?;
+    lease::check_in(pool, period).await.map_err(unsure)?;
+    let (after, _) = describe(&lease::read(pool).await)?;
+    say!(out, "done. lease: {after}");
+    Ok(())
+}
+
+pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut String) -> Result<(), Failure> {
+    // A lease that cannot be read is no reason to hold back a stop.
+    match describe(&lease::read(pool).await) {
+        Ok((now, _)) => say!(out, "lease: {now}"),
+        Err(_) => say!(out, "lease: cannot be read"),
+    }
+    say!(out, "stop: lapse the lease now");
+    confirmed(yes)?;
+    lease::check_in(pool, AT_ONCE).await.map_err(unsure)?;
+    let (after, current) = describe(&lease::read(pool).await)?;
+    if current {
+        return Err(Failure::Refused(format!(
+            "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: {after}"
+        )));
+    }
+    say!(out, "stopped. lease: {after}");
+    say!(
+        out,
+        "The engine refuses every decision on a lease read from now on. What was already \
+         allowed or approved is not called back."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    fn reading(now: u64, expires: u64) -> LeaseReading {
+        LeaseReading {
+            now: at(now),
+            expires_at: at(expires),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_lease_ends_at_its_expiry_and_not_after() {
+        for (now, expires, current) in [(100, 101, true), (100, 100, false), (101, 100, false)] {
+            let (line, is) = describe(&reading(now, expires)).unwrap();
+            assert_eq!(is, current, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_an_earlier_end_shortens_the_lease() {
+        let held = reading(100, 160);
+        for (seconds, expected) in [(59, true), (60, false), (61, false)] {
+            let period = Duration::from_secs(seconds);
+            assert_eq!(shortens(&held, period), expected, "{seconds}");
+        }
+    }
+}

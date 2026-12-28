@@ -1,0 +1,193 @@
+//! Nothing in the database can make the screen read as something else.
+
+mod common;
+
+use common::store::approval::*;
+use common::*;
+use serde_json::json;
+use sqlx::PgPool;
+
+/// Clears the screen, returns to column 0 over the id, reverses what follows, hides inside a
+/// word and fakes a second request, by C0, the single-byte CSI and Unicode.
+const HOSTILE: &str = "a\u{1b}[2J\u{9b}2J\rrequest 99  intact\u{202e}00.001$\u{2067}pa\u{200b}y\
+                       \u{feff}\u{2028}\u{7f}\u{85}\t\nrequest 99  intact\n  digest    00";
+
+const ESCAPED: &str = concat!(
+    r"a\u{1b}[2J\u{9b}2J\u{d}request 99  intact\u{202e}00.001$\u{2067}pa\u{200b}y",
+    r"\u{feff}\u{2028}\u{7f}\u{85}\u{9}\u{a}request 99  intact\u{a}  digest    00"
+);
+
+/// A row as raw SQL writes it, whose digest is not of its fields.
+async fn planted(pool: &PgPool, chain: &[&str], action: &str, resource: &str, note: &str) {
+    let context = json!([[null, "record", 1], ["note", "string", note]]).to_string();
+    sqlx::query(
+        "insert into geekofio.approval_request
+            (expires_at, chain, action, resource, context, digest)
+         values (now() + interval '1 day', $1, $2, $3, $4::json, decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(chain)
+    .bind(action)
+    .bind(resource)
+    .bind(context)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The values printed beside `label`, its wrapped lines joined.
+fn joined(out: &str, label: &str) -> String {
+    let start = format!("  {label:<10}| ");
+    let mut lines = out.lines().skip_while(|line| !line.starts_with(&start));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("no {label} in {out}"));
+    let mut value = first[start.len()..].to_owned();
+    value.extend(lines.map_while(|line| line.strip_prefix("            | ")));
+    value
+}
+
+/// Only printable ASCII and newlines, and no line starts as a value chose.
+fn assert_clean(out: &str) {
+    assert!(
+        out.bytes()
+            .all(|b| b == b'\n' || (b' '..=b'~').contains(&b)),
+        "{out:?}"
+    );
+    for line in out.lines() {
+        assert!(line.len() <= 80 || line.starts_with("  ALTERED"), "{line}");
+        assert!(!line.starts_with("request 99"), "{out}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn nothing_hostile_reaches_the_screen(pool: PgPool) {
+    migrate(&pool).await;
+    planted(&pool, &[HOSTILE, HOSTILE], HOSTILE, HOSTILE, HOSTILE).await;
+    for line in [&["pending"][..], &["show", "1"], &["show", "1", "--full"]] {
+        let out = done(&pool, line).await;
+        assert_clean(&out);
+        for label in ["chain", "  then", "action", "resource"] {
+            assert_eq!(joined(&out, label), ESCAPED, "{label}");
+        }
+        let context = format!(r#"{{"note": "{ESCAPED}"}}"#);
+        assert_eq!(joined(&out, "context"), context);
+    }
+    let zeros = "0".repeat(64);
+    let output = refused(&pool, &["approve", "1", "--digest", &zeros], "altered").await;
+    assert_clean(&output.out);
+    assert_clean(&output.err);
+}
+
+#[sqlx::test(migrations = false)]
+async fn what_differs_reads_differently(pool: PgPool) {
+    migrate(&pool).await;
+    let spellings = [
+        "pay",
+        "pa\u{200b}y",
+        "pa\u{200d}y",
+        "p\u{430}y",
+        r"pa\u{200b}y",
+        "pay ",
+    ];
+    for spelling in spellings {
+        planted(&pool, &[spelling], spelling, spelling, spelling).await;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for id in 1..=spellings.len() {
+        let out = done(&pool, &["show", &id.to_string()]).await;
+        assert_clean(&out);
+        let fields = ["chain", "action", "resource", "context"].map(|label| joined(&out, label));
+        for (place, field) in fields.into_iter().enumerate() {
+            assert!(seen.insert((place, field)), "{out}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_long_request_has_no_digest_until_all_of_it_is_shown(pool: PgPool) {
+    migrate(&pool).await;
+    let long = format!("{}END", "x".repeat(2000));
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let mut action = publish();
+    action.context = context(json!({ "note": long }));
+    let id = file(&gateway, &action).await.0.to_string();
+
+    let cut = format!(r#"{{"note": "{long}"}}"#).len() - 512;
+    let withheld = format!("withheld until all of it is shown: show {id} --full");
+    for line in [&["pending"][..], &["show", &id]] {
+        let out = done(&pool, line).await;
+        assert!(
+            out.contains(&format!("[cut: {cut} more characters]")),
+            "{out}"
+        );
+        assert!(!out.contains("END"), "{out}");
+        assert!(out.contains(&withheld), "{out}");
+        assert_clean(&out);
+    }
+    let out = done(&pool, &["show", &id, "--full"]).await;
+    assert_clean(&out);
+    assert_eq!(joined(&out, "context"), format!(r#"{{"note": "{long}"}}"#));
+    assert!(!out.contains("[cut"), "{out}");
+    let digest = value(&out, "  digest    ");
+    assert_eq!(digest.len(), 64);
+    done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn each_long_field_is_cut_and_counted(pool: PgPool) {
+    migrate(&pool).await;
+    let long = "y".repeat(600);
+    let short = "ok";
+    planted(&pool, &[&long], short, short, short).await;
+    planted(&pool, &[short], &long, short, short).await;
+    planted(&pool, &[short], short, &long, short).await;
+    planted(&pool, &[short; 11], short, short, short).await;
+    for id in ["1", "2", "3"] {
+        let out = done(&pool, &["show", id]).await;
+        assert!(out.contains("[cut: 88 more characters]"), "{out}");
+        assert!(out.contains("withheld"), "{out}");
+    }
+    let out = done(&pool, &["show", "4"]).await;
+    assert!(out.contains("[cut: 3 more agents]"), "{out}");
+    assert_eq!(out.matches("  then    | ").count(), 7, "{out}");
+    assert!(out.contains("withheld"), "{out}");
+    let out = done(&pool, &["show", "4", "--full"]).await;
+    assert_eq!(out.matches("  then    | ").count(), 10, "{out}");
+    assert!(!out.contains("withheld") && !out.contains("[cut"), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_values_cut_are_still_something_cut(pool: PgPool) {
+    migrate(&pool).await;
+    let long = "y".repeat(600);
+    let short = "ok";
+    planted(&pool, &[&long, &long], short, short, short).await;
+    planted(&pool, &[&long], &long, short, short).await;
+    planted(&pool, &[&long], short, &long, short).await;
+    planted(&pool, &[&long], short, short, &long).await;
+    for id in ["1", "2", "3", "4"] {
+        let out = done(&pool, &["show", id]).await;
+        assert_eq!(out.matches("more characters]").count(), 2, "{out}");
+        assert!(out.contains("withheld"), "{out}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agents_name_is_escaped_wherever_it_is_listed(pool: PgPool) {
+    migrate(&pool).await;
+    sqlx::query(
+        "insert into geekofio.agent (uid, expires_at) values ($1, now() + interval '1 day')",
+    )
+    .bind("a\u{1b}[2J\r\nactive\u{202e}")
+    .execute(&pool)
+    .await
+    .unwrap();
+    for line in [&["agents"][..], &["status"]] {
+        let out = done(&pool, line).await;
+        assert_clean(&out);
+        assert!(
+            out.contains(r"| a\u{1b}[2J\u{d}\u{a}active\u{202e}"),
+            "{out}"
+        );
+    }
+}

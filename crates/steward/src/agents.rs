@@ -1,0 +1,221 @@
+//! The agents and their budgets.
+
+use std::collections::HashMap;
+use std::time::{Duration, UNIX_EPOCH};
+
+use geekofio_gateway::cedar_policy::EntityUid;
+use geekofio_store::agents;
+use geekofio_store::ledger::{self, Account, Cents, LedgerError};
+use sqlx::PgPool;
+
+use crate::cli::{Funding, NewRoot};
+use crate::failure::{Failure, confirmed, unsure};
+use crate::text::{SHOWN, escape, field, money, say, utc};
+
+const AGENTS: &str = "
+    select a.id, a.parent_id, a.uid, a.orchestrator,
+        pg_catalog.extract('epoch', a.expires_at)::pg_catalog.int8 as expires,
+        a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp() as expired,
+        a.parent_id is not null and not exists (
+            select from geekofio.agent_activation v
+             where v.agent_id operator(pg_catalog.=) a.id) as proposed,
+        exists (
+            select from geekofio.agent_retirement r
+             where r.agent_id operator(pg_catalog.=) a.id) as retired
+      from geekofio.agent a
+     order by a.id desc
+";
+
+/// Whether an agent may act. A later one outranks an earlier, and each covers those below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Status {
+    Active,
+    Proposed,
+    Expired,
+    Retired,
+}
+
+impl Status {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Proposed => "proposed",
+            Self::Expired => "expired",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct Agent {
+    id: i64,
+    parent_id: Option<i64>,
+    uid: String,
+    orchestrator: bool,
+    expires: i64,
+    expired: bool,
+    proposed: bool,
+    retired: bool,
+}
+
+impl Agent {
+    fn own_status(&self) -> Status {
+        match () {
+            () if self.retired => Status::Retired,
+            () if self.expired => Status::Expired,
+            () if self.proposed => Status::Proposed,
+            () => Status::Active,
+        }
+    }
+}
+
+async fn all(pool: &PgPool) -> Result<Vec<Agent>, Failure> {
+    Ok(sqlx::query_as(AGENTS).fetch_all(pool).await?)
+}
+
+/// The account's balance, or none if the gateway has not opened it.
+async fn balance(pool: &PgPool, uid: &str) -> Result<Option<i64>, Failure> {
+    match ledger::balance(pool, Account::Agent(uid)).await {
+        Ok(cents) => Ok(Some(cents)),
+        Err(LedgerError::UnknownAccount) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn line(
+    pool: &PgPool,
+    out: &mut String,
+    agent: &Agent,
+    status: Status,
+) -> Result<(), Failure> {
+    let until = u64::try_from(agent.expires)
+        .ok()
+        .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)));
+    let balance = balance(pool, &agent.uid)
+        .await?
+        .map_or_else(|| "no account".to_owned(), money);
+    let role = if agent.orchestrator {
+        ", orchestrator"
+    } else {
+        ""
+    };
+    say!(
+        out,
+        "{}{role}, until {}, {balance}",
+        status.word(),
+        until.map_or_else(|| "?".to_owned(), utc)
+    );
+    field(out, "", &escape(&agent.uid), Some(SHOWN));
+    Ok(())
+}
+
+/// The roots, oldest first.
+pub(crate) async fn roots(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+    for agent in all(pool).await?.iter().rev() {
+        if agent.parent_id.is_none() {
+            line(pool, out, agent, agent.own_status()).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn list(pool: &PgPool, out: &mut String) -> Result<(), Failure> {
+    // Youngest first, so that popping a stack visits the oldest first.
+    let mut below: HashMap<Option<i64>, Vec<Agent>> = HashMap::new();
+    for agent in all(pool).await? {
+        below.entry(agent.parent_id).or_default().push(agent);
+    }
+    let mut stack: Vec<(usize, Status, Agent)> = below
+        .remove(&None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|root| (0, Status::Active, root))
+        .collect();
+    say!(out, "agents, each under its parent");
+    while let Some((depth, above, agent)) = stack.pop() {
+        let status = above.max(agent.own_status());
+        say!(out);
+        say!(out, "depth {depth}");
+        line(pool, out, &agent, status).await?;
+        let children = below.remove(&Some(agent.id)).unwrap_or_default();
+        stack.extend(children.into_iter().map(|child| (depth + 1, status, child)));
+    }
+    if !below.is_empty() {
+        return Err(Failure::Database(
+            "some agents have no path to a root: the registry has been altered".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn uid(name: &str) -> Result<EntityUid, Failure> {
+    format!(r#"Geekofio::Agent::"{name}""#)
+        .parse()
+        .map_err(|_| Failure::Usage("that does not name an agent".to_owned()))
+}
+
+pub(crate) async fn create_root(
+    pool: &PgPool,
+    new: &NewRoot,
+    out: &mut String,
+) -> Result<(), Failure> {
+    let agent = uid(&new.name)?;
+    let kind = if new.orchestrator {
+        "the orchestrator, a root agent"
+    } else {
+        "a root agent"
+    };
+    say!(
+        out,
+        "create {agent} as {kind}, expiring {}",
+        utc(new.expires)
+    );
+    say!(out, "an agent's entry never changes");
+    confirmed(new.yes)?;
+    agents::create_root(pool, &agent, new.orchestrator, new.expires)
+        .await
+        .map_err(unsure)?;
+    say!(out, "created {agent}");
+    Ok(())
+}
+
+pub(crate) async fn fund(
+    pool: &PgPool,
+    funding: &Funding,
+    out: &mut String,
+) -> Result<(), Failure> {
+    let agent = uid(&funding.agent)?.to_string();
+    let amount = Cents::new(funding.amount)?;
+    let registered = all(pool)
+        .await?
+        .into_iter()
+        .find(|known| known.uid == agent)
+        .ok_or_else(|| Failure::Refused(format!("no agent is registered as {agent}")))?;
+    if registered.parent_id.is_some() {
+        return Err(Failure::Refused(format!(
+            "{agent} is not a root agent: its parent funds it"
+        )));
+    }
+    let status = registered.own_status();
+    if status != Status::Active {
+        return Err(Failure::Refused(format!("{agent} is {}", status.word())));
+    }
+    let Some(before) = balance(pool, &agent).await? else {
+        return Err(Failure::Refused(format!(
+            "{agent} has no ledger account yet. The gateway opens it: the steward's role cannot."
+        )));
+    };
+    say!(out, "fund {agent} with {}", money(amount.get()));
+    say!(out, "balance before: {}", money(before));
+    confirmed(funding.yes)?;
+    ledger::fund(pool, &agent, amount, &funding.memo)
+        .await
+        .map_err(unsure)?;
+    let after = balance(pool, &agent).await?;
+    say!(
+        out,
+        "funded. balance after: {}",
+        after.map_or_else(|| "no account".to_owned(), money)
+    );
+    Ok(())
+}

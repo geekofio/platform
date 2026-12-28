@@ -1,0 +1,133 @@
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use clap::{Args, Parser, Subcommand};
+use geekofio_audit::Head;
+
+use crate::parse;
+
+/// The steward's tool for a geekofio instance.
+///
+/// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
+/// an argument. The login must be allowed to `set role geekofio_steward`.
+///
+/// A command that writes says what it will do, and does it only with --yes.
+///
+/// Exit codes: 0 done, 1 refused or nothing done, 2 usage, 3 the database could not be
+/// reached or trusted.
+#[derive(Debug, Parser)]
+#[command(name = "geekofio-steward", verbatim_doc_comment)]
+pub(crate) struct Cli {
+    /// Read the database URL from this file.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub url_file: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// The lease, the requests waiting, the audit log and the root agents' balances.
+    Status,
+    /// Hold the lease for this long from now. A shorter time than what is left shortens it.
+    CheckIn {
+        /// Days, hours and minutes, such as 7d, 12h or 1d6h30m. At most 7d (charter 3.5).
+        #[arg(long = "for", value_name = "DURATION", value_parser = parse::period)]
+        period: Duration,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Lapse the lease at once, so the gateway refuses every action until the next check-in.
+    Stop {
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// The requests waiting for a decision, oldest first.
+    Pending,
+    /// One waiting request.
+    Show {
+        id: i64,
+        /// Cut nothing short.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Approve a request.
+    Approve(Decision),
+    /// Refuse a request.
+    Refuse(Decision),
+    /// The agents and whether each may act.
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentsCommand>,
+    },
+    /// Move money from the funding source to a root agent. At most 300.00 at a time.
+    Fund(Funding),
+    // The ledger's `cap` commands go here.
+    /// The audit log.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct Decision {
+    /// The number `pending` gives the request.
+    pub id: i64,
+    /// All 64 characters of the digest that `show` prints for the request.
+    #[arg(long)]
+    pub digest: String,
+    /// Write it.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentsCommand {
+    /// Register an agent with no parent.
+    CreateRoot(NewRoot),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct NewRoot {
+    /// ASCII letters, digits, `.`, `_` and `-`, at most 64.
+    #[arg(value_parser = parse::name)]
+    pub name: String,
+    /// The last day the agent may act, as YYYY-MM-DD in UTC.
+    #[arg(long, value_name = "DATE", value_parser = parse::last_day)]
+    pub expires: SystemTime,
+    #[arg(long)]
+    pub orchestrator: bool,
+    /// Write it.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct Funding {
+    /// A root agent's name, as given to `agents create-root`.
+    #[arg(value_parser = parse::name)]
+    pub agent: String,
+    /// Dollars, with at most two decimal places, such as 25 or 25.50.
+    #[arg(value_parser = parse::cents, allow_negative_numbers = true)]
+    pub amount: i64,
+    /// What the ledger records about it, at most 200 characters.
+    #[arg(long, default_value = "steward funding")]
+    pub memo: String,
+    /// Write it.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AuditCommand {
+    /// Check the log, and print its head to keep somewhere else.
+    Verify {
+        /// A head kept earlier, the whole line in quotes. The log must still begin with it.
+        #[arg(long, value_name = "HEAD LINE", value_parser = parse::head)]
+        from: Option<Head>,
+    },
+}

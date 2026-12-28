@@ -6,6 +6,7 @@ members = [
     "crates/fetch/default-policy",
     "crates/gateway",
     "crates/service",
+    "crates/steward",
     "crates/store",
 ]
 resolver = "3"

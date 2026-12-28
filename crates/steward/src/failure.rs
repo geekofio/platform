@@ -1,0 +1,114 @@
+//! Why a command did not finish.
+
+use geekofio_store::StoreError;
+use geekofio_store::ledger::LedgerError;
+
+use crate::text::escape;
+use crate::{REFUSED, UNTRUSTED, USAGE};
+
+/// Text in a variant that came from the database is escaped already.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Refused(String),
+    Usage(String),
+    Database(String),
+}
+
+impl Failure {
+    pub(crate) fn report(self) -> (u8, String) {
+        let (code, message) = match self {
+            Self::Refused(message) => (REFUSED, message),
+            Self::Usage(message) => (USAGE, message),
+            Self::Database(message) => (UNTRUSTED, message),
+        };
+        (code, format!("{message}\n"))
+    }
+}
+
+impl From<sqlx::Error> for Failure {
+    fn from(error: sqlx::Error) -> Self {
+        let Some(server) = error.as_database_error() else {
+            return Self::Database(format!(
+                "the database could not be reached: {}",
+                escape(&error.to_string())
+            ));
+        };
+        let message = escape(server.message());
+        // Class 23 is a rule of the schema turning a write down.
+        match server.code() {
+            Some(code) if code.starts_with("23") => {
+                Self::Refused(format!("the database refused: {message}"))
+            }
+            _ => Self::Database(format!("the database failed: {message}")),
+        }
+    }
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Database(error) => error.into(),
+            error @ (StoreError::Audit(_) | StoreError::Row { .. } | StoreError::Time) => {
+                Self::Database(escape(&error.to_string()))
+            }
+            error => Self::Refused(escape(&error.to_string())),
+        }
+    }
+}
+
+impl From<LedgerError> for Failure {
+    fn from(error: LedgerError) -> Self {
+        match error {
+            LedgerError::Database(error) => error.into(),
+            error => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+/// A command that writes stops here without `--yes`.
+pub(crate) fn confirmed(yes: bool) -> Result<(), Failure> {
+    if yes {
+        Ok(())
+    } else {
+        Err(Failure::Refused(
+            "nothing was written: add --yes to do this".to_owned(),
+        ))
+    }
+}
+
+/// A failure of the write itself, after which the database may or may not hold it.
+pub(crate) fn unsure(failure: impl Into<Failure>) -> Failure {
+    match failure.into() {
+        Failure::Database(message) => Failure::Database(format!(
+            "{message}\nthe write may or may not have happened: check before running it again"
+        )),
+        failure => failure,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_database_failure_leaves_a_write_unsure() {
+        let lost = unsure(sqlx::Error::PoolTimedOut).report();
+        assert_eq!(lost.0, UNTRUSTED);
+        assert!(lost.1.contains("may or may not"), "{}", lost.1);
+        let refused = unsure(LedgerError::WouldOverdraw).report();
+        assert_eq!(
+            refused,
+            (REFUSED, "the account does not hold enough\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_trusted_is_not_a_refusal() {
+        assert_eq!(Failure::from(StoreError::Time).report().0, UNTRUSTED);
+        assert_eq!(Failure::from(StoreError::Altered).report().0, REFUSED);
+        assert_eq!(
+            Failure::Usage(String::new()).report(),
+            (USAGE, "\n".to_owned())
+        );
+    }
+}
