@@ -243,6 +243,32 @@ fn a_log_cut_back_and_extended_does_not_match() {
 }
 
 #[test]
+fn an_anchor_at_every_length_is_compared() {
+    let entries = chain(5);
+    for count in 1..=entries.len() {
+        let anchored = at(&entries, count);
+        assert_eq!(check(&entries, &anchored), Ok(head(&entries)));
+        for byte in [0, 31] {
+            let mut wrong = anchored;
+            wrong.hash[byte] ^= 1;
+            assert_eq!(
+                check(&entries, &wrong),
+                Err(AuditError::Rewritten {
+                    sequence: count as u64 - 1
+                })
+            );
+        }
+        assert_eq!(
+            check(&entries[..count - 1], &anchored),
+            Err(AuditError::Truncated {
+                sequence: count as u64 - 1,
+                anchored: count as u64
+            })
+        );
+    }
+}
+
+#[test]
 fn an_empty_anchor_must_have_the_zero_hash() {
     let entries = chain(3);
     assert_eq!(check(&entries, &EMPTY), Ok(head(&entries)));
