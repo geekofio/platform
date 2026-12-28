@@ -18,6 +18,7 @@ mod context;
 mod encode;
 mod entry;
 mod error;
+mod line;
 mod outcome;
 mod verify;
 
@@ -25,5 +26,6 @@ pub use context::{ContextValue, record_context};
 pub use encode::encode_request;
 pub use entry::Entry;
 pub use error::AuditError;
+pub use line::HeadLineError;
 pub use outcome::{Outcome, ReasonCode};
 pub use verify::{Anchor, Head, Verifier, verify, verify_from, verify_from_all};

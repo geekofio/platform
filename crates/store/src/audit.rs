@@ -179,7 +179,12 @@ pub async fn verify(pool: &PgPool, expected: &Head) -> Result<(), StoreError> {
 /// Checks that the stored log is sound and begins with the one `anchored` names, and returns
 /// its head, to be anchored next. Entries appended during the check are not part of it.
 pub async fn verify_from(pool: &PgPool, anchored: &Anchor) -> Result<Head, StoreError> {
-    let mut verifier = Verifier::new(anchored)?;
+    verify_from_all(pool, std::slice::from_ref(anchored)).await
+}
+
+/// [`verify_from`] for heads taken at several times, oldest first.
+pub async fn verify_from_all(pool: &PgPool, anchored: &[Anchor]) -> Result<Head, StoreError> {
+    let mut verifier = Verifier::with_anchors(anchored)?;
     let mut transaction = pool.begin_with(BEGIN_PAGES).await?;
     sqlx::query(DECLARE).execute(&mut *transaction).await?;
     loop {

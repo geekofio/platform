@@ -197,6 +197,36 @@ async fn a_tail_cut_and_appended_again_does_not_match_the_older_head(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
+async fn every_one_of_several_heads_is_checked(pool: PgPool) {
+    migrate(&pool).await;
+    let mut log = Vec::new();
+    grow(&pool, &mut log, 6).await;
+    let first = anchor(at(&log, 2));
+    let middle = anchor(at(&log, 4));
+    let last = anchor(at(&log, 6));
+    let current = assert_sound(&pool).await;
+    assert_eq!(
+        audit::verify_from_all(&pool, &[first, middle, last])
+            .await
+            .unwrap(),
+        current
+    );
+
+    // A head of another log, between two of this one.
+    let foreign = anchor(Head {
+        count: 4,
+        hash: [7; 32],
+    });
+    let refused = audit::verify_from_all(&pool, &[first, foreign, last]).await;
+    assert_rewritten(&refused, 3);
+    let refused = audit::verify_from_all(&pool, &[]).await;
+    assert!(
+        matches!(refused, Err(StoreError::Audit(AuditError::NoAnchor))),
+        "{refused:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_row_that_cannot_be_read_back_is_never_passed_over(pool: PgPool) {
     migrate(&pool).await;
     let mut log = Vec::new();
