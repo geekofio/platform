@@ -260,3 +260,24 @@ async fn the_other_calls_report_a_database_that_refuses(pool: PgPool) {
     }
     assert_happy_path(&pool).await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_request_whose_commit_fails_has_no_id(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "create function public.fail() returns trigger language plpgsql as
+           $$ begin raise exception using errcode = 'check_violation'; end $$;
+         create constraint trigger fail after insert on geekofio.approval_request
+           deferrable initially deferred for each row execute function public.fail()",
+    )
+    .await;
+
+    let refused = approval::request(&pool, &publish().proposal(), DAY).await;
+    assert!(
+        matches!(&refused, Err(StoreError::Database(e)) if code(e).as_deref() == Some("23514")),
+        "{refused:?}"
+    );
+    run(&pool, "drop trigger fail on geekofio.approval_request").await;
+    assert_happy_path(&pool).await;
+}
