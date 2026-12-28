@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use agent::{tomorrow, uid};
 use books::{cents, register};
+use common::approval::{answer, claim, file, publish};
+use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
+use geekofio_store::approval::Claim;
 use geekofio_store::{agents, ledger};
 use sqlx::PgPool;
 
@@ -40,12 +43,20 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.agent_activation
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_retirement
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_request
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_decision
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_use
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.audit_entry
       for each row execute function public.note()
 ";
 
-/// Every write the lease, the ledger and the agent registry make, and the table each inserts
-/// into. The ledger's agents, `root` and `a`, are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
+/// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
+/// are registered already.
+async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
     check_in(pool, DAY).await;
     ledger::open_account(pool, "root").await.unwrap();
     ledger::open_account(pool, "a").await.unwrap();
@@ -74,6 +85,12 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
         .unwrap();
     agents::activate(pool, &sub).await.unwrap();
     agents::retire(pool, &sub).await.unwrap();
+    let action = publish();
+    let id = file(pool, &action).await;
+    answer(pool, id, true).await;
+    let outcome = claim(pool, id, &action).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    append(pool).await;
     [
         "steward_check_in",
         "ledger_account",
@@ -88,6 +105,10 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
         "agent",
         "agent_activation",
         "agent_retirement",
+        "approval_request",
+        "approval_decision",
+        "approval_use",
+        "audit_entry",
     ]
 }
 
