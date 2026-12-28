@@ -3,12 +3,11 @@
 mod common;
 
 use common::approval::assert_happy_path;
-use common::{DAY, check_in, code, decide, migrate, run, session};
+use common::{DAY, check_in, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
 use sqlx::PgPool;
-use sqlx::migrate::MigrateError;
 
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
 const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
@@ -173,11 +172,7 @@ async fn a_schema_that_already_exists_stops_the_migration(pool: PgPool) {
 
     let error = geekofio_store::migrate(&pool).await.unwrap_err();
 
-    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
-        panic!("{error}");
-    };
-    // duplicate_schema
-    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
+    assert!(matches!(error, StoreError::MigrationUnrecorded), "{error}");
 }
 
 #[sqlx::test(migrations = false)]

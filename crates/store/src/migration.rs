@@ -107,6 +107,14 @@ const REVOKE: &str = "
     $$
 ";
 
+// An earlier build kept the record in `public`, and left no row here.
+const UNRECORDED: &str = "
+    select exists (
+            select from pg_catalog.pg_namespace n
+             where n.nspname operator(pg_catalog.=) 'geekofio')
+       and not exists (select from geekofio_migrations._sqlx_migrations)
+";
+
 // Any role that can connect can hold the lock, so the wait for it has an end.
 const PATIENCE: &str = "set lock_timeout = '30s'";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -147,6 +155,12 @@ async fn prepare(connection: &mut PgConnection) -> Result<(), StoreError> {
     sqlx::query(REVOKE).execute(&mut *transaction).await?;
     // Another role can make the schema between the first look and `create ... if not exists`.
     refuse_distrusted(&mut transaction).await?;
+    let unrecorded: bool = sqlx::query_scalar(UNRECORDED)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if unrecorded {
+        return Err(StoreError::MigrationUnrecorded);
+    }
     transaction.commit().await?;
     Ok(())
 }

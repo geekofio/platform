@@ -4,11 +4,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::{DAY, check_in, code, decide, migrate, run, session};
+use common::{DAY, check_in, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease;
-use sqlx::migrate::MigrateError;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// Everything sqlx leaves unqualified, under its own name in `public`, and temporary types
@@ -137,8 +136,14 @@ async fn a_record_in_public_is_neither_read_nor_written(pool: PgPool) {
     assert_lease_works(&pool).await;
 }
 
+async fn assert_unrecorded(pool: &PgPool) {
+    let error = geekofio_store::migrate(pool).await.unwrap_err();
+    assert!(matches!(error, StoreError::MigrationUnrecorded), "{error}");
+    assert!(error.to_string().contains("public._sqlx_migrations"));
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_database_recorded_in_public_is_left_alone(pool: PgPool) {
+async fn a_database_recorded_in_public_is_refused_and_left_alone(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, DAY).await;
     run(
@@ -148,15 +153,25 @@ async fn a_database_recorded_in_public_is_left_alone(pool: PgPool) {
     )
     .await;
 
-    let error = geekofio_store::migrate(&pool).await.unwrap_err();
+    assert_unrecorded(&pool).await;
 
-    let StoreError::Migrate(MigrateError::ExecuteMigration(cause, 1)) = &error else {
-        panic!("{error}");
-    };
-    // duplicate_schema
-    assert_eq!(code(cause).as_deref(), Some("42P06"), "{cause}");
-    assert!(applied(&pool).await.is_empty());
+    let (made, kept): (bool, i64) = sqlx::query_as(
+        "select to_regnamespace('geekofio_migrations') is not null,
+                (select count(*) from public._sqlx_migrations)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((made, kept), (false, shipped() as i64));
     assert_eq!(decide(&lease::read(&pool).await), Decision::Allow);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_emptied_record_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+    run(&pool, "delete from geekofio_migrations._sqlx_migrations").await;
+
+    assert_unrecorded(&pool).await;
 }
 
 #[sqlx::test(migrations = false)]

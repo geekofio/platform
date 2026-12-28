@@ -9,6 +9,11 @@ pub enum StoreError {
     MigrationRecord(String),
     #[error("another session held the migration lock for too long")]
     MigrationBusy,
+    #[error(
+        "schema geekofio exists with no record of its migrations; an earlier build kept the \
+         record in public._sqlx_migrations, so recreate the database"
+    )]
+    MigrationUnrecorded,
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the period does not fit the database's clock")]
