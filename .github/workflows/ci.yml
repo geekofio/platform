@@ -4,11 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
+
+# Each run on main gets its own group, so none is cancelled or replaced while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -37,14 +40,17 @@ jobs:
           git -C charter fetch --tags --quiet || { echo "cannot fetch the charter's tags"; exit 1; }
           git -C charter describe --tags --exact-match || { echo "charter is not at a release tag"; exit 1; }
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
 
-  # A pull request mutates the lines it changes. Pushes and the schedule mutate all of
-  # the two crates without I/O, the store being too slow to mutate in full.
+  # A pull request mutates the lines it changes. A push to main mutates all of the two
+  # crates without I/O, the store being too slow to mutate in full.
   mutants:
+    # Private repositories pay for runner minutes.
+    if: github.event.repository.private == false
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'pull_request' && 240 || 35 }}
