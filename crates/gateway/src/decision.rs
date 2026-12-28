@@ -63,4 +63,42 @@ pub enum DenyReason {
     NotPermitted {
         principal: EntityUid,
     },
+    // The engine never gives a reason below. The gateway's service refuses with them when
+    // it cannot put a request together.
+    /// An identifier in a call is empty, too long or of the wrong type.
+    InvalidIdentifier {
+        message: String,
+    },
+    /// An amount of money under one cent.
+    InvalidAmount {
+        cents: i64,
+    },
+    /// The registry holds no such agent.
+    UnknownAgent {
+        agent: String,
+    },
+    /// The agent is registered and has not been activated.
+    ProposedAgent {
+        agent: String,
+    },
+    RetiredAgent {
+        agent: String,
+    },
+    ExpiredAgent {
+        agent: String,
+    },
+    RegistryUnreadable {
+        message: String,
+    },
+    /// The registry would not take a proposed subordinate, or holds it in the wrong state.
+    RegistryRefused {
+        message: String,
+    },
+    LedgerUnreadable {
+        message: String,
+    },
+    /// The proposed subordinate is not the acting agent's own.
+    ForeignProposal {
+        agent: String,
+    },
 }
