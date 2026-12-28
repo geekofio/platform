@@ -111,3 +111,8 @@ fn rejects_a_policy_that_only_warns() {
         );
     }
 }
+
+#[test]
+fn names_each_policy_set() {
+    assert_eq!(SETS.map(|set| set.to_string()), ["permitted", "autonomous"]);
+}
