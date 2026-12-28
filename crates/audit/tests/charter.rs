@@ -7,7 +7,7 @@ use std::path::Path;
 use common::{at, context, uid};
 use geekofio_audit::{ContextValue, Entry, Head, Outcome, ReasonCode, verify};
 use geekofio_gateway::cedar_policy::{Entities, EntityUid};
-use geekofio_gateway::{ActionRequest, Engine};
+use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
 use serde_json::{Value, json};
 
 fn charter_file(name: &str) -> String {
@@ -118,14 +118,15 @@ fn records_the_charter_tiers_and_a_lapsed_lease() {
     );
 }
 
-// The engine only reports an evaluation error from a policy that overflows.
+// Two policies that overflow, so that the engine reports two errors.
 #[test]
 fn records_an_evaluation_error_from_the_engine() {
     let engine = Engine::new(
         "entity Agent; entity Repo;
          action push appliesTo { principal: Agent, resource: Repo, context: { size: Long } };",
         "permit(principal, action, resource);
-         forbid(principal, action, resource) when { context.size + 9223372036854775807 > 0 };",
+         forbid(principal, action, resource) when { context.size + 9223372036854775807 > 0 };
+         forbid(principal, action, resource) when { context.size * 9223372036854775807 * 2 > 0 };",
         "permit(principal, action, resource);",
     )
     .unwrap();
@@ -149,7 +150,17 @@ fn records_an_evaluation_error_from_the_engine() {
         now: at(100),
         lease_expires_at: at(200),
     };
-    let entry = Entry::record(None, at(100), &request, &engine.decide(&request)).unwrap();
+    let mut decision = engine.decide(&request);
+    let entry = Entry::record(None, at(100), &request, &decision).unwrap();
+
+    let Decision::Deny(DenyReason::EvaluationError { errors, .. }) = &mut decision else {
+        panic!("not an evaluation error: {decision:?}");
+    };
+    assert_eq!(errors.len(), 2);
+    errors.reverse();
+    let reordered = Entry::record(None, at(100), &request, &decision).unwrap();
+    assert_eq!(reordered, entry);
+
     let Outcome::Deny { reason, detail } = entry.outcome else {
         panic!("not a deny: {:?}", entry.outcome);
     };
