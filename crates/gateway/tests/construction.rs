@@ -24,6 +24,20 @@ fn rejects_a_schema_that_does_not_parse() {
 }
 
 #[test]
+fn rejects_a_schema_that_only_warns() {
+    let schema = format!("{SCHEMA} entity Long;");
+
+    let (_, warnings) = Schema::from_cedarschema_str(&schema).unwrap();
+    assert!(warnings.count() > 0);
+
+    let error = Engine::new(&schema, "", "").err();
+    assert!(
+        matches!(&error, Some(EngineError::SchemaWarnings { warnings }) if !warnings.is_empty()),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn rejects_a_policy_that_does_not_parse() {
     for expected in SETS {
         let error = build_with(expected, "permit(principal, action");

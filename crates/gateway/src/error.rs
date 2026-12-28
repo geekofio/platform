@@ -1,6 +1,8 @@
 use std::fmt;
 
-use cedar_policy::{CedarSchemaError, ParseErrors, ValidationError, ValidationWarning};
+use cedar_policy::{
+    CedarSchemaError, ParseErrors, SchemaWarning, ValidationError, ValidationWarning,
+};
 
 /// Which of the engine's two policy sets something refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,8 @@ impl fmt::Display for PolicySetName {
 pub enum EngineError {
     #[error("the schema does not parse: {0}")]
     Schema(#[source] Box<CedarSchemaError>),
+    #[error("the schema has warnings: {warnings:?}")]
+    SchemaWarnings { warnings: Vec<SchemaWarning> },
     #[error("the {set} policy set does not parse: {source}")]
     Parse {
         set: PolicySetName,

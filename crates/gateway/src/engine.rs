@@ -36,8 +36,12 @@ pub struct Engine {
 impl Engine {
     /// Takes the schema and both policy sets in Cedar's text syntax.
     pub fn new(schema: &str, permitted: &str, autonomous: &str) -> Result<Self, EngineError> {
-        let (schema, _warnings) = Schema::from_cedarschema_str(schema)
+        let (schema, warnings) = Schema::from_cedarschema_str(schema)
             .map_err(|error| EngineError::Schema(Box::new(error)))?;
+        let warnings: Vec<_> = warnings.collect();
+        if !warnings.is_empty() {
+            return Err(EngineError::SchemaWarnings { warnings });
+        }
         let validator = Validator::new(schema.clone());
         let permitted = load(&validator, PolicySetName::Permitted, permitted)?;
         let autonomous = load(&validator, PolicySetName::Autonomous, autonomous)?;
