@@ -422,3 +422,23 @@ fn autonomous_evaluation_error_on_a_later_principal_denies() {
         other => panic!("expected an evaluation error, got {other:?}"),
     }
 }
+
+const ROOT_ONLY: &str = r#"permit(principal == Agent::"root", action, resource);"#;
+
+#[test]
+fn child_that_is_not_permitted_denies() {
+    let engine = engine(ROOT_ONLY, PERMIT_ALL);
+    assert_eq!(
+        Case::new(&["root", "child"]).decide(&engine),
+        not_permitted("child")
+    );
+}
+
+#[test]
+fn child_that_is_not_autonomous_needs_approval() {
+    let engine = engine(PERMIT_ALL, ROOT_ONLY);
+    assert_eq!(
+        Case::new(&["root", "child"]).decide(&engine),
+        Decision::NeedsApproval
+    );
+}
