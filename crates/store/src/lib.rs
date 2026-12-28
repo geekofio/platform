@@ -17,6 +17,7 @@
 pub mod approval;
 pub mod audit;
 mod context;
+mod durable;
 mod error;
 pub mod lease;
 pub mod ledger;
