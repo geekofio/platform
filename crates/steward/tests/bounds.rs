@@ -37,12 +37,7 @@ async fn execute(pool: &PgPool, sql: &str) {
 #[sqlx::test(migrations = false)]
 async fn the_server_gives_up_on_a_statement(pool: PgPool) {
     migrate(&pool).await;
-    plant(
-        &pool,
-        "steward_check_in",
-        "perform pg_sleep(20); return new;",
-    )
-    .await;
+    plant(&pool, "steward_stop", "perform pg_sleep(20); return new;").await;
     let began = Instant::now();
     let output = tool_setup(bounded(SOON, NEVER), &pool, &["stop", "--yes"]).await;
     assert!(began.elapsed() < Duration::from_secs(10));
@@ -58,12 +53,7 @@ async fn the_server_gives_up_on_a_statement(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_write_that_never_answers_is_reported_as_unsure(pool: PgPool) {
     migrate(&pool).await;
-    plant(
-        &pool,
-        "steward_check_in",
-        "perform pg_sleep(8); return new;",
-    )
-    .await;
+    plant(&pool, "steward_stop", "perform pg_sleep(8); return new;").await;
     let began = Instant::now();
     let output = tool_setup(bounded(NEVER, SOON), &pool, &["stop", "--yes"]).await;
     assert!(began.elapsed() < Duration::from_secs(7));
@@ -115,7 +105,7 @@ async fn a_read_that_never_answers_wrote_nothing(pool: PgPool) {
 async fn a_stop_that_is_never_confirmed_is_not_taken_for_done(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, common::store::DAY).await;
-    stall_reads_past(&pool, 1).await;
+    stall_reads_past(&pool, 0).await;
     let setup = bounded(NEVER, SOON);
     let output = tool_setup(setup, &pool, &["stop", "--yes"]).await;
     assert_eq!(output.code, UNCONFIRMED, "{output:?}");
@@ -173,6 +163,7 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
     let digest = value(&shown, "  digest    ").to_owned();
     for table in [
         "steward_check_in",
+        "steward_stop",
         "agent",
         "ledger_transaction",
         "approval_decision",
@@ -279,13 +270,13 @@ async fn a_server_that_goes_silent_after_signing_in_hangs_nothing() {
 async fn a_stop_reads_nothing_before_it_writes(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, common::store::DAY).await;
-    // Slow while the lease holds one row, which is until the stop has been written.
+    // Slow while no stop is recorded, which is until the stop has been written.
     execute(
         &pool,
         "alter table geekofio.steward_check_in rename to real_check_in;
          create view geekofio.steward_check_in as
              select * from geekofio.real_check_in
-              where case when (select count(*) from geekofio.real_check_in) < 2
+              where case when (select count(*) from geekofio.steward_stop) = 0
                          then pg_sleep(8) is null else true end;
          grant select, insert (expires_at) on geekofio.steward_check_in to geekofio_steward",
     )
@@ -339,7 +330,7 @@ fn relays(
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_takes_one_connection_and_eight_turns_once_signed_in(pool: PgPool) {
+async fn a_stop_takes_one_connection_and_ten_turns_once_signed_in(pool: PgPool) {
     migrate(&pool).await;
     let url = url(&pool);
     let (before, after) = url.rsplit_once('@').unwrap();
@@ -365,7 +356,7 @@ async fn a_stop_takes_one_connection_and_eight_turns_once_signed_in(pool: PgPool
         .position(|turn| turn.contains("COMMIT"))
         .unwrap();
     assert!(turns[from].contains("current_user"), "{turns:#?}");
-    assert_eq!(to - from + 1, 8, "{:#?}", &turns[from..=to]);
+    assert_eq!(to - from + 1, 10, "{:#?}", &turns[from..=to]);
 }
 
 /// Refuses everyone who connects as a server that is still starting does.

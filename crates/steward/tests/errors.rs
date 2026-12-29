@@ -39,7 +39,7 @@ async fn a_servers_message_about_a_write_is_escaped(pool: PgPool) {
     migrate(&pool).await;
     plant(
         &pool,
-        "steward_check_in",
+        "steward_stop",
         &format!("raise exception using message = '{HOSTILE}';"),
     )
     .await;
@@ -55,7 +55,7 @@ async fn a_servers_message_about_the_lease_is_escaped(pool: PgPool) {
         "alter table geekofio.steward_check_in rename to real_check_in;
          create view geekofio.steward_check_in as
              select * from geekofio.real_check_in
-             union all select 1, now(), now() where public.hostile();
+             union all select 1, now(), now(), null where public.hostile();
          grant select on geekofio.steward_check_in to geekofio_steward"
             .to_owned(),
     )

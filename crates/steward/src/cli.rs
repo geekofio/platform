@@ -17,8 +17,9 @@ use crate::parse;
 /// A command that writes says what it will do, and does it only with --yes.
 ///
 /// Exit codes:
-///   0  done. For `stop`, the lease was read back as not current. A check-in or a transfer
-///      that committed exits 0 even if reading it back fails, and says so on standard error.
+///   0  done. For `stop`, the system was read back as stopped. A check-in, a resume or a
+///      transfer that committed exits 0 even if reading it back fails, and says so on
+///      standard error.
 ///   1  refused, or a write without --yes: nothing was written.
 ///   2  usage: nothing was written.
 ///   3  the database could not be reached or trusted. A write that was being sent may or may
@@ -43,7 +44,7 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// The lease, the requests waiting, the audit log and the root agents' balances.
+    /// The lease, the last stop, the requests waiting, the audit log and the root agents' balances.
     Status,
     /// Hold the lease for this long from now. A shorter time than what is left shortens it.
     ///
@@ -52,7 +53,7 @@ pub(crate) enum Command {
         /// Days, hours and minutes, such as 7d, 12h or 1d6h30m. At most 7d (charter 3.5).
         #[arg(long = "for", value_name = "DURATION", value_parser = parse::period)]
         period: Duration,
-        /// Check in although the lease has lapsed or was stopped. Charter 3.6 wants a review first.
+        /// Check in although the lease has lapsed. A stopped system takes `resume` first.
         #[arg(long)]
         resume: bool,
         /// Check in although the lease would then end sooner than it does now.
@@ -62,8 +63,22 @@ pub(crate) enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Lapse the lease at once, so the gateway refuses every action until the next check-in.
+    /// Stop the system at once. The gateway refuses every action until `resume` and a check-in.
     Stop {
+        /// Why, on one line of at most 500 characters.
+        #[arg(long)]
+        note: Option<String>,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// End a stop, after reviewing it. It does not check in.
+    Resume {
+        /// The number `status` gives the stop.
+        id: i64,
+        /// What the review found, on one line of at most 1000 characters.
+        #[arg(long)]
+        reason: String,
         /// Write it.
         #[arg(long)]
         yes: bool,

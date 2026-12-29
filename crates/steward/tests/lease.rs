@@ -7,8 +7,8 @@ use std::time::Duration;
 use common::store::{DAY, LAPSED, decide};
 use common::*;
 use geekofio_gateway::Decision;
-use geekofio_steward::{DONE, Output, REFUSED, Setup, UNCONFIRMED, UNTRUSTED, run as program};
-use geekofio_store::lease::{self, LeaseReading};
+use geekofio_steward::{DONE, Output, REFUSED, Setup, UNCONFIRMED, run as program};
+use geekofio_store::lease::{self, LeaseReading, LeaseState};
 use sqlx::PgPool;
 
 fn left(reading: &LeaseReading) -> Duration {
@@ -73,53 +73,116 @@ async fn a_lapsed_lease_is_not_resumed_by_a_routine_check_in(pool: PgPool) {
     done(&pool, &resume).await;
     done(&pool, &routine).await;
 
-    let out = done(&pool, &["stop", "--yes"]).await;
-    assert!(out.contains("keeps no record that this is a stop"), "{out}");
+    done(&pool, &["stop", "--yes"]).await;
     let before = rows(&pool).await;
-    refused(&pool, &routine, "add --resume").await;
+    for line in [&routine[..], &resume[..]] {
+        let output = refused(&pool, line, "`resume` before a check-in").await;
+        assert!(output.out.contains("lease: stopped"), "{output:?}");
+        assert!(!output.out.contains("sending"), "{output:?}");
+    }
     assert_eq!(rows(&pool).await, before);
+    done(&pool, &["resume", "1", "--reason", "reviewed", "--yes"]).await;
+    refused(&pool, &routine, "add --resume").await;
     let out = done(&pool, &resume).await;
     assert!(out.find("RESUMES").unwrap() < out.find("sending").unwrap());
 }
 
 #[sqlx::test(migrations = false)]
-async fn stop_lapses_the_lease_at_once(pool: PgPool) {
+async fn stop_records_a_stop_that_holds_until_it_is_resumed(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, "set role geekofio_gateway").await;
     check_in(&pool, DAY).await;
     let allowed = decide(&lease::read(&gateway).await);
     assert_eq!(allowed, Decision::Allow);
 
-    let out = done(&pool, &["stop", "--yes"]).await;
-    assert!(out.contains("stopped. lease: lapsed at "), "{out}");
+    let out = done(&pool, &["stop", "--note", "odd spending", "--yes"]).await;
+    assert!(out.contains("stopped.\nstop 1: in force since 2"), "{out}");
+    assert!(out.contains("  note      | odd spending\n"), "{out}");
+    assert!(out.contains("until a `resume` and a check-in."), "{out}");
     let reading = lease::read(&gateway).await;
-    assert!(reading.error.is_none(), "{reading:?}");
-    assert!(reading.now >= reading.expires_at, "{reading:?}");
-    assert_eq!(decide(&reading), LAPSED);
     assert!(
-        out.contains("from now on, until the next check-in."),
+        matches!(reading.state(), LeaseState::Stopped),
+        "{reading:?}"
+    );
+    assert_eq!(decide(&reading), LAPSED);
+
+    let out = done(&pool, &["stop", "--note", "again", "--yes"]).await;
+    assert!(out.contains("already in force"), "{out}");
+    assert!(out.contains("| odd spending\n"), "{out}");
+    assert!(!out.contains("| again"), "{out}");
+    let out = done(&pool, &["status"]).await;
+    assert!(
+        out.starts_with("lease: stopped by the steward\nstop 1: in force since 2"),
         "{out}"
     );
+}
 
+#[sqlx::test(migrations = false)]
+async fn resume_ends_the_stop_that_was_reviewed_and_no_other(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    let reason = ["resume", "1", "--reason", "the log was read", "--yes"];
+    refused(&pool, &reason, "the system is not stopped").await;
     done(&pool, &["stop", "--yes"]).await;
+
+    let before = rows(&pool).await;
+    let output = refused(&pool, &reason[..4], "add --yes").await;
+    assert!(output.out.contains("stop 1: in force"), "{output:?}");
+    let other = ["resume", "2", "--reason", "x", "--yes"];
+    refused(&pool, &other, "the stop in force is 1, not 2").await;
+    let blank = ["resume", "1", "--reason", " ", "--yes"];
+    refused(&pool, &blank, "a resume needs a reason").await;
+    assert_eq!(rows(&pool).await, before);
+    let output = tool(&pool, &["resume", "1", "--yes"]).await;
+    assert_eq!(output.code, geekofio_steward::USAGE, "{output:?}");
+
+    let out = done(&pool, &reason).await;
+    assert!(
+        out.ends_with("done. lease: lapsed: no check-in since the last stop\n"),
+        "{out}"
+    );
+    let out = done(&pool, &["status"]).await;
+    assert!(out.contains("\nstop 1: made 2"), "{out}");
+    assert!(out.contains(", resumed 2"), "{out}");
+    assert!(out.contains("  reason    | the log was read\n"), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resume_that_cannot_be_read_back_is_still_made(pool: PgPool) {
+    migrate(&pool).await;
+    done(&pool, &["stop", "--yes"]).await;
+    blind_after(&pool, "steward_resume", "steward_check_in").await;
+    let output = tool(&pool, &["resume", "1", "--reason", "x", "--yes"]).await;
+    assert_written_unconfirmed(&output);
+    assert!(output.out.ends_with("done.\n"), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn what_was_written_about_a_stop_is_escaped(pool: PgPool) {
+    migrate(&pool).await;
+    done(&pool, &["stop", "--note", "caf\u{e9} \\ bar", "--yes"]).await;
+    let out = done(&pool, &["status"]).await;
+    assert!(out.contains(r"| caf\u{e9} \\ bar"), "{out}");
+    let line = ["resume", "1", "--reason", "\u{3a9}", "--yes"];
+    done(&pool, &line).await;
+    let out = done(&pool, &["status"]).await;
+    assert!(out.contains(r"| \u{3a9}"), "{out}");
+    assert!(out.is_ascii(), "{out:?}");
 }
 
 #[sqlx::test(migrations = false)]
 async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
     migrate(&pool).await;
-    // A later row, which is the latest check-in, lands behind the stop's.
+    // A resume that lands behind the stop.
     run(
         &pool,
-        "create function public.later() returns trigger language plpgsql as
+        "create function public.undo() returns trigger language plpgsql as
            $$ begin
-               if pg_trigger_depth() = 1 then
-                   insert into geekofio.steward_check_in (expires_at)
-                   values (now() + interval '1 day');
-               end if;
+               insert into geekofio.steward_resume (stop_id, reason) values (new.id, 'x');
                return null;
            end $$;
-         create trigger later after insert on geekofio.steward_check_in
-           for each row execute function public.later()",
+         create trigger undo after insert on geekofio.steward_stop
+           for each row execute function public.undo()",
     )
     .await;
     let output = tool(&pool, &["stop", "--yes"]).await;
@@ -129,26 +192,6 @@ async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
         "{output:?}"
     );
     assert!(output.err.contains("Run `stop` again."), "{output:?}");
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_stop_with_no_check_in_to_read_back_is_not_confirmed(pool: PgPool) {
-    migrate(&pool).await;
-    run(
-        &pool,
-        "create function public.vanish() returns trigger language plpgsql security definer as
-           $$ begin delete from geekofio.steward_check_in; return null; end $$;
-         create trigger vanish after insert on geekofio.steward_check_in
-           for each row execute function public.vanish()",
-    )
-    .await;
-    let output = tool(&pool, &["stop", "--yes"]).await;
-    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
-    assert!(
-        output.err.contains("no check-in can be read back"),
-        "{output:?}"
-    );
-    assert!(!output.out.contains("stopped. lease"), "{output:?}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -173,7 +216,7 @@ async fn a_lease_that_cannot_be_read_does_not_hold_back_a_stop(pool: PgPool) {
     assert!(output.err.contains("permission denied"), "{output:?}");
     assert!(output.err.contains("again is harmless"), "{output:?}");
     assert!(!output.err.contains("do not run"), "{output:?}");
-    let unconfirmed = "the stop was written. The lease could not be confirmed: run `status`.";
+    let unconfirmed = "the stop was written. It could not be read back: run `status`.";
     assert!(output.out.contains(unconfirmed), "{output:?}");
     assert!(!output.out.contains("The engine refuses"), "{output:?}");
     assert_ne!(rows(&pool).await, before);
@@ -208,6 +251,26 @@ async fn a_write_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
     .await;
     let check_in = ["check-in", "--for", "1h", "--resume", "--yes"];
     untrusted(&pool, &check_in, "may or may not have happened").await;
+    // A stop's commit is its own step, so the same end before it wrote nothing.
+    run(
+        &pool,
+        "create trigger end_session before insert on geekofio.steward_stop
+           for each row execute function public.end_session()",
+    )
+    .await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, REFUSED, "{output:?}");
+    assert!(output.err.contains("nothing was written"), "{output:?}");
+
+    // A session that ends at the commit leaves it open.
+    run(
+        &pool,
+        "drop trigger end_session on geekofio.steward_stop;
+         create constraint trigger end_session after insert on geekofio.steward_stop
+           deferrable initially deferred
+           for each row execute function public.end_session()",
+    )
+    .await;
     let output = tool(&pool, &["stop", "--yes"]).await;
     assert_eq!(output.code, UNCONFIRMED, "{output:?}");
     assert!(output.err.contains("may or may not"), "{output:?}");
@@ -216,7 +279,6 @@ async fn a_write_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
         !format!("{output:?}").contains("DID NOT STOP"),
         "{output:?}"
     );
-    assert_ne!(UNCONFIRMED, UNTRUSTED);
 }
 
 /// The server turned the insert down, so the steward is told that nothing stopped.
@@ -236,7 +298,7 @@ fn assert_not_stopped(output: &Output, why: &str) {
 async fn a_stop_the_server_turns_down_did_not_stop(pool: PgPool) {
     migrate(&pool).await;
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("lock table geekofio.steward_check_in in exclusive mode")
+    sqlx::query("lock table geekofio.steward_gate in exclusive mode")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -245,10 +307,10 @@ async fn a_stop_the_server_turns_down_did_not_stop(pool: PgPool) {
         ..Setup::default()
     };
     let output = tool_setup(setup, &pool, &["stop", "--yes"]).await;
-    assert_not_stopped(&output, "lock timeout");
+    assert_not_stopped(&output, "the database is busy");
     holder.rollback().await.unwrap();
 
-    plant(&pool, "steward_check_in", "raise exception 'broken';").await;
+    plant(&pool, "steward_stop", "raise exception 'broken';").await;
     let before = rows(&pool).await;
     assert_not_stopped(&tool(&pool, &["stop", "--yes"]).await, "broken");
     assert_eq!(rows(&pool).await, before);
@@ -269,7 +331,7 @@ async fn a_stop_that_writes_nothing_says_it_did_not_stop(pool: PgPool) {
     said(&tool(&pool, &["stop"]).await, true);
     plant(
         &pool,
-        "steward_check_in",
+        "steward_stop",
         "raise exception using errcode = 'check_violation';",
     )
     .await;

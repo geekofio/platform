@@ -230,7 +230,7 @@ async fn it_reads_and_writes_the_database_in_its_environment(pool: PgPool) {
     assert!(out.contains("audit log: 0 entries"), "{out}");
     let (code, out, err) = binary(url, &["stop"]);
     assert_eq!(code, 1, "{out}{err}");
-    assert!(out.contains("stop: lapse the lease now"), "{out}");
+    assert!(out.contains("stop: stop the system now"), "{out}");
     assert!(err.contains("add --yes"), "{err}");
     let (code, out, _) = binary(url, &["stop", "--yes"]);
     assert_eq!(code, 0, "{out}");
