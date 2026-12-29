@@ -67,21 +67,27 @@ async fn a_grandchild_is_bounded_by_what_its_parent_was_given(pool: PgPool) {
     assert_balanced(&books.owner).await;
 }
 
+// Costs queue on the month's total before they reach an account, so these spend simulated pay.
 #[sqlx::test(migrations = false)]
 async fn a_second_spend_waits_for_the_first_and_then_overdraws(pool: PgPool) {
     let books = funded(pool).await;
     let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
 
     let mut first = spenders.begin().await.unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("cost", "root", "cost", "60")))
-        .execute(&mut *first)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert(
+        "simulated_pay",
+        "root",
+        "simulated_pay",
+        "60",
+    )))
+    .execute(&mut *first)
+    .await
+    .unwrap();
     let commit = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
     };
-    let second = ledger::record_cost(&spenders, "root", cents(60), "");
+    let second = ledger::record_simulated_pay(&spenders, "root", cents(60), "");
     let (second, ()) = tokio::join!(second, commit);
 
     assert_overdraws(second);
@@ -99,15 +105,20 @@ async fn a_serializable_default_still_lets_one_of_two_spends_through(pool: PgPoo
         .begin_with("begin isolation level read committed")
         .await
         .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(insert("cost", "root", "cost", "60")))
-        .execute(&mut *first)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(insert(
+        "simulated_pay",
+        "root",
+        "simulated_pay",
+        "60",
+    )))
+    .execute(&mut *first)
+    .await
+    .unwrap();
     let commit = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
     };
-    let second = ledger::record_cost(&spenders, "root", cents(60), "");
+    let second = ledger::record_simulated_pay(&spenders, "root", cents(60), "");
     let (second, ()) = tokio::join!(second, commit);
 
     // Not a failure to serialize, which would say nothing about the budget.
@@ -123,7 +134,7 @@ async fn a_stricter_isolation_level_refuses_the_second_spend_too(pool: PgPool) {
     for level in ["repeatable read", "serializable"] {
         let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
         let begin = format!("begin isolation level {level}");
-        let spend = insert("cost", "root", "cost", "30");
+        let spend = insert("simulated_pay", "root", "simulated_pay", "30");
         let mut first = spenders
             .begin_with(sqlx::AssertSqlSafe(begin.clone()))
             .await
@@ -194,7 +205,7 @@ async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
 async fn a_crowd_of_spends_takes_only_what_is_there(pool: PgPool) {
     let books = funded(pool).await;
     let spenders = pool_of(&books.owner, AS_GATEWAY, 8).await;
-    let spend = || ledger::record_cost(&spenders, "root", cents(30), "");
+    let spend = || ledger::record_simulated_pay(&spenders, "root", cents(30), "");
 
     let results = tokio::join!(
         spend(),

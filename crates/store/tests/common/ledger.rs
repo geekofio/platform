@@ -33,8 +33,17 @@ pub fn cents(amount: i64) -> Cents {
     Cents::new(amount).unwrap()
 }
 
-/// Migrates and opens the agents, all empty.
+/// Migrates, opens the agents, all empty, and sets a cap that no test reaches by accident.
 pub async fn tree(pool: PgPool) -> Books {
+    let books = uncapped(pool).await;
+    ledger::set_cap(&books.steward, cents(i64::MAX))
+        .await
+        .unwrap();
+    books
+}
+
+/// `tree` with no cap set.
+pub async fn uncapped(pool: PgPool) -> Books {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
@@ -194,4 +203,15 @@ pub fn assert_overdraws<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
         matches!(result, Err(LedgerError::WouldOverdraw)),
         "{result:?}"
     );
+}
+
+/// Sets a cap with the steward's own insert, which unlike `set_cap` can say zero.
+pub async fn cap(books: &Books, amount: i64) {
+    let sql = format!("insert into geekofio.spending_cap (cents) values ({amount})");
+    ok(&books.steward, sql).await;
+}
+
+/// What the current month has spent, by the gateway's reader.
+pub async fn spent(books: &Books) -> i64 {
+    ledger::spending(&books.gateway).await.unwrap().spent
 }
