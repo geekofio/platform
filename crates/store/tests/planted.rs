@@ -398,6 +398,14 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     }
     let spending = ledger::spending(gateway).await.unwrap();
     assert_eq!(spending.spent_micros, 50);
+    let more = Charge {
+        micro_usd: 5,
+        model: None,
+        tokens: None,
+    };
+    reservation::record(gateway, spare, &more).await.unwrap();
+    let spending = ledger::spending(gateway).await.unwrap();
+    assert_eq!(spending.spent_micros, 55);
 
     agents::retire(gateway, &boss).await.unwrap();
     assert!(agents::chain(gateway, &lead).await.is_err());

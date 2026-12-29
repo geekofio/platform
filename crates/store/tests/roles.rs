@@ -127,8 +127,6 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         grants,
         [
             grant("geekofio_auditor", "SELECT", "audit_entry.*"),
-            grant("geekofio_auditor", "SELECT", "model_reservation.*"),
-            grant("geekofio_auditor", "SELECT", "model_settlement.*"),
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
             grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
@@ -153,6 +151,11 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant(
                 "geekofio_gateway",
                 "INSERT",
+                "ledger_transaction.excess_billed_micros"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
                 "ledger_transaction.from_account_id"
             ),
             grant("geekofio_gateway", "INSERT", "ledger_transaction.kind"),
@@ -167,6 +170,26 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "INSERT",
                 "ledger_transaction.to_account_id"
             ),
+            grant("geekofio_gateway", "INSERT", "model_excess.billed_micros"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_read_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_write_1h_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_write_5m_tokens"
+            ),
+            grant("geekofio_gateway", "INSERT", "model_excess.input_tokens"),
+            grant("geekofio_gateway", "INSERT", "model_excess.model"),
+            grant("geekofio_gateway", "INSERT", "model_excess.output_tokens"),
+            grant("geekofio_gateway", "INSERT", "model_excess.reservation_id"),
             grant("geekofio_gateway", "INSERT", "model_reservation.account_id"),
             grant(
                 "geekofio_gateway",
@@ -219,6 +242,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "audit_entry.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
+            grant("geekofio_gateway", "SELECT", "model_excess.*"),
             grant("geekofio_gateway", "SELECT", "model_reservation.*"),
             grant("geekofio_gateway", "SELECT", "model_settlement.*"),
             grant("geekofio_gateway", "SELECT", "spending_cap.*"),
@@ -264,6 +288,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "audit_entry.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
+            grant("geekofio_steward", "SELECT", "model_excess.*"),
             grant("geekofio_steward", "SELECT", "model_reservation.*"),
             grant("geekofio_steward", "SELECT", "model_settlement.*"),
             grant("geekofio_steward", "SELECT", "spending_cap.*"),
@@ -349,7 +374,7 @@ async fn the_roles_reach_the_lease_without_the_public_schema(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_auditor_reads_the_audit_log_the_stop_record_and_the_model_calls_only(pool: PgPool) {
+async fn the_auditor_can_read_the_audit_log_and_the_stop_record_and_nothing_else(pool: PgPool) {
     migrate(&pool).await;
     append(&pool).await;
     let auditor = session(&pool, AS_AUDITOR).await;
@@ -386,8 +411,7 @@ async fn the_auditor_reads_the_audit_log_the_stop_record_and_the_model_calls_onl
         "select oid::regclass::text, relkind = 'S' from pg_class
           where relnamespace = 'geekofio'::regnamespace
             and relkind in ('r', 'p', 'v', 'm', 'f', 'S')
-            and relname not in ('audit_entry', 'steward_stop', 'steward_resume',
-                                'model_reservation', 'model_settlement')",
+            and relname not in ('audit_entry', 'steward_stop', 'steward_resume')",
     )
     .fetch_all(&pool)
     .await
@@ -405,6 +429,9 @@ async fn the_auditor_reads_the_audit_log_the_stop_record_and_the_model_calls_onl
         "agent",
         "agent_activation",
         "agent_retirement",
+        "model_reservation",
+        "model_settlement",
+        "model_excess",
     ] {
         let table = format!("geekofio.{table}");
         assert!(others.iter().any(|(name, _)| *name == table), "{table}");

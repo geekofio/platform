@@ -38,6 +38,28 @@ create table geekofio.model_settlement (
         check (pg_catalog.char_length(model) operator(pg_catalog.<=) 100)
 );
 
+-- What a call cost beyond what had been charged for it, such as a call whose reservation was
+-- settled by hand while it was in flight. The gateway says what the call was billed in all, and
+-- the database works out what is still owed, so saying it again adds nothing.
+create table geekofio.model_excess (
+    reservation_id pg_catalog.int8 not null
+        constraint model_excess_of_a_settlement
+            references geekofio.model_settlement (reservation_id),
+    billed_micros pg_catalog.int8 not null,
+    amount_micros pg_catalog.int8 not null,
+    model pg_catalog.text,
+    input_tokens pg_catalog.int8,
+    output_tokens pg_catalog.int8,
+    cache_read_tokens pg_catalog.int8,
+    cache_write_5m_tokens pg_catalog.int8,
+    cache_write_1h_tokens pg_catalog.int8,
+    recorded_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp(),
+    constraint model_excess_once primary key (reservation_id, billed_micros),
+    constraint model_excess_amount_positive check (amount_micros operator(pg_catalog.>) 0),
+    constraint model_excess_model_short
+        check (pg_catalog.char_length(model) operator(pg_catalog.<=) 100)
+);
+
 -- The open amounts, kept beside what they are checked against. `overrun_micros` is how far a
 -- settlement has left an account short, and only a settlement can raise it.
 alter table geekofio.spending_total
@@ -58,14 +80,23 @@ alter table geekofio.ledger_account
         or (balance_micros operator(pg_catalog.-) reserved_micros)
             operator(pg_catalog.>=) (0::pg_catalog.int8 operator(pg_catalog.-) overrun_micros));
 
--- A cost that names a reservation is its settlement.
+-- A cost that names a reservation is its settlement, or with `excess_billed_micros` what was
+-- owed beyond it.
 alter table geekofio.ledger_transaction
     add column reservation_id pg_catalog.int8
         constraint ledger_transaction_of_a_reservation
             references geekofio.model_reservation (id),
-    add constraint ledger_transaction_settles_once unique (reservation_id),
+    add column excess_billed_micros pg_catalog.int8,
     add constraint ledger_transaction_only_a_cost_settles
-        check (reservation_id is null or kind operator(pg_catalog.=) 'cost');
+        check (reservation_id is null or kind operator(pg_catalog.=) 'cost'),
+    add constraint ledger_transaction_excess_of_a_reservation
+        check (excess_billed_micros is null or reservation_id is not null);
+
+create unique index ledger_transaction_settles_once
+    on geekofio.ledger_transaction (reservation_id) where excess_billed_micros is null;
+create unique index ledger_transaction_excess_once
+    on geekofio.ledger_transaction (reservation_id, excess_billed_micros)
+    where excess_billed_micros is not null;
 
 create or replace function geekofio.ledger_apply() returns pg_catalog.trigger
     language plpgsql security definer set search_path = pg_catalog, pg_temp
@@ -288,17 +319,77 @@ begin
 end
 $$;
 
--- A cost that skips the cap is one that a settlement asks for, against its own account.
+-- Works out what is owed under the lock every settlement holds, and keeps no row if nothing is.
+create function geekofio.model_excess_allowed() returns pg_catalog.trigger
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+declare
+    charged pg_catalog.numeric;
+begin
+    perform from geekofio.spending_total t for no key update;
+    select s.amount_micros::pg_catalog.numeric operator(pg_catalog.+) coalesce((
+               select pg_catalog.sum(e.amount_micros) from geekofio.model_excess e
+                where e.reservation_id operator(pg_catalog.=) s.reservation_id), 0)
+      into charged
+      from geekofio.model_settlement s
+     where s.reservation_id operator(pg_catalog.=) new.reservation_id;
+    -- A replica session skips foreign keys.
+    if charged is null then
+        raise exception using
+            errcode = 'foreign_key_violation',
+            constraint = 'model_excess_of_a_settlement',
+            message = 'nothing has settled this reservation';
+    end if;
+    if new.billed_micros::pg_catalog.numeric operator(pg_catalog.<=) charged then
+        return null;
+    end if;
+    new.amount_micros := new.billed_micros::pg_catalog.numeric operator(pg_catalog.-) charged;
+    new.recorded_at := pg_catalog.clock_timestamp();
+    return new;
+end
+$$;
+
+create function geekofio.model_excess_charge() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    insert into geekofio.ledger_transaction
+        (kind, from_account_id, to_account_id, amount_micros, memo, reservation_id,
+         excess_billed_micros)
+    select 'cost', r.account_id, c.id, new.amount_micros, 'model call excess', r.id,
+           new.billed_micros
+      from geekofio.model_reservation r, geekofio.ledger_account c
+     where r.id operator(pg_catalog.=) new.reservation_id
+       and c.kind operator(pg_catalog.=) 'cost';
+    if not found then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'model_excess_charged',
+            message = 'the excess could not be charged';
+    end if;
+    return null;
+end
+$$;
+
+-- A cost that skips the cap is one that a settlement or an excess asks for, against its own
+-- account.
 create function geekofio.settlement_asks() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
 begin
     if not exists (
-        select from geekofio.model_settlement s
+        select from (
+                select s.reservation_id, null::pg_catalog.int8 as billed, s.amount_micros
+                  from geekofio.model_settlement s
+                 union all
+                select e.reservation_id, e.billed_micros, e.amount_micros
+                  from geekofio.model_excess e) asked
           join geekofio.model_reservation r
-            on r.id operator(pg_catalog.=) s.reservation_id
-         where s.reservation_id operator(pg_catalog.=) new.reservation_id
-           and s.amount_micros operator(pg_catalog.=) new.amount_micros
+            on r.id operator(pg_catalog.=) asked.reservation_id
+         where asked.reservation_id operator(pg_catalog.=) new.reservation_id
+           and (asked.billed operator(pg_catalog.=) new.excess_billed_micros
+                or (asked.billed is null and new.excess_billed_micros is null))
+           and asked.amount_micros operator(pg_catalog.=) new.amount_micros
            and r.account_id operator(pg_catalog.=) new.from_account_id)
     then
         raise exception using
@@ -322,6 +413,10 @@ create trigger model_settlement_apply after insert on geekofio.model_settlement
 create trigger model_settlement_charge after insert on geekofio.model_settlement
     for each row when (new.amount_micros operator(pg_catalog.>) 0)
     execute function geekofio.model_settlement_charge();
+create trigger model_excess_allowed before insert on geekofio.model_excess
+    for each row execute function geekofio.model_excess_allowed();
+create trigger model_excess_charge after insert on geekofio.model_excess
+    for each row execute function geekofio.model_excess_charge();
 create trigger settlement_asks before insert on geekofio.ledger_transaction
     for each row when (new.reservation_id is not null)
     execute function geekofio.settlement_asks();
@@ -330,6 +425,9 @@ create trigger model_reservation_is_final
     for each statement execute function geekofio.agent_is_final();
 create trigger model_settlement_is_final
     before update or delete or truncate on geekofio.model_settlement
+    for each statement execute function geekofio.agent_is_final();
+create trigger model_excess_is_final
+    before update or delete or truncate on geekofio.model_excess
     for each statement execute function geekofio.agent_is_final();
 
 -- `always` keeps them firing under `session_replication_role = replica`.
@@ -341,7 +439,12 @@ alter table geekofio.model_settlement enable always trigger model_settlement_cha
 alter table geekofio.ledger_transaction enable always trigger settlement_asks;
 alter table geekofio.model_reservation enable always trigger model_reservation_is_final;
 alter table geekofio.model_settlement enable always trigger model_settlement_is_final;
+alter table geekofio.model_excess enable always trigger model_excess_allowed;
+alter table geekofio.model_excess enable always trigger model_excess_charge;
+alter table geekofio.model_excess enable always trigger model_excess_is_final;
 
+revoke all on function geekofio.model_excess_allowed() from public;
+revoke all on function geekofio.model_excess_charge() from public;
 revoke all on function geekofio.model_reservation_allowed() from public;
 revoke all on function geekofio.model_reservation_hold() from public;
 revoke all on function geekofio.model_settlement_allowed() from public;
@@ -366,7 +469,8 @@ begin
                where c.oid operator(pg_catalog.=) any (array[
                          'geekofio.model_reservation'::pg_catalog.regclass,
                          'geekofio.model_reservation_id_seq'::pg_catalog.regclass,
-                         'geekofio.model_settlement'::pg_catalog.regclass
+                         'geekofio.model_settlement'::pg_catalog.regclass,
+                         'geekofio.model_excess'::pg_catalog.regclass
                      ]::pg_catalog.oid[])
               union all
               select 'function ' operator(pg_catalog.||)
@@ -374,6 +478,8 @@ begin
                      p.proacl, p.proowner
                 from pg_catalog.pg_proc p
                where p.oid operator(pg_catalog.=) any (array[
+                         'geekofio.model_excess_allowed()'::pg_catalog.regprocedure,
+                         'geekofio.model_excess_charge()'::pg_catalog.regprocedure,
                          'geekofio.model_reservation_allowed()'::pg_catalog.regprocedure,
                          'geekofio.model_reservation_hold()'::pg_catalog.regprocedure,
                          'geekofio.model_settlement_allowed()'::pg_catalog.regprocedure,
@@ -391,11 +497,15 @@ begin
 end
 $$;
 
-grant select on geekofio.model_reservation, geekofio.model_settlement
-    to geekofio_gateway, geekofio_steward, geekofio_auditor;
+grant select on geekofio.model_reservation, geekofio.model_settlement, geekofio.model_excess
+    to geekofio_gateway, geekofio_steward;
 grant insert (account_id, token, amount_micros) on geekofio.model_reservation
     to geekofio_gateway;
 grant insert (reservation_id, amount_micros, model, input_tokens, output_tokens,
               cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
     on geekofio.model_settlement to geekofio_gateway;
-grant insert (reservation_id) on geekofio.ledger_transaction to geekofio_gateway;
+grant insert (reservation_id, billed_micros, model, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+    on geekofio.model_excess to geekofio_gateway;
+grant insert (reservation_id, excess_billed_micros)
+    on geekofio.ledger_transaction to geekofio_gateway;

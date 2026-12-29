@@ -60,12 +60,14 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.model_reservation
       for each row execute function public.note();
     create trigger note after insert on geekofio.model_settlement
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.model_excess
       for each row execute function public.note()
 ";
 
 /// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 24] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 26] {
     check_in(pool, DAY).await;
     ledger::fund(pool, "root", micros(100), "month")
         .await
@@ -110,6 +112,11 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 24] {
         tokens: None,
     };
     reservation::settle(pool, held, &charge).await.unwrap();
+    let more = Charge {
+        micro_usd: 2,
+        ..charge
+    };
+    reservation::record(pool, held, &more).await.unwrap();
     [
         "steward_check_in",
         "ledger_transaction",
@@ -136,6 +143,8 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 24] {
         // The cost is written while the settlement's insert is still running its triggers.
         "ledger_transaction",
         "model_settlement",
+        "ledger_transaction",
+        "model_excess",
     ]
 }
 

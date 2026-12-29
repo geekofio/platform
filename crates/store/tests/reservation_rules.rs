@@ -358,10 +358,13 @@ async fn only_the_gateway_writes_and_nobody_changes_a_row(pool: PgPool) {
     for role in [&books.steward, &auditor] {
         denied(role, raw_reservation("1", TOKEN, "1")).await;
         denied(role, raw_settlement(open, 0)).await;
-        for table in ["model_reservation", "model_settlement"] {
-            ok(role, format!("select * from geekofio.{table}")).await;
-        }
     }
+    for table in ["model_reservation", "model_settlement"] {
+        let sql = format!("select * from geekofio.{table}");
+        ok(&books.steward, sql.clone()).await;
+        denied(&auditor, sql).await;
+    }
+    denied(&auditor, "select * from geekofio.model_excess").await;
     let gateway = &books.gateway;
     for sql in [
         "insert into geekofio.model_reservation (id, account_id, token, amount_micros)
@@ -381,10 +384,12 @@ async fn only_the_gateway_writes_and_nobody_changes_a_row(pool: PgPool) {
             format!("truncate geekofio.{table}"),
         ] {
             denied(gateway, sql.clone()).await;
-            let sql = sql.replace(
-                "truncate geekofio.model_reservation",
-                "truncate geekofio.model_reservation cascade",
-            );
+            // Each is referred to, so only a cascading truncate gets as far as the trigger.
+            let sql = if sql.starts_with("truncate") {
+                format!("{sql} cascade")
+            } else {
+                sql
+            };
             refused(&books.owner, sql, RESTRICT_VIOLATION, None).await;
         }
     }
@@ -450,6 +455,8 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         functions,
         [
+            ("model_excess_allowed", true),
+            ("model_excess_charge", false),
             ("model_reservation_allowed", true),
             ("model_reservation_hold", true),
             ("model_settlement_allowed", true),
@@ -471,6 +478,9 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         triggers,
         [
+            "model_excess_allowed",
+            "model_excess_charge",
+            "model_excess_is_final",
             "model_reservation_allowed",
             "model_reservation_hold",
             "model_reservation_is_final",

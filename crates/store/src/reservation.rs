@@ -101,6 +101,23 @@ const SETTLE: &str = "
     values ($1, $2, $3, $4, $5, $6, $7, $8)
 ";
 
+// The settlement, unless there is one already.
+const SETTLE_ONCE: &str = "
+    insert into geekofio.model_settlement
+        (reservation_id, amount_micros, model, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+    values ($1, $2, $3, $4, $5, $6, $7, $8)
+    on conflict (reservation_id) do nothing
+";
+
+// The database keeps no row when the settlement and earlier excess already cover the charge.
+const EXCESS: &str = "
+    insert into geekofio.model_excess
+        (reservation_id, billed_micros, model, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+    values ($1, $2, $3, $4, $5, $6, $7, $8)
+";
+
 const FOUND: &str = "
     select $2 operator(pg_catalog.>) r.amount_micros,
            (s.total_micros::pg_catalog.numeric
@@ -146,26 +163,48 @@ pub async fn reserve(
     Ok(ReservationId(id))
 }
 
-/// Replaces a reservation with what the call was billed, once. A charge above the
-/// reservation, the cap or the balance is recorded in full.
+/// Replaces a reservation with what the call was billed, once, and refuses a second time. A
+/// charge above the reservation, the cap or the balance is recorded in full.
 pub async fn settle(
     pool: &PgPool,
     id: ReservationId,
     charge: &Charge,
 ) -> Result<Settled, ReservationError> {
+    write(pool, id, charge, &[SETTLE]).await
+}
+
+/// Makes the ledger hold at least `charge` for a reservation, whoever has settled it, for the
+/// caller that knows what the call was billed. It settles an open reservation, and records as
+/// excess whatever a settlement left out. Asking again adds nothing.
+pub async fn record(
+    pool: &PgPool,
+    id: ReservationId,
+    charge: &Charge,
+) -> Result<Settled, ReservationError> {
+    write(pool, id, charge, &[SETTLE_ONCE, EXCESS]).await
+}
+
+async fn write(
+    pool: &PgPool,
+    id: ReservationId,
+    charge: &Charge,
+    statements: &[&'static str],
+) -> Result<Settled, ReservationError> {
     let tokens = charge.tokens;
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
-    sqlx::query(SETTLE)
-        .bind(id.0)
-        .bind(charge.micro_usd)
-        .bind(charge.model.as_deref())
-        .bind(tokens.map(|t| t.input))
-        .bind(tokens.map(|t| t.output))
-        .bind(tokens.map(|t| t.cache_read))
-        .bind(tokens.map(|t| t.cache_write_5m))
-        .bind(tokens.map(|t| t.cache_write_1h))
-        .execute(&mut *transaction)
-        .await?;
+    for statement in statements {
+        sqlx::query(*statement)
+            .bind(id.0)
+            .bind(charge.micro_usd)
+            .bind(charge.model.as_deref())
+            .bind(tokens.map(|t| t.input))
+            .bind(tokens.map(|t| t.output))
+            .bind(tokens.map(|t| t.cache_read))
+            .bind(tokens.map(|t| t.cache_write_5m))
+            .bind(tokens.map(|t| t.cache_write_1h))
+            .execute(&mut *transaction)
+            .await?;
+    }
     let (over_reservation, over_cap, over_balance): (bool, bool, bool) = sqlx::query_as(FOUND)
         .bind(id.0)
         .bind(charge.micro_usd)
