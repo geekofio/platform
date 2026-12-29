@@ -186,16 +186,20 @@ begin
             message = 'money is given to an agent at read committed only';
     end if;
     -- `ledger_apply` takes these locks too. They are taken first, so that a row held by
-    -- another transaction never keeps a retirement waiting on the lock below.
+    -- another transaction never keeps a retirement waiting on the registry's lock.
     perform from geekofio.ledger_account a
       where a.id operator(pg_catalog.=) new.from_account_id
          or a.id operator(pg_catalog.=) new.to_account_id
       order by a.id
         for no key update;
     -- The registry's writers take this lock exclusively, so none commits between the look
-    -- below and the end of this transaction.
-    perform pg_catalog.pg_advisory_xact_lock_shared(
-        pg_catalog.hashtextextended('geekofio.agent', 0));
+    -- below and the end of this transaction. A try, so that no cost queues on these rows.
+    if pg_catalog.pg_try_advisory_xact_lock_shared(
+            pg_catalog.hashtextextended('geekofio.agent', 0)) is not true then
+        raise exception using
+            errcode = 'lock_not_available',
+            message = 'the agent registry is being written';
+    end if;
     seen_at := pg_catalog.clock_timestamp();
 
     with recursive line as (

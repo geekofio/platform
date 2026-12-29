@@ -268,7 +268,7 @@ async fn write_or_give_up(
     pool: &PgPool,
     query: Query<'_, Postgres, PgArguments>,
 ) -> Result<(), LedgerError> {
-    // A cost or a cap waits on the month's total, and a fund or a delegation on the registry,
+    // A cost or a cap waits on the month's total, and a fund or a delegation on its accounts,
     // and an open transaction can hold either.
     let transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     finish(transaction, query).await

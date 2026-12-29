@@ -24,6 +24,17 @@ fn assert_inactive<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
     assert!(matches!(result, Err(LedgerError::Inactive)), "{result:?}");
 }
 
+fn assert_busy<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
+    assert!(matches!(result, Err(LedgerError::Busy)), "{result:?}");
+}
+
+/// Well inside the wait that a lock is given.
+async fn at_once<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), work)
+        .await
+        .expect("waited for a lock")
+}
+
 async fn fund(books: &Books, to: &str) -> Result<(), LedgerError> {
     ledger::fund(&books.steward, &text(to), micros(10), "").await
 }
@@ -272,36 +283,61 @@ async fn money_is_given_at_read_committed_only(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_funding_that_waits_on_a_retirement_is_refused(pool: PgPool) {
+async fn a_funding_that_meets_a_retirement_is_busy_until_the_retirement_ends(pool: PgPool) {
     let books = moneyed(pool).await;
     let owner = &books.owner;
+    let second = session(owner, "reset role").await;
 
     for (retired, to) in [("other", "other"), ("lead", "worker")] {
-        // Holds the registry's lock until it commits.
-        let mut retiring = books.gateway.begin().await.unwrap();
-        sqlx::raw_sql(AssertSqlSafe(retirement(retired)))
-            .execute(&mut *retiring)
-            .await
-            .unwrap();
-        let second = pool_of(owner, "reset role", 1).await;
         let (name, above) = (text(to), text("lead"));
-        let funding = async {
-            match to {
-                "other" => ledger::fund(&second, &name, micros(1), "").await,
-                _ => ledger::delegate(&second, &above, &name, micros(1), "").await,
+        let funding = async || match to {
+            "other" => ledger::fund(&second, &name, micros(1), "").await,
+            _ => ledger::delegate(&second, &above, &name, micros(1), "").await,
+        };
+        for commits in [false, true] {
+            // Holds the registry's lock until it ends.
+            let mut retiring = books.gateway.begin().await.unwrap();
+            sqlx::raw_sql(AssertSqlSafe(retirement(retired)))
+                .execute(&mut *retiring)
+                .await
+                .unwrap();
+
+            assert_busy(at_once(funding()).await);
+
+            if commits {
+                retiring.commit().await.unwrap();
+                assert_inactive(funding().await);
+            } else {
+                retiring.rollback().await.unwrap();
+                funding().await.unwrap();
             }
-        };
-        let commit = async {
-            until_blocked(owner).await;
-            retiring.commit().await.unwrap();
-        };
-
-        let (funding, ()) = tokio::join!(funding, commit);
-
-        assert_inactive(funding);
+        }
     }
-    assert_eq!(holds(&books, "other").await, 100);
-    assert_eq!(holds(&books, "worker").await, 30);
+    assert_eq!(holds(&books, "other").await, 101);
+    assert_eq!(holds(&books, "worker").await, 31);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_cost_does_not_queue_behind_a_delegation_that_meets_the_registry_held(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let mut holder = books.owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let spender = pool_of(&books.owner, AS_GATEWAY, 1).await;
+    let lead = text("lead");
+    let cost = async {
+        // Long enough for the delegation to hold its accounts, if it is going to keep them.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        at_once(ledger::record_cost(&spender, &lead, micros(1), "")).await
+    };
+
+    let (down, cost) = tokio::join!(delegate(&books, "boss", "lead", micros(1)), cost);
+
+    assert_busy(down);
+    cost.unwrap();
+    holder.rollback().await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
@@ -366,10 +402,10 @@ async fn a_delegation_does_not_wait_for_a_row_that_only_refers_to_its_account(po
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_funding_gives_up_on_a_registry_that_stays_held(pool: PgPool) {
+async fn a_funding_gives_up_on_an_account_that_stays_held(pool: PgPool) {
     let books = moneyed(pool).await;
     let mut holder = books.owner.begin().await.unwrap();
-    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+    sqlx::raw_sql("select from geekofio.ledger_account for no key update")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -381,10 +417,10 @@ async fn a_funding_gives_up_on_a_registry_that_stays_held(pool: PgPool) {
     };
     let (funding, down) = tokio::time::timeout(Duration::from_secs(30), waits)
         .await
-        .expect("the wait for the registry has no end");
+        .expect("the wait for an account has no end");
 
-    assert!(matches!(funding, Err(LedgerError::Busy)), "{funding:?}");
-    assert!(matches!(down, Err(LedgerError::Busy)), "{down:?}");
+    assert_busy(funding);
+    assert_busy(down);
     holder.rollback().await.unwrap();
     fund(&books, "boss").await.unwrap();
 }
@@ -493,36 +529,4 @@ async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool:
 
     retirement.unwrap();
     assert_inactive(down);
-}
-
-#[sqlx::test(migrations = false)]
-async fn an_agent_that_expires_during_the_wait_for_the_registry_takes_nothing(pool: PgPool) {
-    let books = moneyed(pool).await;
-    let owner = &books.owner;
-    ok(
-        &books.steward,
-        root("brief", false, "clock_timestamp() + interval '3 seconds'"),
-    )
-    .await;
-    let mut holder = owner.begin().await.unwrap();
-    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
-        .execute(&mut *holder)
-        .await
-        .unwrap();
-    let steward = pool_of(owner, AS_STEWARD, 1).await;
-    let brief = text("brief");
-    let release = async {
-        until_blocked(owner).await;
-        let past = format!(
-            "select pg_sleep_until(expires_at + interval '100 milliseconds')
-               from geekofio.agent where id = {}",
-            agent_id("brief")
-        );
-        ok(owner, past).await;
-        holder.commit().await.unwrap();
-    };
-
-    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), ""), release);
-
-    assert_inactive(funding);
 }
