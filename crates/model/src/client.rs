@@ -159,9 +159,7 @@ impl Inner {
         }
         let floor = Floor {
             request_bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
-            replayed: request
-                .replayed_thinking()
-                .saturating_mul(u64::from(config.largest_output_tokens)),
+            replayed: request.replayed_thinking(u64::from(config.largest_output_tokens)),
             max_output: u64::from(request.max_tokens),
         };
         let list =
@@ -179,20 +177,23 @@ impl Client {
     /// it for a failure that [`ModelError::may_have_been_billed`] and that carries no cost.
     ///
     /// ```text
-    /// prompt = body bytes + 1,000 + thinking replies * largest_output_tokens
+    /// prompt = body bytes + 1,000 + replayed
     /// tokens = attempts * (prompt + max_tokens) + (attempts - 1) * max_tokens
     /// bound  = tokens * ceiling_price * tariff / 1,000,000, rounded up
     /// ```
     ///
     /// `attempts` is 2 with fallbacks on and 1 without. `tariff` is 1.1 when the request asks for
-    /// anything but the global standard tier, and 1 otherwise. A thinking reply is an assistant
-    /// message of the request that holds a thinking or redacted thinking block.
+    /// anything but the global standard tier, and 1 otherwise. `replayed` adds, for each assistant
+    /// message of the request that holds a thinking or redacted thinking block, the
+    /// `output_tokens` it carries, or [`Config::largest_output_tokens`] if that is less or it
+    /// carries none.
     ///
     /// It assumes, and holds only as far as:
     /// - Apart from thinking, a prompt token is at least one byte of the request body. A request
     ///   holds text and earlier replies, never an image or a link that the API expands.
-    /// - Thinking sent back is billed at its full length, which its bytes need not show, and no
-    ///   reply's thinking is longer than [`Config::largest_output_tokens`].
+    /// - An assumption the vendor does not state: thinking sent back, whose bytes need not show
+    ///   its length, is never billed above the output tokens of the reply that wrote it.
+    /// - No reply is longer than [`Config::largest_output_tokens`].
     /// - The API adds at most 1,000 tokens of its own. Its published tool prompt is under 700.
     /// - One attempt writes at most `max_tokens`, thinking included.
     /// - There are at most two attempts, the second reading the request and what the first wrote.

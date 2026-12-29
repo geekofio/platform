@@ -152,7 +152,7 @@ async fn a_conversation_that_does_not_end_with_the_user_is_refused() {
     let said: BetaContentBlock =
         serde_json::from_value(json!({"type": "text", "text": "Sure, "})).unwrap();
     let mut asked = request("claude-haiku-5-5");
-    asked.messages.push(Message::Assistant(vec![said]));
+    asked.messages.push(common::said(vec![said]));
     for messages in [asked.messages.clone(), Vec::new()] {
         asked.messages = messages;
         let error = client.ask(asked.clone()).await.unwrap_err();
@@ -172,7 +172,7 @@ async fn an_earlier_reply_may_not_carry_what_the_api_would_expand() {
         let mut asked = request("claude-haiku-5-5");
         let last = asked.messages[0].clone();
         let block: BetaContentBlock = serde_json::from_value(block).unwrap();
-        asked.messages.push(Message::Assistant(vec![block]));
+        asked.messages.push(said(vec![block]));
         asked.messages.push(last);
         let error = client.ask(asked).await.unwrap_err();
         assert_eq!(error, Refused::Content.into());
@@ -198,7 +198,7 @@ async fn the_bound_allows_for_the_thinking_of_each_reply_sent_back() {
         vec![hidden],
         vec![text],
     ] {
-        asked.messages.push(Message::Assistant(reply));
+        asked.messages.push(said(reply));
         asked.messages.push(again.clone());
     }
     let bound = client.cost_bound(&asked).unwrap();
@@ -208,6 +208,60 @@ async fn the_bound_allows_for_the_thinking_of_each_reply_sent_back() {
         .len() as u64;
     let tokens = bytes + 1_000 + 2 * 128_000 + 1_000;
     assert_eq!(bound, tokens * 20);
+}
+
+#[tokio::test]
+async fn the_bound_allows_each_thinking_reply_what_it_reported_writing() {
+    let server = Server::start().await;
+    let mut config = config();
+    config.fallbacks = false;
+    let client = with(&server, config, Tokens::default());
+    let block = |json: Value| serde_json::from_value::<BetaContentBlock>(json).unwrap();
+    let thought = block(json!({"type": "thinking", "thinking": "", "signature": "s"}));
+    let text = block(json!({"type": "text", "text": "said"}));
+    let again = request("claude-haiku-5-5").messages[0].clone();
+    let mut asked = request("claude-haiku-5-5");
+    for (content, output_tokens) in [
+        (vec![thought.clone()], Some(700)),
+        (vec![thought.clone()], None),
+        (vec![thought.clone()], Some(500_000)),
+        (vec![thought], Some(0)),
+        // No thinking, so its bytes cover it.
+        (vec![text], Some(9)),
+    ] {
+        asked.messages.push(Message::Assistant {
+            content,
+            output_tokens,
+        });
+        asked.messages.push(again.clone());
+    }
+    let bound = client.cost_bound(&asked).unwrap();
+    client.ask(asked).await.unwrap();
+    let bytes = serde_json::to_vec(&server.messages()[0].body)
+        .unwrap()
+        .len() as u64;
+    let replayed = 700 + 128_000 + 128_000 + 128_000;
+    assert_eq!(bound, (bytes + 1_000 + replayed + 1_000) * 20);
+}
+
+#[tokio::test]
+async fn a_reply_carries_its_output_count_unless_it_is_an_estimate() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let mut estimated = usage(10, 700);
+    estimated["speed"] = json!("fast");
+    for (used, carried) in [(usage(10, 700), Some(700)), (estimated, None)] {
+        server.answer(Answer::ok(&reply("claude-haiku-5-5", used)));
+        let reply = client.ask(request("claude-haiku-5-5")).await.unwrap();
+        let Message::Assistant {
+            content,
+            output_tokens,
+        } = Message::from(reply)
+        else {
+            panic!("not an assistant message");
+        };
+        assert_eq!((content.len(), output_tokens), (1, carried));
+    }
 }
 
 #[tokio::test]
@@ -370,7 +424,7 @@ async fn a_tool_loop_sends_back_what_the_model_said() {
     let reply = client.ask(asked.clone()).await.unwrap();
     assert_eq!(reply.stop_reason, StopReason::ToolUse);
     assert!(!format!("{reply:?}").contains("toolu_1"));
-    asked.messages.push(Message::Assistant(reply.content));
+    asked.messages.push(reply.into());
     asked
         .messages
         .push(Message::User(vec![UserBlock::ToolResult {
@@ -563,7 +617,7 @@ async fn a_tool_call_with_a_reserved_key_is_not_handed_out() {
         let call: BetaContentBlock = serde_json::from_value(said["content"][0].clone()).unwrap();
         let mut asked = request("claude-haiku-5-5");
         let last = asked.messages[0].clone();
-        asked.messages.push(Message::Assistant(vec![call]));
+        asked.messages.push(common::said(vec![call]));
         asked.messages.push(last);
         let refused = client.ask(asked).await.unwrap_err();
         assert_eq!(refused, Refused::Content.into(), "{input}");

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use geekofio_model::anthropic::types::beta::messages::BetaContentBlock;
 use geekofio_model::{
     Client, Config, Effort, IdentityError, IdentitySource, IdentityToken, LongPrompt, Message,
     Model, ModelError, Prices, Recorded, Reply, Request, ServiceTier, UserBlock,
@@ -336,6 +337,14 @@ pub fn client(server: &Server) -> Client {
 
 pub fn with(server: &Server, config: Config, tokens: Tokens) -> Client {
     Client::with_insecure_test_server(config, tokens, &server.url).unwrap()
+}
+
+/// An earlier reply that carries no token count.
+pub fn said(content: Vec<BetaContentBlock>) -> Message {
+    Message::Assistant {
+        content,
+        output_tokens: None,
+    }
 }
 
 /// A call whose caller stays for the result.

@@ -8,7 +8,7 @@ use anthropic::{Nullable, types::messages::Model};
 use serde_json::Value;
 
 use crate::reply::unsafe_call;
-use crate::{Config, Refused, ServiceTier};
+use crate::{Config, Refused, Reply, ServiceTier};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effort {
@@ -41,8 +41,25 @@ pub enum UserBlock {
 #[derive(Clone)]
 pub enum Message {
     User(Vec<UserBlock>),
-    /// The content of an earlier `Reply`, unchanged.
-    Assistant(Vec<BetaContentBlock>),
+    /// An earlier reply. `Message::from(reply)` fills it in.
+    Assistant {
+        /// The reply's content, unchanged.
+        content: Vec<BetaContentBlock>,
+        /// The output tokens its usage reported, which its thinking is part of. Without it,
+        /// [`Client::cost_bound`](crate::Client::cost_bound) allows the largest output there is.
+        output_tokens: Option<u64>,
+    },
+}
+
+impl From<Reply> for Message {
+    fn from(reply: Reply) -> Self {
+        // The counts of an estimated reply are not ones to lean on.
+        let exact = !reply.cost.is_upper_estimate();
+        Self::Assistant {
+            output_tokens: exact.then_some(reply.usage.output),
+            content: reply.content,
+        }
+    }
 }
 
 /// One call. It has no `Debug`, because it holds what an agent wrote.
@@ -93,8 +110,8 @@ fn check_messages(messages: &[Message]) -> Result<(), Refused> {
     }
     let foreign = messages.iter().any(|message| match message {
         Message::User(_) => false,
-        Message::Assistant(blocks) => {
-            !blocks.iter().all(replayable) || blocks.iter().any(unsafe_call)
+        Message::Assistant { content, .. } => {
+            !content.iter().all(replayable) || content.iter().any(unsafe_call)
         }
     });
     if foreign {
@@ -137,8 +154,8 @@ fn message(message: &Message) -> BetaMessageParam {
                 })
                 .collect::<Vec<_>>(),
         ),
-        Message::Assistant(blocks) => BetaMessageParam::assistant(
-            blocks
+        Message::Assistant { content, .. } => BetaMessageParam::assistant(
+            content
                 .iter()
                 .cloned()
                 .map(BetaContentBlockParam::from)
@@ -148,18 +165,30 @@ fn message(message: &Message) -> BetaMessageParam {
 }
 
 impl Request {
-    /// The earlier replies whose thinking is sent back.
-    pub(crate) fn replayed_thinking(&self) -> u64 {
+    /// The tokens to allow for the thinking sent back: for each earlier reply that holds any, the
+    /// output it reported, and never more than `largest`.
+    pub(crate) fn replayed_thinking(&self, largest: u64) -> u64 {
         let thinks = |block: &BetaContentBlock| {
             matches!(
                 block,
                 BetaContentBlock::Thinking(_) | BetaContentBlock::RedactedThinking(_)
             )
         };
-        let replies = self.messages.iter().filter(
-            |message| matches!(message, Message::Assistant(blocks) if blocks.iter().any(thinks)),
-        );
-        u64::try_from(replies.count()).unwrap_or(u64::MAX)
+        let allowed = |message: &Message| match message {
+            Message::Assistant {
+                content,
+                output_tokens,
+            } if content.iter().any(thinks) => {
+                // A reply that thought wrote something, so a count of zero is not one.
+                let reported = output_tokens.filter(|&tokens| tokens > 0);
+                reported.map_or(largest, |tokens| tokens.min(largest))
+            }
+            _ => 0,
+        };
+        self.messages
+            .iter()
+            .map(allowed)
+            .fold(0, u64::saturating_add)
     }
 
     pub(crate) fn params(&self, config: &Config) -> Result<MessageCreateParams, Refused> {
