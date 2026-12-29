@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use common::model::{Answer, Server, reply, usage};
 use common::*;
+use geekofio_billing::Record;
+use geekofio_store::reservation::Settled;
 use sqlx::PgPool;
 use tracing::field::{Field, Visit};
 
@@ -46,6 +48,16 @@ impl tracing::Subscriber for Events {
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// How often a call was said to cost more than was held for it, since the last look.
+fn over_room(events: &Events) -> usize {
+    let logged = events.take();
+    let about = "more than the room held";
+    logged
+        .iter()
+        .filter(|(_, fields)| fields.contains(about))
+        .count()
 }
 
 #[sqlx::test(migrations = false)]
@@ -89,6 +101,42 @@ async fn a_call_above_its_room_and_a_reservation_not_made_are_logged(pool: PgPoo
     let shown = shown.split(';').next().unwrap();
     assert_eq!(shown.len(), token.len(), "{fields}");
     assert!(shown.bytes().all(|b| b.is_ascii_hexdigit()), "{fields}");
+
+    // A call within its room says nothing, though another has left the month past its cap.
+    cap(&pool, spent(&pool).await + 3 * bound(&server)).await;
+    let second = Duration::from_secs(1);
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).after(second));
+    server.answer(Answer::ok(&reply(MODEL, usage(10_000_000, 2))));
+    let sent = server.messages().len();
+    let (within, above) = tokio::join!(billing.ask(&worker, ask_for()), async {
+        until(async || server.messages().len() > sent).await;
+        billing.ask(&worker, ask_for()).await
+    });
+    let past = Settled {
+        over_cap: true,
+        ..Settled::default()
+    };
+    assert_eq!(within.unwrap().record, Record::Settled(past));
+    above.unwrap();
+    assert_eq!(over_room(&events), 1);
+
+    // Nor does one whose cost had been recorded by hand before it came back.
+    cap(&pool, PLENTY).await;
+    for (by_hand, said) in [(50_000_000, 0), (0, 1)] {
+        server.answer(Answer::ok(&reply(MODEL, usage(10_000_000, 2))).after(second));
+        let sent = server.messages().len();
+        let closing = async {
+            until(async || server.messages().len() > sent).await;
+            let sql = format!(
+                "insert into geekofio.model_settlement (reservation_id, amount_micros)
+                 select id, {by_hand} from geekofio.model_reservation order by id desc limit 1"
+            );
+            run(&pool, sql).await;
+        };
+        let (answer, ()) = tokio::join!(billing.ask(&worker, ask_for()), closing);
+        answer.unwrap();
+        assert_eq!(over_room(&events), said, "settled by hand at {by_hand}");
+    }
 
     // The pauses between tries grow from 100 ms, so only a few fit into a second and a half.
     cap(&pool, PLENTY).await;

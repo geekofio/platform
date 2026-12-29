@@ -103,9 +103,7 @@ impl Billing {
     /// that was never sent. The lease is not read after the call: the money is spent either
     /// way.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
-        if self.unwritten().calls > 0 || self.client.unrecorded().calls > 0 {
-            return Err(Refusal::LedgerShort);
-        }
+        self.ledger_whole()?;
         self.current(agent).await?;
         let bound = self.client.cost_bound(&request)?;
         let amount = i64::try_from(bound)
@@ -127,7 +125,8 @@ impl Billing {
                 );
             })?;
         // The waits for a connection and for the month's total can be long.
-        if let Err(refusal) = self.current(agent).await {
+        let still = self.current(agent).await;
+        if let Err(refusal) = still.and_then(|()| self.ledger_whole()) {
             let nothing = Charge {
                 micro_usd: 0,
                 model: None,
@@ -161,6 +160,14 @@ impl Billing {
                 record,
             }),
         }
+    }
+
+    /// Refuses while this process knows of a cost that is not in the ledger.
+    fn ledger_whole(&self) -> Result<(), Refusal> {
+        if self.unwritten().calls > 0 || self.client.unrecorded().calls > 0 {
+            return Err(Refusal::LedgerShort);
+        }
+        Ok(())
     }
 
     /// Refuses unless the lease is current and the agent and all above it may act.

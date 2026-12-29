@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use geekofio_store::reservation::{self, Charge, ReservationId, Settled};
+use geekofio_store::reservation::{self, Added, Charge, ReservationId, Settled};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::runtime::Runtime;
@@ -253,19 +253,22 @@ impl Ledger<'_> {
             self.runtime
                 .block_on(write(&self.pool, job.id, &job.charge))
         }));
-        if let Ok(Some(settled)) = written {
+        if let Ok(Some((settled, added))) = written {
             self.tally.clear(&job);
+            quietly(|| flag(job.id, &job.charge, settled, added));
             (job.done)(settled);
             return;
         }
         if job.charged() > 0 {
             self.tally.count(&mut job);
         }
-        tracing::warn!(
-            reservation = job.id.0,
-            micro_usd = job.charge.micro_usd,
-            "a charge is not written, and will be tried again"
-        );
+        quietly(|| {
+            tracing::warn!(
+                reservation = job.id.0,
+                micro_usd = job.charge.micro_usd,
+                "a charge is not written, and will be tried again"
+            );
+        });
         waiting.push(Waiting {
             job,
             due: Instant::now() + pause,
@@ -328,13 +331,15 @@ fn run(
     }
 }
 
-async fn write(pool: &PgPool, id: ReservationId, charge: &Charge) -> Option<Settled> {
+/// Logs on the settlement thread, which a subscriber that panics must not end.
+fn quietly(log: impl FnOnce()) {
+    drop(catch_unwind(AssertUnwindSafe(log)));
+}
+
+async fn write(pool: &PgPool, id: ReservationId, charge: &Charge) -> Option<(Settled, Added)> {
     let writing = reservation::record(pool, id, charge);
     match tokio::time::timeout(ATTEMPT, writing).await {
-        Ok(Ok(settled)) => {
-            flag(id, charge, settled);
-            Some(settled)
-        }
+        Ok(Ok(written)) => Some(written),
         Ok(Err(error)) => {
             tracing::warn!(reservation = id.0, %error, "a settlement failed");
             None
@@ -346,8 +351,14 @@ async fn write(pool: &PgPool, id: ReservationId, charge: &Charge) -> Option<Sett
     }
 }
 
-fn flag(id: ReservationId, charge: &Charge, settled: Settled) {
-    if settled != Settled::default() {
+/// Says so when this write put cost in the ledger that nothing was holding room for.
+fn flag(id: ReservationId, charge: &Charge, settled: Settled, added: Added) {
+    let unheld = match added {
+        Added::Nothing => false,
+        Added::Settlement => settled.over_reservation,
+        Added::Excess => true,
+    };
+    if unheld && settled != Settled::default() {
         tracing::error!(
             reservation = id.0,
             micro_usd = charge.micro_usd,

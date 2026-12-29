@@ -100,6 +100,37 @@ async fn a_charge_above_its_reservation_is_written_once_the_ledger_takes_it(pool
     assert_eq!(charges(&pool).await, (vec![charged], vec![charged]));
 }
 
+/// The second call is let in while the ledger is whole, and waits to reserve while the first
+/// comes back above its reservation.
+#[sqlx::test(migrations = false)]
+async fn a_call_waiting_to_reserve_is_not_sent_once_a_cost_is_unwritten(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let dear = Answer::ok(&reply(MODEL, usage(10_000_000, 2))).after(Duration::from_secs(2));
+    server.answer(dear);
+    let (worker, boss) = (uid("worker"), uid("boss"));
+
+    let meanwhile = async {
+        until(async || !server.messages().is_empty()).await;
+        stop_writes(&pool).await;
+        let held = hold_total(&pool).await;
+        let letting_go = async {
+            until(async || billing.unwritten().calls == 1).await;
+            held.rollback().await.unwrap();
+        };
+        let (why, ()) = tokio::join!(billing.ask(&boss, ask_for()), letting_go);
+        why
+    };
+    let (first, second) = tokio::join!(billing.ask(&worker, ask_for()), meanwhile);
+
+    first.unwrap();
+    assert!(matches!(second, Err(Refusal::LedgerShort)), "{second:?}");
+    assert_eq!(server.messages().len(), 1);
+    allow_writes(&pool).await;
+    until(async || open(&pool).await == 0).await;
+    let (settled, _) = charges(&pool).await;
+    assert_eq!(settled.last(), Some(&0));
+}
+
 /// The reservation is released by hand between two tries of its settlement.
 #[sqlx::test(migrations = false)]
 async fn a_release_by_hand_between_tries_is_not_taken_for_the_settlement(pool: PgPool) {
