@@ -84,6 +84,7 @@ pub(crate) async fn check_in(
             "this RESUMES a lapsed system. After a stop, charter 3.6 requires a review first."
         );
     }
+    // Judged on this reading, so a stop or check-in that lands before the write goes unseen.
     if !current && !allowed.resume {
         return Err(Failure::Refused(
             "nothing was written: the lease is not current, so add --resume to start the \
