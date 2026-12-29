@@ -5,6 +5,7 @@ mod common;
 use common::held::*;
 use common::*;
 use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
+use geekofio_store::StoreError;
 use geekofio_store::approval::RequestId;
 use geekofio_store::lease;
 use sqlx::PgPool;
@@ -209,6 +210,26 @@ async fn a_refused_proposal_is_retired_though_its_claim_cannot_be_logged(pool: P
     assert!(matches!(error, ServiceError::Log(_)), "{error:?}");
     world.tally(1).await;
     assert_never_starts(&world, "new").await;
+    world.finish().await;
+}
+
+// Takes the store's whole wait for the queue, 15 seconds.
+#[sqlx::test(migrations = false)]
+async fn a_claim_the_queue_gives_up_on_is_an_error(pool: PgPool) {
+    let world = World::new(pool).await;
+    let id = approved(&world, "worker", publish()).await;
+    let row = world.hold(row_of(id)).await;
+    let claimed = world.gateway.claim(&uid("worker"), publish(), id).await;
+    let error = claimed.unwrap_err();
+    assert!(
+        matches!(error, ServiceError::Approval(StoreError::ApprovalBusy)),
+        "{error:?}"
+    );
+    world.tally(2).await;
+    assert_eq!(world.last().await.reason.as_deref(), Some("unclaimed"));
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    row.commit().await.unwrap();
+    allowed(world.claim("worker", publish(), id).await);
     world.finish().await;
 }
 
