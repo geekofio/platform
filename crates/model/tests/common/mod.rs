@@ -319,6 +319,7 @@ pub fn config() -> Config {
         max_retries: 0,
         max_output_tokens: 64_000,
         max_request_bytes: 100_000,
+        max_reply_bytes: 100_000,
         models: table(),
         fallbacks: true,
         ceiling_price: 20_000_000,

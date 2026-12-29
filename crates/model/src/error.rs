@@ -32,6 +32,7 @@ pub enum ModelError {
     Identity(#[from] IdentityError),
     #[error("the identity token was not accepted")]
     ExchangeRefused { request_id: Option<String> },
+    /// Also a connection that failed during the exchange, which is not retried.
     #[error("the token exchange failed, status {status:?}")]
     ExchangeFailed {
         status: Option<u16>,

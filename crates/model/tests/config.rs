@@ -45,6 +45,7 @@ fn a_new_configuration_has_fallbacks_on() {
     assert_eq!(made.max_retries, 2);
     assert_eq!(made.max_output_tokens, 16_000);
     assert_eq!(made.max_request_bytes, 4_194_304);
+    assert_eq!(made.max_reply_bytes, 33_554_432);
     assert_eq!(made.models.len(), 3);
 }
 
@@ -140,6 +141,7 @@ async fn limits_and_the_model_table_are_checked() {
     );
     zero(refused(|c| c.max_output_tokens = 0), "max_output_tokens");
     zero(refused(|c| c.max_request_bytes = 0), "max_request_bytes");
+    zero(refused(|c| c.max_reply_bytes = 0), "max_reply_bytes");
     assert!(matches!(
         refused(|c| c.models.clear()),
         ConfigError::NoModels

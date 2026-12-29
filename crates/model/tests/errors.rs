@@ -164,6 +164,48 @@ async fn each_failure_of_the_exchange_has_its_own_error() {
 }
 
 #[tokio::test]
+async fn an_exchange_that_is_turned_away_says_how_long_to_wait() {
+    for (name, value, wait) in [
+        ("retry-after", "7", Duration::from_secs(7)),
+        ("retry-after-ms", "250", Duration::from_millis(250)),
+    ] {
+        for status in [429, 529] {
+            let server = Server::start().await;
+            server.answer_exchange(Answer::error(status).header(name, value));
+            let asked = match fails(&server).await {
+                ModelError::RateLimited { retry_after, .. }
+                | ModelError::Overloaded { retry_after, .. } => retry_after,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(asked, Some(wait), "{status} {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reply_longer_than_the_limit_is_cut_off() {
+    let server = Server::start().await;
+    let mut long = reply(MODEL, usage(1, 1));
+    long["content"] = json!([{"type": "text", "text": "x".repeat(100_000)}]);
+    server.answer(Answer::ok(&long));
+    let error = fails(&server).await;
+    assert_eq!(error, ModelError::ConnectionLostMayHaveBilled);
+
+    // Exactly the limit is read whole.
+    let server = Server::start().await;
+    let body = reply(MODEL, usage(1, 1)).to_string();
+    for (limit, whole) in [(body.len(), true), (body.len() - 1, false)] {
+        server.answer(Answer::new(200, body.clone()));
+        let mut config = config();
+        config.max_reply_bytes = limit.max(100);
+        let result = with(&server, config, Tokens::default())
+            .complete(request(MODEL))
+            .await;
+        assert_eq!(result.is_ok(), whole, "{limit}: {result:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_exchange_is_tried_again_only_with_a_new_identity_token() {
     let server = Server::start().await;
     server.answer_exchange(Answer::error(401));

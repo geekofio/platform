@@ -31,6 +31,7 @@ pub(crate) fn config(root_certificates: PathBuf) -> Config {
         max_retries: 0,
         max_output_tokens: 1,
         max_request_bytes: 1,
+        max_reply_bytes: 1,
         models: vec![Model {
             id: "claude-haiku-5-5".into(),
             prices,

@@ -14,7 +14,7 @@ use tracing::subscriber::NoSubscriber;
 
 use crate::cost::{self, Floor};
 use crate::reply::{self, request_id};
-use crate::transport::{ApiTransport, SENT, overloaded};
+use crate::transport::{ApiTransport, ExchangeWait, SENT, overloaded};
 use crate::{
     Config, ConfigError, IdentityError, IdentitySource, ModelError, Refused, Reply, Request,
     ServiceTier,
@@ -23,7 +23,6 @@ use crate::{
 const ORIGIN: &str = "https://api.anthropic.com";
 /// Above this the SDK wants a streamed reply.
 const MAX_UNSTREAMED_TOKENS: u32 = 21_333;
-const MAX_REPLY_BYTES: usize = 33_554_432;
 const FIRST_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 const REMEMBERED_TOKENS: usize = 64;
@@ -32,6 +31,7 @@ const REMEMBERED_TOKENS: usize = 64;
 pub struct Client {
     api: anthropic::Client,
     config: Config,
+    exchange_wait: ExchangeWait,
 }
 
 /// Which identity tokens have been used, without keeping them.
@@ -108,19 +108,25 @@ impl Client {
         config.check()?;
         let roots = geekofio_fetch::roots(&config.root_certificates)?;
         let origin: Uri = url.parse().map_err(|_| ConfigError::Build)?;
+        let exchange_wait = ExchangeWait::default();
+        let transport =
+            ApiTransport::new(origin, roots, config.max_reply_bytes, exchange_wait.clone())?;
         let api = ClientBuilder::new()
             .base_url(url)
             .credentials(federation(&config, source))
-            .http_client(ApiTransport::new(origin, roots)?)
+            .http_client(transport)
             // The SDK would retry requests that may have been billed, and resend identity tokens.
             .max_retries(0)
             .max_redirects(0)
             // `attempt` holds the one clock.
             .timeout(None)
-            .max_response_bytes(MAX_REPLY_BYTES)
             .build()
             .map_err(|_| ConfigError::Build)?;
-        Ok(Self { api, config })
+        Ok(Self {
+            api,
+            config,
+            exchange_wait,
+        })
     }
 
     // Everything that refuses a request, so that nothing is sent for one that fails it.
@@ -240,7 +246,9 @@ impl Client {
                 Err(_) => Err(Failure::Stream(id)),
             }
         };
-        // The SDK logs request bodies at trace level, and they hold what the agent wrote.
+        // The SDK logs request bodies at trace level, and they hold what the agent wrote. This
+        // covers the call itself. A token exchange finishes on a task of the SDK's own, under the
+        // global subscriber, where it logs no token body and redacts the headers.
         let call = call.with_subscriber(NoSubscriber::default());
         let outcome = SENT
             .scope(
@@ -251,7 +259,13 @@ impl Client {
         let sent = sent.load(Ordering::Relaxed);
         match outcome {
             Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(Failure::Call(error))) => Err(classify(&error, sent)),
+            Ok(Err(Failure::Call(error))) => {
+                let wait = *self
+                    .exchange_wait
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Err(classify(&error, sent, wait))
+            }
             Ok(Err(Failure::Stream(id))) => Err(ModelError::StreamFailedMayHaveBilled {
                 request_id: request_id(id.as_deref()),
             }),
@@ -266,10 +280,12 @@ enum Failure {
     Stream(Option<String>),
 }
 
-fn classify(error: &CallError, sent: bool) -> ModelError {
+fn classify(error: &CallError, sent: bool, exchange_wait: Option<Duration>) -> ModelError {
     match error {
         CallError::Api(error) => classify_api(error),
-        CallError::Request(RequestError::Credentials(error)) => classify_token(error),
+        CallError::Request(RequestError::Credentials(error)) => {
+            classify_token(error, exchange_wait)
+        }
         CallError::Decode(error) => ModelError::UndecodableMayHaveBilled {
             request_id: request_id(error.request_id()),
         },
@@ -305,7 +321,8 @@ fn classify_api(error: &ApiError) -> ModelError {
     }
 }
 
-fn classify_token(error: &CredentialsError) -> ModelError {
+// A connection that fails during the exchange is `ExchangeFailed`, and is not retried.
+fn classify_token(error: &CredentialsError, retry_after: Option<Duration>) -> ModelError {
     if let Some(identity) = error.downcast_ref::<IdentityError>() {
         return identity.clone().into();
     }
@@ -318,11 +335,11 @@ fn classify_token(error: &CredentialsError) -> ModelError {
         Some(StatusCode::UNAUTHORIZED) => ModelError::ExchangeRefused { request_id },
         Some(StatusCode::FORBIDDEN) => ModelError::ScopeForbidden { request_id },
         Some(StatusCode::TOO_MANY_REQUESTS) => ModelError::RateLimited {
-            retry_after: None,
+            retry_after,
             request_id,
         },
         Some(status) if status == overloaded() => ModelError::Overloaded {
-            retry_after: None,
+            retry_after,
             request_id,
         },
         _ => ModelError::ExchangeFailed {

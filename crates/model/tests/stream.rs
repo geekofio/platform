@@ -61,6 +61,24 @@ async fn a_large_reply_is_streamed_and_priced_from_the_final_counts() {
 }
 
 #[tokio::test]
+async fn a_stream_longer_than_the_limit_is_cut_off() {
+    let mut long = events("end_turn");
+    let delta = (
+        "content_block_delta",
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "x".repeat(1_000)}}),
+    );
+    long.splice(3..3, std::iter::repeat_n(delta, 200));
+    let (server, result) = streamed(Answer::sse(&long)).await;
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, ModelError::StreamFailedMayHaveBilled { .. }),
+        "{error:?}"
+    );
+    assert_eq!(server.messages().len(), 1);
+}
+
+#[tokio::test]
 async fn the_largest_unstreamed_reply_is_not_streamed() {
     let server = Server::start().await;
     let mut asked = request(MODEL);

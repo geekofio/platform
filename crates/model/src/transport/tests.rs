@@ -10,7 +10,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::{RootCertStore, ServerConfig};
 
-use super::{ApiTransport, AwsTransport};
+use super::{ApiTransport, AwsTransport, ExchangeWait};
 
 fn identity() -> rcgen::CertifiedKey<rcgen::KeyPair> {
     rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap()
@@ -52,6 +52,10 @@ fn trusting(identity: &rcgen::CertifiedKey<rcgen::KeyPair>) -> RootCertStore {
     roots
 }
 
+fn to(origin: Uri, roots: RootCertStore) -> ApiTransport {
+    ApiTransport::new(origin, roots, 1_000, ExchangeWait::default()).unwrap()
+}
+
 async fn send(transport: &ApiTransport, url: &str) -> Result<u16, TransportErrorKind> {
     let request = Request::get(url).body(Body::empty()).unwrap();
     transport
@@ -67,9 +71,9 @@ async fn only_the_given_roots_are_trusted() {
     let port = serve(&server).await;
     let url = format!("https://localhost:{port}/");
     let origin: Uri = url.parse().unwrap();
-    let trusted = ApiTransport::new(origin.clone(), trusting(&server)).unwrap();
+    let trusted = to(origin.clone(), trusting(&server));
     assert_eq!(send(&trusted, &url).await, Ok(200));
-    let other = ApiTransport::new(origin, trusting(&identity())).unwrap();
+    let other = to(origin, trusting(&identity()));
     assert_eq!(send(&other, &url).await, Err(TransportErrorKind::Connect));
 }
 
@@ -85,7 +89,7 @@ async fn nothing_is_sent_to_another_scheme_host_or_port() {
         format!("https://127.0.0.1:{port}"),
         format!("https://localhost:{}", port - 1),
     ] {
-        let transport = ApiTransport::new(origin.parse().unwrap(), trusting(&server)).unwrap();
+        let transport = to(origin.parse().unwrap(), trusting(&server));
         assert_eq!(
             send(&transport, &url).await,
             Err(TransportErrorKind::Connect),

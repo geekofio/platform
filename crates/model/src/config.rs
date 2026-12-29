@@ -20,6 +20,9 @@ pub struct Config {
     pub max_output_tokens: u32,
     /// The largest request body, in bytes.
     pub max_request_bytes: usize,
+    /// The most that is read of any reply, streamed or not. A reply cut off by it may have been
+    /// billed.
+    pub max_reply_bytes: usize,
     /// The only models that may be asked for.
     pub models: Vec<Model>,
     /// Lets the API answer a refusal with another model. On by default.
@@ -156,6 +159,7 @@ impl Config {
             max_retries: 2,
             max_output_tokens: 16_000,
             max_request_bytes: 4_194_304,
+            max_reply_bytes: 33_554_432,
             models,
             fallbacks: true,
             ceiling_price,
@@ -186,6 +190,7 @@ impl Config {
             ("request_timeout", self.request_timeout.is_zero()),
             ("max_output_tokens", self.max_output_tokens == 0),
             ("max_request_bytes", self.max_request_bytes == 0),
+            ("max_reply_bytes", self.max_reply_bytes == 0),
         ];
         if let Some((name, _)) = zeros.iter().find(|(_, zero)| *zero) {
             return Err(ConfigError::Zero(name));
