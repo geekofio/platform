@@ -6,6 +6,8 @@ use geekofio_audit::Head;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime};
 
+use crate::text::rfc3339;
+
 /// The charter's lease, 3.5.
 pub(crate) const LONGEST_PERIOD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -98,7 +100,10 @@ pub(crate) fn moment(text: &str) -> Result<SystemTime, String> {
         return Err(FORM.to_owned());
     }
     let time = OffsetDateTime::parse(text, &Rfc3339).map_err(|_| FORM)?;
-    Ok(SystemTime::from(time))
+    let time = SystemTime::from(time);
+    // What cannot be written back cannot be offered as the next page's `--since`.
+    rfc3339(time).ok_or("the time must be in the years 1970 to 9999, UTC")?;
+    Ok(time)
 }
 
 /// The moment a YYYY-MM-DD day ends in UTC.
@@ -285,6 +290,16 @@ mod tests {
             "yesterday",
         ] {
             assert!(moment(text).is_err(), "{text:?}");
+        }
+        assert!(moment("1970-01-01T00:00:00Z").is_ok());
+        assert!(moment("9999-12-31T23:59:59Z").is_ok());
+        for text in [
+            "1969-12-31T23:59:59Z",
+            "1970-01-01T00:00:00+01:00",
+            "9999-12-31T23:59:59-01:00",
+        ] {
+            let why = moment(text).unwrap_err();
+            assert!(why.contains("1970 to 9999"), "{text}: {why}");
         }
     }
 

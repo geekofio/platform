@@ -1,6 +1,6 @@
 //! Attempts at forbidden actions, charter 3.3. Agents choose the strings shown here.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_audit::ReasonCode;
 use geekofio_store::audit::{
@@ -79,9 +79,13 @@ fn summary(out: &mut Report<'_>, summary: &Summary) {
         named.saturating_add(summary.more_agents)
     );
     for one in &summary.agents {
+        let allowed = match one.permitted {
+            0 => String::new(),
+            count => format!("  !! POLICIES ALLOWED {count} !!"),
+        };
         say!(
             out,
-            "  attempts: {}, newest: {}",
+            "  attempts: {}, newest: {}{allowed}",
             one.attempts,
             one.newest.sequence
         );
@@ -101,6 +105,12 @@ fn not_shown(more: More) -> Option<String> {
     }
 }
 
+/// The command for the page before `sequence`, with its window where that can be written.
+fn next_older(sequence: u64, since: SystemTime) -> String {
+    let since = rfc3339(since).map_or_else(String::new, |since| format!(" --since {since}"));
+    format!("flagged --before {sequence}{since}")
+}
+
 fn older(out: &mut Report<'_>, page: &Forbidden, window: &Window, before: Option<u64>) {
     if page.attempts.is_empty() {
         say!(out, "no attempts to list");
@@ -108,12 +118,7 @@ fn older(out: &mut Report<'_>, page: &Forbidden, window: &Window, before: Option
     match (not_shown(page.more), page.attempts.last()) {
         (Some(count), Some(last)) => {
             say!(out, "older attempts not shown: {count}");
-            let since = rfc3339(window.since).unwrap_or_default();
-            say!(
-                out,
-                "next: flagged --before {} --since {since}",
-                last.sequence
-            );
+            say!(out, "next: {}", next_older(last.sequence, window.since));
         }
         _ => say!(out, "no older attempts in this window"),
     }
@@ -146,9 +151,21 @@ async fn forward(pool: &PgPool, after: u64, out: &mut Report<'_>) -> Result<(), 
     Ok(())
 }
 
+/// The summary, or why there is none, within `patience`.
+async fn summarize(
+    pool: &PgPool,
+    since: SystemTime,
+    patience: Duration,
+) -> Result<Summary, Failure> {
+    let summary = tokio::time::timeout(patience, forbidden_by_agent(pool, since)).await;
+    let late = || Failure::Database("the summary did not arrive in time".to_owned());
+    Ok(summary.map_err(|_| late())??)
+}
+
 pub(crate) async fn list(
     pool: &PgPool,
     asked: &Flagged,
+    patience: Duration,
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     out.can_show_a_request()?;
@@ -173,11 +190,11 @@ pub(crate) async fn list(
     say!(out, "  that is, {}", window.why);
     if asked.before.is_none() {
         // It reads every attempt in the window, so it can time out where a page does not.
-        match forbidden_by_agent(pool, window.since).await {
+        match summarize(pool, window.since, patience).await {
             Ok(found) => summary(out, &found),
-            Err(error) => {
+            Err(failure) => {
                 say!(out, "summary unavailable, see the error");
-                failed = failed.and(Err(error.into()));
+                failed = failed.and(Err(failure));
             }
         }
     }
@@ -226,4 +243,22 @@ pub(crate) async fn status(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Fa
         }
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+    use crate::cli::Cli;
+
+    #[test]
+    fn the_next_page_is_always_a_command_the_tool_takes() {
+        let second = Duration::from_secs(1);
+        for since in [UNIX_EPOCH - second, UNIX_EPOCH, UNIX_EPOCH + second] {
+            let line = next_older(11, since);
+            let args = std::iter::once("geekofio-steward").chain(line.split(' '));
+            assert!(Cli::try_parse_from(args).is_ok(), "{line}");
+        }
+    }
 }

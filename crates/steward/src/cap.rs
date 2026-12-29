@@ -53,8 +53,8 @@ pub(crate) async fn line(pool: &PgPool) -> Result<String, Failure> {
     Ok(match read(pool).await? {
         Some(spending) => format!(
             "{} of the {} cap",
-            money(spending.spent_micros),
-            money(spending.cap_micros)
+            sum(spending.spent_micros),
+            sum(spending.cap_micros)
         ),
         None => format!("no cap is set, {REFUSED_ALL}"),
     })

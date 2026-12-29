@@ -17,8 +17,8 @@ use crate::parse;
 /// A command that writes says what it will do, and does it only with --yes.
 ///
 /// Exit codes:
-///   0  done. For `stop`, the system was read back as stopped. A check-in, a resume or a
-///      transfer that committed exits 0 even if reading it back fails, and says so on
+///   0  done. For `stop`, the system was read back as stopped. A check-in, a resume, a transfer
+///      or a `cap set` that committed exits 0 even if reading it back fails, and says so on
 ///      standard error.
 ///   1  refused, or a write without --yes: nothing was written.
 ///   2  usage: nothing was written.
@@ -44,7 +44,8 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// The lease, the last stop, the requests waiting, the audit log and the root agents' balances.
+    /// The lease, the last stop, the requests waiting, the audit log, spending against the cap,
+    /// forbidden attempts since the last check-in and the root agents' balances.
     Status,
     /// Hold the lease for this long from now. A shorter time than what is left shortens it.
     ///

@@ -71,7 +71,8 @@ async fn it_shows_the_month_the_cap_what_is_spent_and_what_is_left(pool: PgPool)
         )
     );
     let status = done(&pool, &["status"]).await;
-    let line = "spending this month: $1.250001 of the $20.00 cap\n";
+    let line = "spending this month: $1.250001 (1250001 millionths) of the $20.00 \
+                (20000000 millionths) cap\n";
     assert!(status.contains(line), "{status}");
 }
 

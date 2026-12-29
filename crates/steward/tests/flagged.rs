@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::store::DAY;
 use common::store::audit::{case::Case, request};
@@ -261,6 +261,7 @@ async fn a_time_or_a_page_that_is_not_one_is_refused(pool: PgPool) {
     for line in [
         &["flagged", "--since", "yesterday"][..],
         &["flagged", "--since", "2027-01-01"],
+        &["flagged", "--since", "1969-12-31T23:59:59Z"],
         &["flagged", "--before", "-1"],
         &["flagged", "--before", "1", "--after", "1"],
         &["flagged", "--since", "2027-01-01T00:00:00Z", "--after", "1"],
@@ -395,8 +396,18 @@ async fn a_narrow_terminal_gets_shorter_lines_or_nothing(pool: PgPool) {
         ..Setup::default()
     };
 
-    let output = tool_setup(wide(39), &pool, &["flagged"]).await;
-    assert_eq!((output.code, output.out.as_str()), (REFUSED, ""));
+    for line in [
+        &["flagged"][..],
+        &["flagged", "--after", "0"],
+        &["flagged", "--before", "1"],
+    ] {
+        let output = tool_setup(wide(39), &pool, line).await;
+        assert_eq!(
+            (output.code, output.out.as_str()),
+            (REFUSED, ""),
+            "{line:?}"
+        );
+    }
 
     let output = tool_setup(wide(40), &pool, &["flagged"]).await;
     assert_eq!(output.code, DONE, "{output:?}");
@@ -415,4 +426,54 @@ async fn agents_past_those_named_are_counted(pool: PgPool) {
 
     assert!(out.contains("agents that asked: 52\n"), "{out}");
     assert!(out.contains("agents not named here: 2\n"), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_the_policies_would_have_allowed_is_marked_under_a_flood(pool: PgPool) {
+    migrate(&pool).await;
+    permitted(&pool, "a").await;
+    forbidden(&pool, "a").await;
+    for _ in 0..60 {
+        forbidden(&pool, "b").await;
+    }
+
+    let out = done(&pool, &["flagged"]).await;
+
+    let (summary, _) = out.split_once("attempts, newest first").unwrap();
+    let marked = "  attempts: 2, newest: 1  !! POLICIES ALLOWED 1 !!\n  agent     | Agent::\"a\"\n";
+    assert!(summary.contains(marked), "{out}");
+    let unmarked = "  attempts: 60, newest: 61\n  agent     | Agent::\"b\"\n";
+    assert!(summary.contains(unmarked), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_summary_that_never_arrives_does_not_hold_back_the_list(pool: PgPool) {
+    migrate(&pool).await;
+    forbidden(&pool, "peer").await;
+    // The server is left to run the statement, as where its answer is lost on the way.
+    run(
+        &pool,
+        "alter table geekofio.audit_entry enable row level security;
+         create policy stall on geekofio.audit_entry for select to geekofio_steward using (
+             case when current_query() like '%with asked as%'
+                  then pg_sleep(8) is null else true end)",
+    )
+    .await;
+    let setup = Setup {
+        summary_timeout: Duration::from_secs(2),
+        ..Setup::default()
+    };
+    let began = Instant::now();
+
+    let output = tool_setup(setup, &pool, &["flagged"]).await;
+
+    assert!(began.elapsed() < Duration::from_secs(7), "{output:?}");
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert!(output.err.contains("did not arrive in time"), "{output:?}");
+    let out = &output.out;
+    assert!(
+        out.contains("summary unavailable, see the error\n"),
+        "{out}"
+    );
+    assert_eq!(listed(out), [0], "{out}");
 }

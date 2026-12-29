@@ -86,6 +86,8 @@ fn help_exits_0_and_says_where_the_url_comes_from() {
         "--yes",
         "Exit codes",
         "check-in",
+        "`cap set` that committed",
+        "spending against the cap",
     ] {
         assert!(out.contains(expected), "{expected} not in {out}");
     }

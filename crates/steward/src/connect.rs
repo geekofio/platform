@@ -57,9 +57,14 @@ fn private(path: &Path) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// A pool of one connection on which `current_user` is the steward's role. `assume` runs on
-/// each connection ahead of the check.
-pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Result<PgPool, Failure> {
+/// A pool of at most `connections`, on each of which `current_user` is the steward's role.
+/// `assume` runs on each ahead of the check.
+pub(crate) async fn open(
+    url: &str,
+    roots: Option<&Path>,
+    setup: Setup,
+    connections: u32,
+) -> Result<PgPool, Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
     let options = options.options([
@@ -76,7 +81,7 @@ pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Resul
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let (refused, mut refusals) = mpsc::unbounded_channel();
     let pool = PgPoolOptions::new()
-        .max_connections(1)
+        .max_connections(connections)
         .acquire_timeout(setup.connect_timeout)
         .test_before_acquire(false)
         .after_connect(move |connection, _| {
