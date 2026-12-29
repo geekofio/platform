@@ -64,7 +64,7 @@ fn count_certificates(pem: &[u8], path: &Path) -> Result<usize, ConfigError> {
 }
 
 /// Every certificate in the bundle at `path`, and no others.
-pub(crate) fn roots(path: &Path) -> Result<RootCertStore, ConfigError> {
+pub fn roots(path: &Path) -> Result<RootCertStore, ConfigError> {
     let pem = std::fs::read(path)
         .map_err(|error| ConfigError::RootsUnreadable(path.to_owned(), error.kind()))?;
     let begun = count_certificates(&pem, path)?;

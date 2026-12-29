@@ -55,6 +55,13 @@ jobs:
         env:
           REQUIRE_NO_TEST_HOOKS: "1"
       - run: cargo build --locked --release
+      - name: require that no release build takes the test server of geekofio-model
+        run: |
+          if out=$(cargo build --locked --release -p geekofio-model --features insecure-test-hooks 2>&1); then
+            echo "a release was built with insecure-test-hooks"
+            exit 1
+          fi
+          grep -F "insecure-test-hooks must not be built into a release" <<<"$out" || { echo "$out"; exit 1; }
 
   # A pull request mutates the lines it changes, in shards, and mutants-main mutates every
   # crate. A mutant is tested by its own package's tests only, so each crate has to catch
