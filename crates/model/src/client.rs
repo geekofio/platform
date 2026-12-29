@@ -226,10 +226,10 @@ impl Client {
     /// Makes one model call, on a task of its own, so that a caller that stops waiting does not
     /// stop the account of it. A call already on its way is still sent, and is not retried.
     ///
-    /// `may_retry` is asked before every message request except the call's first: each retry, and
-    /// the SDK's resend after a 401. It is asked with the token in hand. An error, a panic, or no
-    /// answer before the attempt's [`Config::request_timeout`] runs out ends the call in
-    /// [`ModelError::RetryRefused`] with nothing more sent.
+    /// `may_send` is asked before every message request: the first, each retry, and the SDK's
+    /// resend after a 401. It is asked with the token in hand. An error, a panic, or no answer
+    /// before the attempt's [`Config::request_timeout`] runs out ends the call in
+    /// [`ModelError::SendRefused`] with nothing more sent.
     ///
     /// `on_abandoned` is called only if this future is dropped before it has returned the result.
     /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
@@ -243,9 +243,9 @@ impl Client {
     ///
     /// async fn call(client: Client, request: Request) {
     ///     let store = |_micro_usd| {};
-    ///     let may_retry = || async { Ok(()) };
+    ///     let may_send = || async { Ok(()) };
     ///     let _ = client
-    ///         .complete(request, may_retry, move |abandoned| {
+    ///         .complete(request, may_send, move |abandoned| {
     ///             store(abandoned.charge_micro_usd);
     ///             Recorded::durably()
     ///         })
@@ -265,7 +265,7 @@ impl Client {
     pub async fn complete<F>(
         &self,
         request: Request,
-        may_retry: impl FnMut() -> F + Send + 'static,
+        may_send: impl FnMut() -> F + Send + 'static,
         on_abandoned: impl FnOnce(Abandoned) -> Recorded + Send + 'static,
     ) -> Result<Reply, ModelError>
     where
@@ -278,7 +278,7 @@ impl Client {
         let (mut flight, result) = InFlight::new(on_abandoned, losses, request.model, bound);
         // Held by this future, so that the gate can tell when it is dropped.
         let caller = Arc::new(());
-        let gate = Gate::new(may_retry, Arc::downgrade(&caller));
+        let gate = Gate::new(may_send, Arc::downgrade(&caller));
         tokio::spawn(async move {
             let outcome = inner.call(params, stream, bound, gate, &mut flight).await;
             flight.finish(outcome);

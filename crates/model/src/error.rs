@@ -22,7 +22,7 @@ pub enum Refused {
 }
 
 /// Every way a call fails. No variant holds a token or anything from the request; the reason in
-/// [`ModelError::RetryRefused`] is the words of the caller's own check.
+/// [`ModelError::SendRefused`] is the words of the caller's own check.
 ///
 /// Ask [`ModelError::may_have_been_billed`] before treating a failure as free.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -90,18 +90,21 @@ pub enum ModelError {
     },
     #[error("the cost does not fit in the ledger's number; the call was billed")]
     CostOverflow,
-    /// The caller's check did not let a retry go. `after` is how the last attempt sent failed.
-    #[error("the retry was not sent: {reason}")]
-    RetryRefused {
+    /// The caller's check did not let a request go. `after` is how the request before it failed,
+    /// and `None` if the call had sent none.
+    #[error("the request was not sent: {reason}")]
+    SendRefused {
         reason: String,
-        after: Box<ModelError>,
+        after: Option<Box<ModelError>>,
     },
 }
 
 impl ModelError {
     pub fn may_have_been_billed(&self) -> bool {
-        if let Self::RetryRefused { after, .. } = self {
-            return after.may_have_been_billed();
+        if let Self::SendRefused { after, .. } = self {
+            return after
+                .as_ref()
+                .is_some_and(|after| after.may_have_been_billed());
         }
         matches!(
             self,

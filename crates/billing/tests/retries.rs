@@ -1,7 +1,7 @@
-//! What let a call in is read again before the model client sends it again.
+//! What let a call in is read again before each time the model client sends it.
 //!
-//! Each change is made inside the gateway pool's hand-out of the connection the retry's check
-//! reads with, so none of them races the backoff.
+//! Each change is made inside the gateway pool's hand-out of the connection that one of those
+//! checks reads with, so none of them races a send or a backoff.
 
 mod common;
 
@@ -19,18 +19,20 @@ use geekofio_store::{StoreError, lease, stop};
 use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
 
-/// The gateway takes a connection to check on entry, to reserve, to check again, and then to
-/// check before a retry.
-const RETRY_CHECK: usize = 4;
+/// The gateway takes a connection to check on entry, to reserve and to check again. Then the
+/// model client has it check before the first send, and before the retry.
+const FIRST_SEND_CHECK: usize = 4;
+const RETRY_CHECK: usize = 5;
 
 type Hook = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A billing whose model client retries, over a server that rate limits the first attempt.
-/// `hook` runs as the retry's check is handed its connection.
+/// `hook` runs as the check numbered `at` is handed its connection.
 async fn rate_limited(
     owner: &PgPool,
     patience: Duration,
     request_timeout: Duration,
+    at: usize,
     hook: impl Fn() -> Hook + Send + Sync + 'static,
 ) -> (Server, Billing) {
     prepare(owner).await;
@@ -45,7 +47,7 @@ async fn rate_limited(
     let pool = role(AS_GATEWAY)
         .min_connections(4)
         .before_acquire(move |_, _| {
-            let ours = taken.fetch_add(1, Ordering::SeqCst) + 1 == RETRY_CHECK;
+            let ours = taken.fetch_add(1, Ordering::SeqCst) + 1 == at;
             let hook = ours.then(&hook);
             Box::pin(async move {
                 if let Some(hook) = hook {
@@ -64,30 +66,37 @@ async fn rate_limited(
     (server, billing)
 }
 
-/// A billing whose retry check waits until the test lets it go.
+/// A billing one of whose checks waits until the test lets it go.
 struct Paused {
     server: Server,
     billing: Billing,
     reached: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    /// How many requests have been sent when that check is made.
+    sent_before: usize,
 }
 
 async fn paused(owner: &PgPool, patience: Duration) -> Paused {
+    paused_at(owner, patience, RETRY_CHECK).await
+}
+
+async fn paused_at(owner: &PgPool, patience: Duration, at: usize) -> Paused {
     let (reach, reached) = mpsc::unbounded_channel();
     let hook = move || -> Hook {
         let (resume, resumed) = oneshot::channel();
         reach.send(resume).unwrap();
         Box::pin(async { resumed.await.unwrap() })
     };
-    let (server, billing) = rate_limited(owner, patience, PATIENCE, hook).await;
+    let (server, billing) = rate_limited(owner, patience, PATIENCE, at, hook).await;
     Paused {
         server,
         billing,
         reached,
+        sent_before: usize::from(at == RETRY_CHECK),
     }
 }
 
 impl Paused {
-    /// Asks as `agent`, and does `meanwhile` while the retry's check waits.
+    /// Asks as `agent`, and does `meanwhile` while the check waits.
     async fn ask(
         &mut self,
         agent: &str,
@@ -96,14 +105,14 @@ impl Paused {
         let agent = uid(agent);
         let changing = async {
             let resume = self.reached.recv().await.unwrap();
-            assert_eq!(self.server.messages().len(), 1);
+            assert_eq!(self.server.messages().len(), self.sent_before);
             meanwhile(&self.billing).await;
             resume.send(()).unwrap();
         };
         let both = async { tokio::join!(self.billing.ask(&agent, ask_for()), changing) };
         let (answer, ()) = tokio::time::timeout(PATIENCE, both)
             .await
-            .expect("no check before the retry");
+            .expect("the check was not made");
         answer.map_err(Box::new)
     }
 }
@@ -125,7 +134,10 @@ async fn refused_retry(
     else {
         panic!("the retry was not refused: {refusal:?}");
     };
-    let ModelError::RetryRefused { after, .. } = error else {
+    let ModelError::SendRefused {
+        after: Some(after), ..
+    } = error
+    else {
         panic!("{error:?}");
     };
     assert!(
@@ -150,6 +162,46 @@ async fn a_retry_with_nothing_changed_is_sent_and_charged(pool: PgPool) {
     assert_eq!(paused.server.messages().len(), 2);
     let charged = i64::try_from(answer.unwrap().charged_micro_usd).unwrap();
     assert_eq!(charges(&pool).await, (vec![charged], vec![charged]));
+}
+
+/// Nothing reached the provider, and the one reservation is settled once, at nothing.
+async fn assert_never_sent(pool: &PgPool, server: &Server, billing: &Billing) {
+    assert_eq!(server.messages().len(), 0);
+    assert_eq!(reservations(pool).await, 1);
+    assert_eq!(charges(pool).await, (vec![0], vec![]));
+    assert_eq!(spent(pool).await, 0);
+    assert_eq!(billing.unwritten().calls, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_recorded_before_the_first_send_stops_the_call(pool: PgPool) {
+    let mut paused = paused_at(&pool, PATIENCE, FIRST_SEND_CHECK).await;
+
+    let answer = paused
+        .ask("worker", async |_| {
+            stop::stop(&pool, None).await.unwrap();
+        })
+        .await;
+
+    let why = *answer.expect_err("the call was not refused");
+    assert!(matches!(why, Refusal::Stopped(None)), "{why:?}");
+    assert_never_sent(&pool, &paused.server, &paused.billing).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_caller_gone_when_the_first_send_is_refused_is_settled_once(pool: PgPool) {
+    let mut paused = paused_at(&pool, PATIENCE, FIRST_SEND_CHECK).await;
+    let worker = uid("worker");
+
+    let resume = tokio::select! {
+        answer = paused.billing.ask(&worker, ask_for()) => panic!("answered: {answer:?}"),
+        resume = paused.reached.recv() => resume.unwrap(),
+    };
+    stop::stop(&pool, None).await.unwrap();
+    resume.send(()).unwrap();
+
+    until(async || !charges(&pool).await.0.is_empty()).await;
+    assert_never_sent(&pool, &paused.server, &paused.billing).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -187,8 +239,21 @@ async fn a_stop_resumed_before_the_retry_still_stops_it(pool: PgPool) {
     );
 }
 
+/// A clock the test can set ahead. A connection that has read the built-in one keeps to it, so
+/// this goes in before any does.
+const CLOCK: &str = "
+    create table public.clock_ahead (by interval not null);
+    insert into public.clock_ahead values ('0');
+    grant select on public.clock_ahead to public;
+    alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
+    create function pg_catalog.clock_timestamp() returns timestamptz
+      language sql volatile security definer as
+      $$ select pg_catalog.clock_timestamp_built_in() + by from public.clock_ahead $$
+";
+
 #[sqlx::test(migrations = false)]
 async fn an_agent_that_expires_before_the_retry_is_not_retried_for(pool: PgPool) {
+    run(&pool, CLOCK).await;
     let mut paused = paused(&pool, PATIENCE).await;
     brief(&pool).await;
 
@@ -196,10 +261,7 @@ async fn an_agent_that_expires_before_the_retry_is_not_retried_for(pool: PgPool)
         .ask("brief", async |_| {
             run(
                 &pool,
-                "alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
-                 create function pg_catalog.clock_timestamp() returns timestamptz
-                   language sql volatile security definer as
-                   $$ select pg_catalog.clock_timestamp_built_in() + interval '1 hour' $$",
+                "update public.clock_ahead set by = interval '1 hour'",
             )
             .await;
         })
@@ -258,7 +320,7 @@ async fn a_ledger_left_short_before_the_retry_stops_it(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_check_that_panics_refuses_the_retry_as_unavailable(pool: PgPool) {
     let hook = || -> Hook { Box::pin(async { panic!("the check breaks") }) };
-    let (server, billing) = rate_limited(&pool, PATIENCE, PATIENCE, hook).await;
+    let (server, billing) = rate_limited(&pool, PATIENCE, PATIENCE, RETRY_CHECK, hook).await;
 
     let answer = billing.ask(&uid("worker"), ask_for()).await;
 
@@ -273,7 +335,7 @@ async fn a_check_that_panics_refuses_the_retry_as_unavailable(pool: PgPool) {
 async fn a_check_that_never_answers_refuses_the_retry_as_unavailable(pool: PgPool) {
     let hook = || -> Hook { Box::pin(pending()) };
     let timeout = Duration::from_secs(3);
-    let (server, billing) = rate_limited(&pool, PATIENCE, timeout, hook).await;
+    let (server, billing) = rate_limited(&pool, PATIENCE, timeout, RETRY_CHECK, hook).await;
 
     let answer = billing.ask(&uid("worker"), ask_for()).await;
 

@@ -105,7 +105,7 @@ impl Billing {
     /// committed as the future is dropped, or whose answer is lost on the way back, is left
     /// open for a call that was never sent, and counts as spent. The lease is not read after
     /// the call: the money is spent either way. It is read again, with the agent and the ledger,
-    /// before each request the model client makes after its first.
+    /// before each request the model client sends, the first included.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
         let stop = current(&self.pool, agent).await?;
@@ -159,7 +159,7 @@ impl Billing {
         unsent.disarm();
         // The client only carries words back, so the refusal itself is kept here.
         let refused = Arc::new(Mutex::new(None));
-        let may_retry = {
+        let may_send = {
             let refused = refused.clone();
             move || {
                 let (admission, refused) = (admission.clone(), refused.clone());
@@ -172,7 +172,7 @@ impl Billing {
                 }
             }
         };
-        let outcome = self.client.complete(request, may_retry, on_abandoned).await;
+        let outcome = self.client.complete(request, may_send, on_abandoned).await;
 
         // Handed over before the next await, so a caller that leaves from here on is charged.
         let charged_micro_usd = geekofio_model::charge(&outcome, bound);
@@ -185,14 +185,20 @@ impl Billing {
                 record,
             }),
             Err(error) => {
-                let why = refused
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                Err(match (&error, why) {
-                    (ModelError::RetryRefused { reason, .. }, why) => Refusal::RetryRefused {
-                        // With no refusal of its own, the check panicked or did not answer.
-                        why: Box::new(why.unwrap_or_else(|| Refusal::Unavailable(reason.clone()))),
+                // With no refusal of its own, the check panicked or did not answer.
+                let why = |reason: &str| {
+                    let mut kept = refused.lock().unwrap_or_else(PoisonError::into_inner);
+                    kept.take()
+                        .unwrap_or_else(|| Refusal::Unavailable(reason.to_owned()))
+                };
+                Err(match error {
+                    // Nothing was sent, so it is refused as by the check before this one.
+                    ModelError::SendRefused {
+                        reason,
+                        after: None,
+                    } => why(&reason),
+                    ModelError::SendRefused { ref reason, .. } => Refusal::RetryRefused {
+                        why: Box::new(why(reason)),
                         error,
                         charged_micro_usd,
                         record,

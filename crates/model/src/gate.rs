@@ -1,4 +1,4 @@
-//! Holds back every message request of a call after the first until the caller says yes.
+//! Holds back every message request of a call until the caller says yes.
 //!
 //! The transport asks, so the token is already in hand and the SDK's own resend is seen too.
 
@@ -33,10 +33,12 @@ pub(crate) struct Gate {
 
 #[derive(Default)]
 struct State {
-    /// Unset until the first attempt has sent or ended.
-    asks: bool,
+    /// Whether any request of the call has been let go.
+    ever_sent: bool,
     /// Whether the attempt in hand has sent a request.
     sent: bool,
+    /// Whether an attempt has ended.
+    retrying: bool,
     asking: bool,
     held: Option<Held>,
 }
@@ -48,7 +50,7 @@ enum Held {
 
 impl Gate {
     pub(crate) fn new<F>(
-        mut may_retry: impl FnMut() -> F + Send + 'static,
+        mut may_send: impl FnMut() -> F + Send + 'static,
         caller: Weak<()>,
     ) -> Arc<Self>
     where
@@ -56,7 +58,7 @@ impl Gate {
     {
         // The closure runs inside the future, so that one panic guard covers both.
         let check: Check = Box::new(
-            move || match catch_unwind(AssertUnwindSafe(&mut may_retry)) {
+            move || match catch_unwind(AssertUnwindSafe(&mut may_send)) {
                 Ok(answer) => Box::pin(answer),
                 Err(_) => Box::pin(async { Err(PANICKED.to_owned()) }),
             },
@@ -75,25 +77,20 @@ impl Gate {
 
     /// Whether the request about to be written may go.
     pub(crate) async fn pass(&self) -> bool {
-        {
-            let mut state = self.state();
-            if !state.asks {
-                state.asks = true;
-                state.sent = true;
-                return true;
-            }
-            state.asking = true;
-        }
+        self.state().asking = true;
         let answer = self.ask().await;
         let mut state = self.state();
         state.asking = false;
+        // A call already on its way is sent for a caller that has gone, but not sent again.
+        let again = state.ever_sent || state.retrying;
         state.held = match answer {
             Err(reason) => Some(Held::Refused(reason)),
-            Ok(()) if self.caller.strong_count() == 0 => Some(Held::CallerLeft),
+            Ok(()) if again && self.caller.strong_count() == 0 => Some(Held::CallerLeft),
             Ok(()) => None,
         };
         let go = state.held.is_none();
         state.sent |= go;
+        state.ever_sent |= go;
         go
     }
 
@@ -111,7 +108,7 @@ impl Gate {
     /// made of it. `previous` is how the attempt before this one failed.
     pub(crate) fn close(&self, previous: Option<ModelError>) -> Option<ModelError> {
         let mut state = self.state();
-        state.asks = true;
+        state.retrying = true;
         let sent = mem::take(&mut state.sent);
         let reason = match state.held.take() {
             Some(Held::Refused(reason)) => Some(reason),
@@ -121,17 +118,17 @@ impl Gate {
             None => return None,
         };
         // Within one attempt the SDK sends again only after a 401.
-        let after = if sent {
+        let last = if sent {
             Some(ModelError::Unauthorized { request_id: None })
         } else {
             previous
         };
         match reason {
-            Some(reason) => after.map(|after| ModelError::RetryRefused {
+            Some(reason) => Some(ModelError::SendRefused {
                 reason,
-                after: Box::new(after),
+                after: last.filter(|_| state.ever_sent).map(Box::new),
             }),
-            None => after,
+            None => last,
         }
     }
 }

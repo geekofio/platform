@@ -1,4 +1,4 @@
-//! The caller is asked before every request after the first, and only a yes sends it.
+//! The caller is asked before every request, and only a yes sends it.
 
 mod common;
 
@@ -28,13 +28,13 @@ fn retrying(server: &Server) -> Client {
 
 async fn call<F>(
     client: &Client,
-    may_retry: impl FnMut() -> F + Send + 'static,
+    may_send: impl FnMut() -> F + Send + 'static,
 ) -> Result<Reply, ModelError>
 where
     F: Future<Output = Result<(), String>> + Send + 'static,
 {
     client
-        .complete(request(MODEL), may_retry, |_| Recorded::durably())
+        .complete(request(MODEL), may_send, |_| Recorded::durably())
         .await
 }
 
@@ -42,48 +42,88 @@ fn no() -> Ready<Result<(), String>> {
     ready(Err("stopped".to_owned()))
 }
 
+/// Says yes `times` times and then no, counting what it is asked.
+fn yes_for(
+    times: usize,
+    asked: &Arc<AtomicUsize>,
+) -> impl FnMut() -> Ready<Result<(), String>> + Send + 'static {
+    let asked = asked.clone();
+    move || {
+        if asked.fetch_add(1, Ordering::SeqCst) < times {
+            ready(Ok(()))
+        } else {
+            no()
+        }
+    }
+}
+
 /// The reason and the failure it followed, having checked that the refusal costs nothing.
-fn refused(outcome: Result<Reply, ModelError>) -> (String, ModelError) {
+fn refused(outcome: Result<Reply, ModelError>) -> (String, Option<ModelError>) {
     assert_eq!(charge(&outcome, 100), 0);
     let error = outcome.unwrap_err();
     assert!(!error.may_have_been_billed());
-    let ModelError::RetryRefused { reason, after } = error else {
+    let ModelError::SendRefused { reason, after } = error else {
         panic!("not refused: {error:?}");
     };
-    (reason, *after)
+    (reason, after.map(|after| *after))
 }
 
 /// The reason, for a refusal that followed a rate limit.
 fn refusal(outcome: Result<Reply, ModelError>) -> String {
     let (reason, after) = refused(outcome);
-    assert!(matches!(after, ModelError::RateLimited { .. }), "{after:?}");
+    assert!(
+        matches!(after, Some(ModelError::RateLimited { .. })),
+        "{after:?}"
+    );
     reason
 }
 
 #[tokio::test]
-async fn a_no_sends_nothing_more() {
+async fn a_no_to_the_first_send_sends_nothing() {
+    let server = Server::start().await;
+    let outcome = call(&retrying(&server), no).await;
+    assert_eq!(refused(outcome), ("stopped".to_owned(), None));
+    assert_eq!(server.messages().len(), 0);
+}
+
+#[tokio::test]
+async fn a_no_to_a_retry_sends_nothing_more() {
     let server = Server::start().await;
     server.answer(limited());
-    let outcome = call(&retrying(&server), no).await;
+    let asked = Arc::default();
+    let outcome = call(&retrying(&server), yes_for(1, &asked)).await;
     assert_eq!(refusal(outcome), "stopped");
     assert_eq!(server.messages().len(), 1);
 }
 
 #[tokio::test]
-async fn every_retry_is_asked_about() {
+async fn the_first_send_and_every_retry_are_asked_about() {
     let server = Server::start().await;
     server.answer(limited());
     server.answer(limited());
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
-    let once = move || {
-        let first = count.fetch_add(1, Ordering::SeqCst) == 0;
-        ready(first.then_some(()).ok_or_else(|| "no".to_owned()))
-    };
-    let outcome = call(&retrying(&server), once).await;
-    assert_eq!(refusal(outcome), "no");
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    let asked = Arc::default();
+    let outcome = call(&retrying(&server), yes_for(2, &asked)).await;
+    assert_eq!(refusal(outcome), "stopped");
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
     assert_eq!(server.messages().len(), 2);
+}
+
+/// A check made before the token was got would not see what changed during the exchange.
+#[tokio::test]
+async fn the_first_send_is_asked_about_with_the_token_in_hand() {
+    let server = Arc::new(Server::start().await);
+    let seen = server.clone();
+    let at = Arc::new(Mutex::new(Vec::new()));
+    let record = at.clone();
+    let check = move || {
+        let counts = (seen.exchanges().len(), seen.messages().len());
+        record.lock().unwrap().push(counts);
+        no()
+    };
+    let outcome = call(&client(&server), check).await;
+    assert_eq!(refused(outcome).1, None);
+    assert_eq!(*at.lock().unwrap(), [(1, 0)]);
+    assert_eq!(server.messages().len(), 0);
 }
 
 #[tokio::test]
@@ -101,10 +141,10 @@ async fn a_yes_keeps_the_attempts_and_the_backoff_and_is_asked_after_each_wait()
     call(&retrying(&server), check).await.unwrap();
     assert_eq!(server.messages().len(), 3);
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 2);
+    assert_eq!(asked.len(), 3);
     // Half a second, then a second.
-    assert!(asked[0] >= Duration::from_millis(500), "{asked:?}");
-    assert!(asked[1] >= Duration::from_millis(1_500), "{asked:?}");
+    assert!(asked[1] >= Duration::from_millis(500), "{asked:?}");
+    assert!(asked[2] >= Duration::from_millis(1_500), "{asked:?}");
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
@@ -116,15 +156,17 @@ async fn the_resend_after_a_401_is_asked_about_once_the_new_token_is_in_hand() {
     let seen = server.clone();
     let exchanged = Arc::new(Mutex::new(Vec::new()));
     let at = exchanged.clone();
+    let asked = Arc::default();
+    let mut answer = yes_for(1, &asked);
     let check = move || {
         at.lock().unwrap().push(seen.exchanges().len());
-        no()
+        answer()
     };
     let outcome = call(&client(&server), check).await;
     let (reason, after) = refused(outcome);
     assert_eq!(reason, "stopped");
-    assert_eq!(after, ModelError::Unauthorized { request_id: None });
-    assert_eq!(*exchanged.lock().unwrap(), [2]);
+    assert_eq!(after, Some(ModelError::Unauthorized { request_id: None }));
+    assert_eq!(*exchanged.lock().unwrap(), [1, 2]);
     assert_eq!(server.messages().len(), 1);
 }
 
@@ -132,30 +174,24 @@ async fn the_resend_after_a_401_is_asked_about_once_the_new_token_is_in_hand() {
 async fn a_resend_after_a_401_goes_on_a_yes() {
     let server = Server::start().await;
     server.answer(Answer::error(401));
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
-    let check = move || {
-        count.fetch_add(1, Ordering::SeqCst);
-        yes()
-    };
-    call(&client(&server), check).await.unwrap();
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let asked = Arc::default();
+    call(&client(&server), yes_for(2, &asked)).await.unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(server.messages().len(), 2);
 }
 
-/// Only the call's first request goes unasked, not the first of a later attempt.
+/// The failed exchange is not reported as what the refusal followed, since nothing was sent.
 #[tokio::test]
-async fn a_retry_of_an_attempt_that_sent_nothing_is_asked_about() {
+async fn a_refusal_after_an_attempt_that_sent_nothing_says_so() {
     let server = Server::start().await;
     server.answer_exchange(Answer::error(429));
     let outcome = call(&retrying(&server), no).await;
-    assert_eq!(refusal(outcome), "stopped");
+    assert_eq!(refused(outcome), ("stopped".to_owned(), None));
     assert_eq!(server.messages().len(), 0);
 }
 
 #[tokio::test]
-async fn nothing_is_asked_when_there_is_no_request_to_send_again() {
-    let asked = Arc::new(AtomicUsize::new(0));
+async fn nothing_is_asked_but_before_a_request() {
     for (answers, sent) in [
         (vec![], 1),
         (vec![Answer::error(500)], 1),
@@ -165,35 +201,27 @@ async fn nothing_is_asked_when_there_is_no_request_to_send_again() {
         for answer in answers {
             server.answer(answer);
         }
-        let count = asked.clone();
-        let before = asked.load(Ordering::SeqCst);
-        let check = move || {
-            count.fetch_add(1, Ordering::SeqCst);
-            yes()
-        };
-        let _ = call(&retrying(&server), check).await;
+        let asked = Arc::default();
+        let _ = call(&retrying(&server), yes_for(usize::MAX, &asked)).await;
         assert_eq!(server.messages().len(), sent);
-        assert_eq!(asked.load(Ordering::SeqCst) - before, sent - 1);
+        assert_eq!(asked.load(Ordering::SeqCst), sent);
     }
 }
 
 #[tokio::test]
 async fn a_check_that_panics_is_a_no() {
     let server = Server::start().await;
-    server.answer(limited());
     let before_its_future = || -> Ready<Result<(), String>> { panic!("broken") };
     let outcome = call(&retrying(&server), before_its_future).await;
-    assert_eq!(refusal(outcome), "the check panicked");
-    assert_eq!(server.messages().len(), 1);
+    assert_eq!(refused(outcome).0, "the check panicked");
 
-    server.answer(limited());
     let inside_its_future = || async {
         tokio::task::yield_now().await;
         panic!("broken")
     };
     let outcome = call(&retrying(&server), inside_its_future).await;
-    assert_eq!(refusal(outcome), "the check panicked");
-    assert_eq!(server.messages().len(), 2);
+    assert_eq!(refused(outcome).0, "the check panicked");
+    assert_eq!(server.messages().len(), 0);
 }
 
 /// A client whose attempts are short enough to wait out, and long enough to answer in.
@@ -207,20 +235,30 @@ fn impatient(server: &Server) -> Client {
 #[tokio::test]
 async fn a_check_that_does_not_answer_is_a_no() {
     let server = Server::start().await;
-    server.answer(limited());
     let outcome = call(&impatient(&server), pending::<Result<(), String>>).await;
-    assert_eq!(refusal(outcome), "the check did not answer in time");
-    assert_eq!(server.messages().len(), 1);
+    let unanswered = "the check did not answer in time".to_owned();
+    assert_eq!(refused(outcome), (unanswered, None));
+    assert_eq!(server.messages().len(), 0);
 }
 
 #[tokio::test]
 async fn an_unanswered_check_on_the_resend_after_a_401_is_a_no() {
     let server = Server::start().await;
     server.answer(Answer::error(401));
-    let outcome = call(&impatient(&server), pending::<Result<(), String>>).await;
+    let mut first = true;
+    let check = move || {
+        let answers = std::mem::take(&mut first);
+        async move {
+            if !answers {
+                pending::<()>().await;
+            }
+            Ok(())
+        }
+    };
+    let outcome = call(&impatient(&server), check).await;
     let (reason, after) = refused(outcome);
     assert_eq!(reason, "the check did not answer in time");
-    assert_eq!(after, ModelError::Unauthorized { request_id: None });
+    assert_eq!(after, Some(ModelError::Unauthorized { request_id: None }));
     assert_eq!(server.messages().len(), 1);
 }
 
@@ -237,32 +275,53 @@ fn charged() -> (
     (on_abandoned, charges)
 }
 
-#[tokio::test]
-async fn a_caller_that_leaves_during_the_check_gets_no_retry() {
-    let server = Server::start().await;
-    server.answer(limited());
+/// Drops the caller while the check numbered `held` waits, lets the check say yes, and gives
+/// what the one call of the callback was charged.
+async fn leave_during_check(server: &Server, held: usize) -> u64 {
     let (asking, asked) = oneshot::channel();
     let (answer, answered) = oneshot::channel::<()>();
     let mut ends = Some((asking, answered));
-    let held = move || {
-        let (asking, answered) = ends.take().unwrap();
+    let mut number = 0;
+    let check = move || {
+        number += 1;
+        let ends = (number == held).then(|| ends.take().unwrap());
         async move {
+            let Some((asking, answered)) = ends else {
+                return Ok(());
+            };
             asking.send(()).unwrap();
             answered.await.map_err(|error| error.to_string())
         }
     };
     let (on_abandoned, mut charges) = charged();
-    let client = retrying(&server);
+    let client = retrying(server);
     tokio::select! {
-        outcome = client.complete(request(MODEL), held, on_abandoned) => {
+        outcome = client.complete(request(MODEL), check, on_abandoned) => {
             panic!("answered: {outcome:?}")
         }
         asked = asked => asked.unwrap(),
     }
     answer.send(()).unwrap();
-    // The channel closes after the one call of the callback.
-    assert_eq!(charges.recv().await, Some(0));
+    let charge = charges.recv().await.unwrap();
+    // The channel closes once the callback has run.
     assert_eq!(charges.recv().await, None);
+    charge
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_during_the_check_of_a_retry_gets_none() {
+    let server = Server::start().await;
+    server.answer(limited());
+    assert_eq!(leave_during_check(&server, 2).await, 0);
+    assert_eq!(server.messages().len(), 1);
+}
+
+/// A call already on its way is still sent.
+#[tokio::test]
+async fn a_caller_that_leaves_during_the_first_check_is_sent_for_and_charged() {
+    let server = Server::start().await;
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))));
+    assert_eq!(leave_during_check(&server, 1).await, 2);
     assert_eq!(server.messages().len(), 1);
 }
 
@@ -270,12 +329,7 @@ async fn a_caller_that_leaves_during_the_check_gets_no_retry() {
 async fn a_caller_that_leaves_during_the_backoff_is_not_asked_about() {
     let server = Server::start().await;
     server.answer(Answer::error(429).header("retry-after", "2"));
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
-    let check = move || {
-        count.fetch_add(1, Ordering::SeqCst);
-        yes()
-    };
+    let asked = Arc::default();
     let (on_abandoned, mut charges) = charged();
     let client = retrying(&server);
     let turned_down = async {
@@ -284,13 +338,13 @@ async fn a_caller_that_leaves_during_the_backoff_is_not_asked_about() {
         }
     };
     tokio::select! {
-        outcome = client.complete(request(MODEL), check, on_abandoned) => {
+        outcome = client.complete(request(MODEL), yes_for(usize::MAX, &asked), on_abandoned) => {
             panic!("answered: {outcome:?}")
         }
         () = turned_down => {}
     }
     assert_eq!(charges.recv().await, Some(0));
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert_eq!(server.messages().len(), 1);
 }
 
@@ -328,7 +382,6 @@ impl tracing::Subscriber for Events {
 #[tokio::test]
 async fn the_check_logs_to_the_callers_subscriber() {
     let server = Server::start().await;
-    server.answer(limited());
     let events = Events::default();
     let seen = events.0.clone();
     let _guard = tracing::subscriber::set_default(events);

@@ -129,6 +129,6 @@ async fn each_check_takes_one_connection_from_the_pool(pool: PgPool) {
 
     billing.ask(&uid("worker"), ask_for()).await.unwrap();
 
-    // The check on entry, the reservation, and the check after it.
-    assert_eq!(taken.load(Ordering::SeqCst) - before, 3);
+    // The check on entry, the reservation, the check after it, and the check at the send.
+    assert_eq!(taken.load(Ordering::SeqCst) - before, 4);
 }
