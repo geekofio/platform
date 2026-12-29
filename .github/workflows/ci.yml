@@ -162,47 +162,87 @@ jobs:
             advisory: true
           - name: store-0
             select: --package geekofio-store
-            shard: 0/8
+            shard: 0/16
             advisory: true
           - name: store-1
             select: --package geekofio-store
-            shard: 1/8
+            shard: 1/16
             advisory: true
           - name: store-2
             select: --package geekofio-store
-            shard: 2/8
+            shard: 2/16
             advisory: true
           - name: store-3
             select: --package geekofio-store
-            shard: 3/8
+            shard: 3/16
             advisory: true
           - name: store-4
             select: --package geekofio-store
-            shard: 4/8
+            shard: 4/16
             advisory: true
           - name: store-5
             select: --package geekofio-store
-            shard: 5/8
+            shard: 5/16
             advisory: true
           - name: store-6
             select: --package geekofio-store
-            shard: 6/8
+            shard: 6/16
             advisory: true
           - name: store-7
             select: --package geekofio-store
-            shard: 7/8
+            shard: 7/16
+            advisory: true
+          - name: store-8
+            select: --package geekofio-store
+            shard: 8/16
+            advisory: true
+          - name: store-9
+            select: --package geekofio-store
+            shard: 9/16
+            advisory: true
+          - name: store-10
+            select: --package geekofio-store
+            shard: 10/16
+            advisory: true
+          - name: store-11
+            select: --package geekofio-store
+            shard: 11/16
+            advisory: true
+          - name: store-12
+            select: --package geekofio-store
+            shard: 12/16
+            advisory: true
+          - name: store-13
+            select: --package geekofio-store
+            shard: 13/16
+            advisory: true
+          - name: store-14
+            select: --package geekofio-store
+            shard: 14/16
+            advisory: true
+          - name: store-15
+            select: --package geekofio-store
+            shard: 15/16
             advisory: true
           - name: steward-0
             select: --package geekofio-steward
-            shard: 0/3
+            shard: 0/5
             advisory: true
           - name: steward-1
             select: --package geekofio-steward
-            shard: 1/3
+            shard: 1/5
             advisory: true
           - name: steward-2
             select: --package geekofio-steward
-            shard: 2/3
+            shard: 2/5
+            advisory: true
+          - name: steward-3
+            select: --package geekofio-steward
+            shard: 3/5
+            advisory: true
+          - name: steward-4
+            select: --package geekofio-steward
+            shard: 4/5
             advisory: true
           - name: fetch-0
             select: --package geekofio-fetch
@@ -212,8 +252,20 @@ jobs:
             select: --package geekofio-fetch
             shard: 1/2
             advisory: true
+          - name: model-0
+            select: --package geekofio-model
+            shard: 0/2
+            advisory: true
+          - name: model-1
+            select: --package geekofio-model
+            shard: 1/2
+            advisory: true
+          - name: billing
+            select: --package geekofio-billing
+            shard: 0/1
+            advisory: true
           - name: rest
-            select: --workspace --exclude crates/audit/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
+            select: --workspace --exclude crates/audit/src/** --exclude crates/billing/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/model/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
             shard: 0/1
             advisory: true
     services:
