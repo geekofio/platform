@@ -10,5 +10,6 @@ members = [
     "crates/service",
     "crates/steward",
     "crates/store",
+    "crates/timing",
 ]
 resolver = "3"

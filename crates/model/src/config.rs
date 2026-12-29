@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use geekofio_timing::LONGEST_CALL;
+
 /// Everything the client is configured with. Nothing is read from the environment.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -95,6 +97,11 @@ pub enum ConfigError {
     Shape(&'static str),
     #[error("`{0}` must be above zero")]
     Zero(&'static str),
+    #[error(
+        "a call could take {worst:?} with this `request_timeout` and `max_retries`, above the \
+         {bound:?} allowed"
+    )]
+    CallTooLong { worst: Duration, bound: Duration },
     #[error("the model table is empty")]
     NoModels,
     #[error("a model id is listed twice")]
@@ -207,6 +214,15 @@ impl Config {
         ];
         if let Some((name, _)) = zeros.iter().find(|(_, zero)| *zero) {
             return Err(ConfigError::Zero(name));
+        }
+        // Every attempt may run to the timeout, and each wait between two may be as long.
+        let spans = self.max_retries.saturating_mul(2).saturating_add(1);
+        let worst = self.request_timeout.saturating_mul(spans);
+        if worst > LONGEST_CALL {
+            return Err(ConfigError::CallTooLong {
+                worst,
+                bound: LONGEST_CALL,
+            });
         }
         if self.largest_output_tokens < self.max_output_tokens {
             return Err(ConfigError::LargestOutput);

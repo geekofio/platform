@@ -1,7 +1,7 @@
 //! The steward's close of a reservation whose call will never be heard from again. It settles at
 //! nothing, and a charge that arrives all the same is recorded as excess.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use sqlx::PgPool;
 
@@ -9,10 +9,8 @@ use super::{Open, ReservationError, ReservationId};
 use crate::ledger::LedgerError;
 use crate::{durable, time};
 
-// At the model client's defaults a live call takes at most 3 attempts and 2 waits of 10 minutes
-// each, 50 minutes in all. This is seven times that, and the database holds the same bound.
-/// The youngest a reservation may be closed.
-pub const MIN_CLOSE_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+// The database holds the same bound.
+pub use geekofio_timing::MIN_CLOSE_AGE;
 
 /// A reservation by its id, open or not.
 #[derive(Debug, Clone, PartialEq, Eq)]

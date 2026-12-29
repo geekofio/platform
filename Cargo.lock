@@ -1272,6 +1272,7 @@ dependencies = [
  "aws-smithy-types",
  "geekofio-fetch",
  "geekofio-model",
+ "geekofio-timing",
  "http",
  "http-body",
  "http-body-util",
@@ -1325,6 +1326,7 @@ version = "0.1.0"
 dependencies = [
  "geekofio-audit",
  "geekofio-gateway",
+ "geekofio-timing",
  "serde",
  "serde_json",
  "sha2",
@@ -1332,6 +1334,10 @@ dependencies = [
  "thiserror",
  "tokio",
 ]
+
+[[package]]
+name = "geekofio-timing"
+version = "0.1.0"
 
 [[package]]
 name = "generic-array"

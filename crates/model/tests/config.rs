@@ -140,6 +140,46 @@ async fn ids_of_the_wrong_shape_are_refused() {
 }
 
 #[tokio::test]
+async fn a_call_that_could_outlast_the_bound_is_refused() {
+    use std::time::Duration;
+
+    let secs = Duration::from_secs;
+    // 5 spans of 720 seconds are the hour exactly, as is one attempt of 3600.
+    for (timeout, retries) in [(secs(720), 2), (secs(3600), 0)] {
+        let mut config = config();
+        config.request_timeout = timeout;
+        config.max_retries = retries;
+        assert!(Client::new(config, Tokens::default()).is_ok(), "{retries}");
+    }
+    for (timeout, retries, worst) in [
+        (secs(721), 2, secs(3605)),
+        (secs(3601), 0, secs(3601)),
+        (secs(600), 3, secs(4200)),
+        (secs(1), u32::MAX, secs(u64::from(u32::MAX))),
+        (Duration::MAX, 1, Duration::MAX),
+    ] {
+        let error = refused(|c| {
+            c.request_timeout = timeout;
+            c.max_retries = retries;
+        });
+        assert!(
+            matches!(error, ConfigError::CallTooLong { worst: w, bound }
+                if w == worst && bound == secs(3600)),
+            "{error}"
+        );
+    }
+    let error = refused(|c| {
+        c.request_timeout = secs(600);
+        c.max_retries = 18;
+    });
+    assert_eq!(
+        error.to_string(),
+        "a call could take 22200s with this `request_timeout` and `max_retries`, above the \
+         3600s allowed"
+    );
+}
+
+#[tokio::test]
 async fn limits_and_the_model_table_are_checked() {
     let zero = |error: ConfigError, name| {
         assert!(

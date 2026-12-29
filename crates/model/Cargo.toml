@@ -17,6 +17,7 @@ aws-smithy-async = { version = "1", features = ["rt-tokio"] }
 aws-smithy-runtime-api = { version = "1", features = ["client", "http-1x"] }
 aws-smithy-types = { version = "1", features = ["http-body-1-x"] }
 geekofio-fetch = { path = "../fetch", version = "0.1.0" }
+geekofio-timing = { path = "../timing", version = "0.1.0" }
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
