@@ -124,7 +124,7 @@ async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: P
     world
         .sql(format!(
             "alter table geekofio.agent disable trigger agent_is_final;
-             update geekofio.agent set expires_at = clock_timestamp() + interval '4 seconds'
+             update geekofio.agent set expires_at = clock_timestamp() + interval '8 seconds'
               where uid = '{}';
              alter table geekofio.agent enable always trigger agent_is_final",
             text("worker")
