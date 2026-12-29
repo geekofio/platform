@@ -56,17 +56,18 @@ jobs:
           REQUIRE_NO_TEST_HOOKS: "1"
       - run: cargo build --locked --release
 
-  # A pull request mutates the lines it changes, in shards. A push to main mutates all of
-  # the two crates without I/O, the store being too slow to mutate in full. A mutant is
-  # tested by its own package's tests only, so each crate has to catch its own.
+  # A pull request mutates the lines it changes, in shards, and mutants-main mutates every
+  # crate. A mutant is tested by its own package's tests only, so each crate has to catch
+  # its own.
   mutants:
+    if: github.event_name == 'pull_request'
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 25 }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0, 1, 2, 3]' || '[0]') }}
+        shard: [0, 1, 2, 3]
     services:
       postgres:
         image: postgres:19
@@ -101,14 +102,9 @@ jobs:
         env:
           SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: |
-          args=(--in-place --test-tool nextest --cargo-arg=--locked)
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
-            cargo mutants "${args[@]}" --workspace --in-diff "$RUNNER_TEMP/pr.diff" \
-              --shard "$SHARD" --sharding round-robin
-          else
-            cargo mutants "${args[@]}" --package geekofio-gateway --package geekofio-audit
-          fi
+          git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          cargo mutants --in-place --test-tool nextest --cargo-arg=--locked \
+            --workspace --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD" --sharding round-robin
       # A run with nothing to mutate succeeds and writes no mutants.out, which counts as zeros.
       - name: put the mutant counts in the job summary
         if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
@@ -131,6 +127,201 @@ jobs:
               echo "$row"
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Survivors fail the run only where advisory is false. The rest entry takes every crate
+  # that no other entry names, so a new crate is mutated without being listed here.
+  mutants-main:
+    name: mutants-main (${{ matrix.name }})
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.job-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway-audit
+            select: --package geekofio-gateway --package geekofio-audit
+            shard: 0/1
+            advisory: false
+            minutes: 20
+            job-minutes: 25
+          - name: service
+            select: --package geekofio-service
+            shard: 0/1
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-0
+            select: --package geekofio-store
+            shard: 0/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-1
+            select: --package geekofio-store
+            shard: 1/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-2
+            select: --package geekofio-store
+            shard: 2/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-3
+            select: --package geekofio-store
+            shard: 3/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-4
+            select: --package geekofio-store
+            shard: 4/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-5
+            select: --package geekofio-store
+            shard: 5/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-6
+            select: --package geekofio-store
+            shard: 6/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: store-7
+            select: --package geekofio-store
+            shard: 7/8
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: steward-0
+            select: --package geekofio-steward
+            shard: 0/3
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: steward-1
+            select: --package geekofio-steward
+            shard: 1/3
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: steward-2
+            select: --package geekofio-steward
+            shard: 2/3
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: fetch-0
+            select: --package geekofio-fetch
+            shard: 0/2
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: fetch-1
+            select: --package geekofio-fetch
+            shard: 1/2
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+          - name: rest
+            select: --workspace --exclude crates/audit/** --exclude crates/fetch/** --exclude crates/gateway/** --exclude crates/service/** --exclude crates/steward/** --exclude crates/store/**
+            shard: 0/1
+            advisory: true
+            minutes: 40
+            job-minutes: 45
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: deps
+          save-if: "false"
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
+      # The step's limit is under the job's, so that an overrun still reports what it tested.
+      - id: mutants
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          NAME: ${{ matrix.name }}
+          SELECT: ${{ matrix.select }}
+          SHARD: ${{ matrix.shard }}
+          ADVISORY: ${{ matrix.advisory }}
+        run: |
+          read -ra select <<< "$SELECT"
+          status=0
+          cargo mutants --in-place --test-tool nextest --cargo-arg=--locked "${select[@]}" \
+            --shard "$SHARD" --sharding round-robin || status=$?
+          # 2 is a missed mutant and 3 a timed out one. Any other failure is a broken run.
+          if [ "$ADVISORY" = true ] && { [ "$status" = 2 ] || [ "$status" = 3 ]; }; then
+            echo "::warning::$NAME has missed or timed out mutants, listed in its summary"
+            exit 0
+          fi
+          exit "$status"
+      - name: put the mutant counts and survivors in the job summary
+        if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
+        env:
+          NAME: ${{ matrix.name }}
+          OUTCOME: ${{ steps.mutants.outcome }}
+        run: |
+          {
+            echo "### $NAME"
+            if [ "$OUTCOME" != success ] && [ ! -d mutants.out ]; then
+              echo "No mutant results: cargo mutants stopped before testing any."
+              exit 0
+            fi
+            if [ "$OUTCOME" != success ]; then
+              echo "The mutants step failed, so these counts may be partial."
+              echo
+            fi
+            echo "| crate | caught | missed | timeout | unviable |"
+            echo "| --- | --- | --- | --- | --- |"
+            for dir in crates/*/; do
+              row="| $dir |"
+              for outcome in caught missed timeout unviable; do
+                count=$(cat "mutants.out/$outcome.txt" 2>/dev/null | grep -c "^$dir" || true)
+                row="$row $count |"
+              done
+              echo "$row"
+            done
+            for outcome in missed timeout; do
+              if [ -s "mutants.out/$outcome.txt" ]; then
+                printf '\n#### %s\n\n```\n' "$outcome"
+                sort "mutants.out/$outcome.txt"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.mutants.outcome != 'skipped' }}
+        with:
+          name: mutants-${{ matrix.name }}
+          path: mutants.out
+          if-no-files-found: ignore
 
   deny:
     runs-on: ubuntu-latest
