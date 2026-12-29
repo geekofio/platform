@@ -50,21 +50,17 @@ async fn a_close_frees_the_room_and_says_who_and_why(pool: PgPool) {
     let id = dead(&books, 60).await;
     assert_over_cap(reserve(&books.gateway, "other", 41).await);
 
-    reservation::close(&books.steward, id, "the gateway died")
+    // A session of another login than the one that owns the trigger functions.
+    let steward = session(&books.owner, "set session authorization geekofio_steward").await;
+    reservation::close(&steward, id, "the gateway died")
         .await
         .unwrap();
 
     reserve(&books.gateway, "other", 100).await.unwrap();
     assert_eq!(held(&books.gateway, "root").await, 1000);
     assert_eq!(settlements(&books).await, [(id.0, 0)]);
-    let owner: String = sqlx::query_scalar("select session_user::text")
-        .fetch_one(&books.owner)
-        .await
-        .unwrap();
-    assert_eq!(
-        closes(&books).await,
-        [(id.0, owner, "the gateway died".to_owned(), true)]
-    );
+    let (who, why) = ("geekofio_steward".to_owned(), "the gateway died".to_owned());
+    assert_eq!(closes(&books).await, [(id.0, who, why, true)]);
     let costs: i64 =
         sqlx::query_scalar("select count(*) from geekofio.ledger_transaction where kind = 'cost'")
             .fetch_one(&books.owner)
