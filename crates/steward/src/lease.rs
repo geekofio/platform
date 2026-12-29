@@ -135,19 +135,23 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
     out.sending();
     lease::check_in(pool, AT_ONCE).await.map_err(unsure_stop)?;
     out.written();
-    match describe(&lease::read(pool).await) {
+    let after = lease::read(pool).await;
+    // The stop's own row should be there to read.
+    if matches!(after.error, Some(StoreError::NoCheckIn)) {
+        return Err(unconfirmed(out, "no check-in can be read back"));
+    }
+    match describe(&after) {
         Ok((after, true)) => {
             return Err(Failure::Unconfirmed(format!(
-                "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: \
-                 {after}\nRun `stop` again."
+                "THE SYSTEM IS NOT STOPPED. The lease reads as current: {after}\nRun `stop` again."
             )));
         }
         Ok((after, false)) => {
             say!(out, "stopped. lease: {after}");
             say!(
                 out,
-                "The engine refuses every decision on a lease read from now on. What was \
-                 already allowed or approved is not called back."
+                "The engine refuses every decision on a lease read from now on, until the next \
+                 check-in. What was already allowed or approved is not called back."
             );
         }
         Err(failure) => return Err(unconfirmed(out, failure.report().1.trim_end())),

@@ -96,6 +96,10 @@ async fn stop_lapses_the_lease_at_once(pool: PgPool) {
     assert!(reading.error.is_none(), "{reading:?}");
     assert!(reading.now >= reading.expires_at, "{reading:?}");
     assert_eq!(decide(&reading), LAPSED);
+    assert!(
+        out.contains("from now on, until the next check-in."),
+        "{out}"
+    );
 
     done(&pool, &["stop", "--yes"]).await;
 }
@@ -125,6 +129,26 @@ async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
         "{output:?}"
     );
     assert!(output.err.contains("Run `stop` again."), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_with_no_check_in_to_read_back_is_not_confirmed(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "create function public.vanish() returns trigger language plpgsql security definer as
+           $$ begin delete from geekofio.steward_check_in; return null; end $$;
+         create trigger vanish after insert on geekofio.steward_check_in
+           for each row execute function public.vanish()",
+    )
+    .await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(
+        output.err.contains("no check-in can be read back"),
+        "{output:?}"
+    );
+    assert!(!output.out.contains("stopped. lease"), "{output:?}");
 }
 
 #[sqlx::test(migrations = false)]
