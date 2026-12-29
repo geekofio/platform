@@ -1203,6 +1203,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-billing"
+version = "0.1.0"
+dependencies = [
+ "geekofio-gateway",
+ "geekofio-model",
+ "geekofio-store",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "geekofio-fetch"
 version = "0.1.0"
 dependencies = [

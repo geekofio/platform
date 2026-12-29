@@ -1,0 +1,193 @@
+//! Every way to be turned down sends nothing and leaves nothing held.
+
+mod common;
+
+use std::time::Duration;
+
+use common::model::Server;
+use common::*;
+use geekofio_billing::{Billing, Refusal, StartError};
+use geekofio_model::{Refused, Request};
+use geekofio_store::{StoreError, agents, lease};
+use sqlx::PgPool;
+
+async fn refused(billing: &Billing, agent: &str, request: Request) -> Refusal {
+    billing.ask(&uid(agent), request).await.unwrap_err()
+}
+
+/// Nothing reached the server or the ledger.
+async fn assert_untouched(pool: &PgPool, server: &Server) {
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(pool).await, 0);
+    assert_eq!(charges(pool).await, (vec![], vec![]));
+}
+
+async fn started(pool: &PgPool) -> (Server, Billing) {
+    prepare(pool).await;
+    let server = Server::start().await;
+    let billing = billing(pool, &server).await;
+    (server, billing)
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_that_has_lapsed_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    lease::check_in(&pool, Duration::from_micros(1))
+        .await
+        .unwrap();
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::LeaseNotCurrent), "{why:?}");
+    assert_untouched(&pool, &server).await;
+    lease::check_in(&pool, DAY).await.unwrap();
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_never_taken_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    run(
+        &pool,
+        "alter table geekofio.steward_check_in disable trigger all;
+         delete from geekofio.steward_check_in",
+    )
+    .await;
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::LeaseNotCurrent), "{why:?}");
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_that_cannot_be_read_refuses_as_unavailable(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    run(
+        &pool,
+        "revoke select on geekofio.steward_check_in from geekofio_gateway",
+    )
+    .await;
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::Unavailable(_)), "{why:?}");
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_that_may_not_act_refuses_as_does_one_below_it(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+
+    let unknown = refused(&billing, "nobody", ask_for()).await;
+    let expires = std::time::SystemTime::now() + Duration::from_secs(600);
+    agents::propose_subordinate(&pool, &uid("boss"), &uid("new"), expires)
+        .await
+        .unwrap();
+    let proposed = refused(&billing, "new", ask_for()).await;
+    agents::retire(&pool, &uid("lead")).await.unwrap();
+    let retired = refused(&billing, "lead", ask_for()).await;
+    let below = refused(&billing, "worker", ask_for()).await;
+
+    for why in [&unknown, &proposed, &retired, &below] {
+        assert!(matches!(why, Refusal::AgentNotActive(_)), "{why:?}");
+    }
+    assert!(matches!(
+        below,
+        Refusal::AgentNotActive(StoreError::AgentRetired(who)) if who == uid("lead").to_string()
+    ));
+    assert_untouched(&pool, &server).await;
+    billing.ask(&uid("boss"), ask_for()).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_that_has_expired_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let soon = std::time::SystemTime::now() + Duration::from_millis(500);
+    agents::propose_subordinate(&pool, &uid("boss"), &uid("brief"), soon)
+        .await
+        .unwrap();
+    agents::activate(&pool, &uid("brief")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let why = refused(&billing, "brief", ask_for()).await;
+
+    assert!(
+        matches!(why, Refusal::AgentNotActive(StoreError::AgentExpired(_))),
+        "{why:?}"
+    );
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_the_client_would_not_send_is_refused_by_its_reason(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let mut unknown = ask_for();
+    unknown.model = "claude-fable-5-2".into();
+    let mut large = ask_for();
+    large.system = Some("x".repeat(200_000));
+    let mut none = ask_for();
+    none.max_tokens = 0;
+
+    let why = refused(&billing, "worker", unknown).await;
+    assert!(matches!(why, Refusal::ModelNotAllowed), "{why:?}");
+    let why = refused(&billing, "worker", large).await;
+    assert!(matches!(why, Refusal::TooLarge), "{why:?}");
+    let why = refused(&billing, "worker", none).await;
+    assert!(
+        matches!(why, Refusal::BadRequest(Refused::MaxTokens)),
+        "{why:?}"
+    );
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn no_room_says_where_there_is_none(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let bound = bound(&server);
+
+    cap(&pool, bound - 1).await;
+    let why = refused(&billing, "worker", ask_for()).await;
+    assert!(matches!(why, Refusal::NoRoomUnderCap), "{why:?}");
+    cap(&pool, bound).await;
+    let account = uid("worker").to_string();
+    geekofio_store::ledger::give_back(
+        &pool,
+        &account,
+        &uid("lead").to_string(),
+        micros(PLENTY - bound + 1),
+        "",
+    )
+    .await
+    .unwrap();
+    let why = refused(&billing, "worker", ask_for()).await;
+    assert!(matches!(why, Refusal::NoRoomInBalance), "{why:?}");
+
+    assert_untouched(&pool, &server).await;
+    billing.ask(&uid("lead"), ask_for()).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_held_total_or_registry_is_busy(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let held = hold_total(&pool).await;
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::Busy), "{why:?}");
+    held.rollback().await.unwrap();
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_settlement_connection_that_cannot_be_opened_stops_the_start(pool: PgPool) {
+    prepare(&pool).await;
+    let server = Server::start().await;
+    let mut settlement = settlement(&pool, AS_GATEWAY, PATIENCE);
+    settlement.connect = settlement.connect.database("no_such_database");
+    let gateway = pool_as(&pool, AS_GATEWAY).await;
+
+    let start = Billing::start(gateway, settlement, client(&server)).await;
+
+    assert!(matches!(start, Err(StartError::Database(_))));
+}
