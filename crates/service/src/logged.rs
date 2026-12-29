@@ -1,7 +1,8 @@
 //! A decision in the log, and the entries that follow it.
 //!
-//! Reading the log: an `allow` entry stands for a permit unless a later `overtaken` entry
-//! names its sequence and hash, in `cancelsSequence` and `cancelsHash`.
+//! Reading the log: an `allow` entry is the most that can have been permitted. If a later
+//! `overtaken` entry names its sequence and hash, in `cancelsSequence` and `cancelsHash`, it
+//! gave no permit. Without one it may still have given none.
 
 use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid, RestrictedExpression};
@@ -86,8 +87,8 @@ impl Logged {
         })
     }
 
-    /// What the approval queue files and matches a claim against. It never names a request,
-    /// so that a claim digests as the call did.
+    /// What the approval queue files and matches a claim against. For a claim that goes to
+    /// the queue it does not name the request, so that the claim digests as the call did.
     pub(crate) fn proposal(&self) -> Proposal<'_> {
         Proposal {
             chain: &self.subject.chain,

@@ -58,7 +58,7 @@ impl fmt::Display for ApprovalRefusal {
 ///
 /// It is an upper bound and no more. An executor must not act on it at or after
 /// [`Permit::valid_until`], a time on the database's clock. A stop or a retirement after it
-/// issues does not change it, so whatever carries the call out reads the lease and the
+/// issues does not change it, so whatever carries the call out must read the lease and the
 /// agents again before acting. It reserves no money: the balance is checked before it
 /// issues and can be spent before it is used.
 ///

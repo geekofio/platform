@@ -106,11 +106,13 @@ pub enum DenyReason {
         cents: i64,
         held: i64,
     },
-    /// The lease or an agent stopped being current after the decision was logged.
+    /// After the decision was logged, the lease or an agent stopped being current, or the
+    /// lease could not be read.
     Overtaken {
         message: String,
     },
-    /// The policies did not refuse the claim, and the approval queue gave no approval.
+    /// The policies did not refuse the claim, and it gave no approval: either the call
+    /// needs none, or the approval queue gave none.
     Unclaimed {
         request: i64,
         why: String,

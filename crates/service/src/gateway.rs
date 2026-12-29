@@ -88,7 +88,12 @@ impl Gateway {
 
     /// Uses the steward's approval of request `id`, which [`Gateway::call`] filed for this
     /// agent and call. Everything is read and decided again first. A call that needs no
-    /// approval is refused here: ask it with [`Gateway::call`].
+    /// approval is refused here, to be asked with [`Gateway::call`].
+    ///
+    /// A held create that has since become free, through a change of policy or threshold,
+    /// cannot be asked that way, because its name is taken. Its approval stays unused, a
+    /// steward's refusal of it retires nothing here, and unless the old answer returns, the
+    /// proposal stays registered with nothing to start it until it expires.
     ///
     /// The approval is used up before the permit's entry is written, so an error or an
     /// `overtaken` refusal after that spends it and permits nothing: it cannot be claimed
