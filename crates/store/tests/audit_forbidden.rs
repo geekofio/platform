@@ -250,6 +250,22 @@ async fn a_flood_hides_no_other_agent(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_summary_counts_the_windows_unrefused_and_gives_the_newest(pool: PgPool) {
+    migrate(&pool).await;
+    attempt(&pool, &["a"], not_refused()).await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let first = attempt(&pool, &["b"], not_refused()).await;
+    let second = attempt(&pool, &["c"], not_refused()).await;
+    forbidden(&pool, "d").await;
+
+    let summary = forbidden_by_agent(&pool, time(&first)).await.unwrap();
+
+    assert_eq!(summary.permitted, 2);
+    let newest = summary.newest_permitted.unwrap();
+    assert_eq!(newest.sequence, second.sequence);
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_summary_names_a_bounded_number_of_agents_in_its_window(pool: PgPool) {
     migrate(&pool).await;
     let old = attempt(&pool, &["old"], not_refused()).await;

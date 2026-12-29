@@ -218,6 +218,9 @@ pub async fn forbidden_after(pool: &PgPool, after: Option<u64>) -> Result<Forbid
 }
 
 /// Who asked at `since` or later. Its cost grows with the number of attempts in the window.
+///
+/// An error, a statement timeout included, means the summary is unavailable and never that
+/// there were no attempts. Fetch the paged list on its own, which still answers.
 pub async fn forbidden_by_agent(pool: &PgPool, since: SystemTime) -> Result<Summary, StoreError> {
     let since = micros(since)?;
     let mut transaction = durable::snapshot(pool).await?;

@@ -203,6 +203,35 @@ forbid (
 when { context.layer < 5 && !principal.orchestrator };"#,
 ];
 
+/// The rows of charter 3.3's table, which nothing reads but a person.
+const PROSE: [&str; 3] = [
+    "| Free | Reading public pages, reading and writing findings and tasks, reading and \
+     recording simulated ledger entries, creating and funding subordinates within budget, \
+     retiring one's own subordinates | Allowed and logged |",
+    "| Approval | Publishing an export, changing a worker profile, creating or funding an agent \
+     above [a set budget], proposing an amendment | Waits for a human decision |",
+    "| Forbidden | Touching the rules or credentials, real payments, creating outside accounts, \
+     extending the lease, any contact with outside parties | Refused and flagged |",
+];
+
+#[test]
+fn the_charters_table_of_tiers_reads_as_before() {
+    let charter = charter_file("../CHARTER.md");
+    let rows: Vec<_> = charter
+        .lines()
+        .skip_while(|line| *line != "### 3.3 Actions")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter(|line| line.starts_with('|'))
+        // The heading and the rule under it.
+        .skip(2)
+        .collect();
+    assert_eq!(
+        rows, PROSE,
+        "{REREAD}, then reconcile the prose with the schema's action groups"
+    );
+}
+
 /// Each agent shape the suite uses, root first.
 const SHAPES: [&[&str]; 4] = [
     &["boss"],
