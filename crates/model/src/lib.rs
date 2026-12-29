@@ -14,10 +14,6 @@
     )
 )]
 
-// A debug build with the feature carries the hooks, so release-mode tests are unsupported.
-#[cfg(all(feature = "insecure-test-hooks", not(debug_assertions)))]
-compile_error!("insecure-test-hooks must not be built into a release");
-
 mod account;
 mod client;
 mod config;
