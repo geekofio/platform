@@ -40,3 +40,25 @@ pub trait IdentitySource: Send + Sync + 'static {
     /// Returns a token that has never been returned before: the API takes each one once.
     fn identity_token(&self) -> impl Future<Output = Result<IdentityToken, IdentityError>> + Send;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::IdentityError;
+
+    #[test]
+    fn only_a_plain_code_is_kept() {
+        let longest = "a".repeat(64);
+        for kept in ["AccessDenied", "x", longest.as_str()] {
+            assert_eq!(IdentityError::new(kept).code(), kept);
+        }
+        let long = "a".repeat(65);
+        for dropped in [
+            "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
+            "",
+            "a b",
+            long.as_str(),
+        ] {
+            assert_eq!(IdentityError::new(dropped).code(), "Unknown", "{dropped}");
+        }
+    }
+}
