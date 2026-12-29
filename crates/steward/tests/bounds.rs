@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::store::approval::{AS_GATEWAY, file, publish};
 use common::*;
-use geekofio_steward::{DONE, Setup, UNTRUSTED, run_into};
+use geekofio_steward::{DONE, Setup, UNCONFIRMED, UNTRUSTED, run_into};
 use geekofio_store::ledger;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -44,9 +44,9 @@ async fn the_server_gives_up_on_a_statement(pool: PgPool) {
     let began = Instant::now();
     let output = tool_setup(bounded(SOON, NEVER), &pool, &["stop", "--yes"]).await;
     assert!(began.elapsed() < Duration::from_secs(10));
-    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
     assert!(output.err.contains("statement timeout"), "{output:?}");
-    assert!(output.err.contains("may or may not"), "{output:?}");
+    assert!(output.err.contains("run `stop` again"), "{output:?}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -61,9 +61,9 @@ async fn a_write_that_never_answers_is_reported_as_unsure(pool: PgPool) {
     let began = Instant::now();
     let output = tool_setup(bounded(NEVER, SOON), &pool, &["stop", "--yes"]).await;
     assert!(began.elapsed() < Duration::from_secs(7));
-    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
     assert!(output.out.ends_with("sending\n"), "{output:?}");
-    assert!(output.err.contains("may or may not"), "{output:?}");
+    assert!(output.err.contains("run `stop` again"), "{output:?}");
 }
 
 /// Reading the lease takes forever once it holds more than `rows` check-ins.
@@ -90,14 +90,14 @@ async fn a_read_that_never_answers_wrote_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_confirmation_that_never_answers_leaves_the_write_made(pool: PgPool) {
+async fn a_stop_that_is_never_confirmed_is_not_taken_for_done(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, common::store::DAY).await;
     stall_reads_past(&pool, 1).await;
     let setup = bounded(NEVER, SOON);
     let output = tool_setup(setup, &pool, &["stop", "--yes"]).await;
-    assert_eq!(output.code, DONE, "{output:?}");
-    assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(output.err.contains("run `stop` again"), "{output:?}");
     assert!(output.err.contains("did not answer"), "{output:?}");
 }
 
@@ -194,4 +194,30 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
         let (output, ()) = tokio::join!(command, watch);
         assert_eq!(output.code, DONE, "{output:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
+    migrate(&pool).await;
+    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    ledger::open_account(&gateway, r#"Geekofio::Agent::"boss""#)
+        .await
+        .unwrap();
+    // The balance is read at once before the transfer, and slowly after it.
+    execute(
+        &pool,
+        "alter table geekofio.ledger_account enable row level security;
+         create policy stall on geekofio.ledger_account to geekofio_steward using (
+             case when exists (select from geekofio.ledger_transaction)
+                  then pg_sleep(8) is null else true end);
+         create policy open on geekofio.ledger_account as permissive for all
+             to geekofio_gateway, current_user using (true)",
+    )
+    .await;
+    let line = ["fund", "boss", "1", "--yes"];
+    let output = tool_setup(bounded(NEVER, SOON), &pool, &line).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
 }

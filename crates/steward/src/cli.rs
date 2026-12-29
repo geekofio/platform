@@ -15,8 +15,14 @@ use crate::parse;
 ///
 /// A command that writes says what it will do, and does it only with --yes.
 ///
-/// Exit codes: 0 done, 1 refused or nothing done, 2 usage, 3 the database could not be
-/// reached or trusted.
+/// Exit codes:
+///   0  done. For `stop`, the lease was read back as not current. A check-in or a transfer
+///      that committed exits 0 even if reading it back fails, and says so on standard error.
+///   1  refused, or a write without --yes: nothing was written.
+///   2  usage: nothing was written.
+///   3  the database could not be reached or trusted. A write that was being sent may or may
+///      not have happened, and the message says so: check before running it again.
+///   4  `stop` only: not confirmed stopped. Run `stop` again, which is harmless.
 #[derive(Debug, Parser)]
 #[command(name = "geekofio-steward", verbatim_doc_comment)]
 pub(crate) struct Cli {

@@ -4,7 +4,7 @@ use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
 
 use crate::text::escape;
-use crate::{REFUSED, UNTRUSTED, USAGE};
+use crate::{REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
 
 /// Text in a variant that came from the database is escaped already.
 #[derive(Debug)]
@@ -12,6 +12,8 @@ pub(crate) enum Failure {
     Refused(String),
     Usage(String),
     Database(String),
+    /// A `stop` that may not have stopped anything.
+    Unconfirmed(String),
 }
 
 impl Failure {
@@ -20,6 +22,7 @@ impl Failure {
             Self::Refused(message) => (REFUSED, message),
             Self::Usage(message) => (USAGE, message),
             Self::Database(message) => (UNTRUSTED, message),
+            Self::Unconfirmed(message) => (UNCONFIRMED, message),
         };
         (code, format!("{message}\n"))
     }
@@ -86,6 +89,16 @@ pub(crate) fn unsure(failure: impl Into<Failure>) -> Failure {
     }
 }
 
+/// [`unsure`] for `stop`, which is always safe to run again.
+pub(crate) fn unsure_stop(failure: impl Into<Failure>) -> Failure {
+    match failure.into() {
+        Failure::Database(message) => Failure::Unconfirmed(format!(
+            "{message}\nthe stop may or may not have been written: run `stop` again"
+        )),
+        failure => failure,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +113,11 @@ mod tests {
             refused,
             (REFUSED, "the account does not hold enough\n".to_owned())
         );
+        assert_eq!(
+            unsure_stop(sqlx::Error::PoolTimedOut).report().0,
+            UNCONFIRMED
+        );
+        assert_eq!(unsure_stop(LedgerError::Busy).report().0, REFUSED);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
-use crate::failure::{Failure, confirmed, unsure};
+use crate::failure::{Failure, confirmed, unsure, unsure_stop};
 use crate::report::Report;
 use crate::text::{say, span, utc};
 
@@ -123,13 +123,15 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
          ordinary lapse."
     );
     confirmed(yes)?;
+    out.stopping = true;
     out.sending();
-    lease::check_in(pool, AT_ONCE).await.map_err(unsure)?;
+    lease::check_in(pool, AT_ONCE).await.map_err(unsure_stop)?;
     out.written();
     match describe(&lease::read(pool).await) {
         Ok((after, true)) => {
-            return Err(Failure::Refused(format!(
-                "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: {after}"
+            return Err(Failure::Unconfirmed(format!(
+                "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: \
+                 {after}\nRun `stop` again."
             )));
         }
         Ok((after, false)) => {
@@ -145,7 +147,11 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
                 out,
                 "the stop was written. The lease could not be confirmed: run `status`."
             );
-            out.unconfirmed(failure);
+            let (_, why) = failure.report();
+            return Err(Failure::Unconfirmed(format!(
+                "not confirmed stopped: {}\nRunning `stop` again is harmless.",
+                why.trim_end()
+            )));
         }
     }
     Ok(())

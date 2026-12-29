@@ -7,6 +7,7 @@ use std::time::Duration;
 use common::store::{DAY, LAPSED, decide};
 use common::*;
 use geekofio_gateway::Decision;
+use geekofio_steward::{UNCONFIRMED, UNTRUSTED};
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
@@ -118,7 +119,13 @@ async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
            for each row execute function public.later()",
     )
     .await;
-    refused(&pool, &["stop", "--yes"], "THE SYSTEM IS NOT STOPPED").await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(
+        output.err.contains("THE SYSTEM IS NOT STOPPED"),
+        "{output:?}"
+    );
+    assert!(output.err.contains("Run `stop` again."), "{output:?}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -139,11 +146,10 @@ async fn a_lease_that_cannot_be_read_does_not_hold_back_a_stop(pool: PgPool) {
     assert_eq!(rows(&pool).await, before);
 
     let output = tool(&pool, &["stop", "--yes"]).await;
-    assert_written_unconfirmed(&output);
-    assert!(
-        output.out.starts_with("lease: cannot be read"),
-        "{output:?}"
-    );
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(output.err.contains("permission denied"), "{output:?}");
+    assert!(output.err.contains("again is harmless"), "{output:?}");
+    assert!(!output.err.contains("do not run"), "{output:?}");
     let unconfirmed = "the stop was written. The lease could not be confirmed: run `status`.";
     assert!(output.out.contains(unconfirmed), "{output:?}");
     assert!(!output.out.contains("The engine refuses"), "{output:?}");
@@ -162,13 +168,13 @@ async fn a_check_in_that_cannot_be_read_back_is_still_made(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_check_in_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
+async fn a_write_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
     migrate(&pool).await;
     plant(&pool, "steward_check_in", "raise exception 'broken';").await;
-    for line in [
-        &["check-in", "--for", "1h", "--resume", "--yes"][..],
-        &["stop", "--yes"],
-    ] {
-        untrusted(&pool, line, "may or may not have happened").await;
-    }
+    let check_in = ["check-in", "--for", "1h", "--resume", "--yes"];
+    untrusted(&pool, &check_in, "may or may not have happened").await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(output.err.contains("run `stop` again"), "{output:?}");
+    assert_ne!(UNCONFIRMED, UNTRUSTED);
 }

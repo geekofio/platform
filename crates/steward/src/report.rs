@@ -26,6 +26,8 @@ pub(crate) struct Report<'a> {
     pub(crate) text: String,
     screen: &'a mut dyn io::Write,
     pub(crate) progress: Progress,
+    /// Whether the write is a `stop`.
+    pub(crate) stopping: bool,
     /// What goes to standard error beside a command that did not fail.
     pub(crate) notes: String,
     /// The terminal's width, or none when the output is not a terminal.
@@ -45,6 +47,7 @@ impl<'a> Report<'a> {
             text: String::new(),
             screen,
             progress: Progress::Reading,
+            stopping: false,
             notes: String::new(),
             columns,
         }

@@ -46,6 +46,8 @@ pub const REFUSED: u8 = 1;
 pub const USAGE: u8 = 2;
 /// The database could not be reached, or what it holds or who it takes us for cannot be trusted.
 pub const UNTRUSTED: u8 = 3;
+/// A `stop` that may not have stopped anything. Run it again.
+pub const UNCONFIRMED: u8 = 4;
 
 /// What one run of the tool prints and returns.
 #[derive(Debug)]
@@ -144,6 +146,9 @@ pub async fn run_into(
 fn overdue(report: &mut Report<'_>) -> Result<(), Failure> {
     let why = "the database did not answer in time";
     match report.progress {
+        Progress::Sending | Progress::Written if report.stopping => {
+            Err(failure::unsure_stop(Failure::Database(why.to_owned())))
+        }
         Progress::Reading => Err(Failure::Database(format!("{why}: nothing was written"))),
         Progress::Sending => Err(failure::unsure(Failure::Database(why.to_owned()))),
         Progress::Written => {
