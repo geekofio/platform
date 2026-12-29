@@ -18,7 +18,6 @@ use crate::{StoreError, durable};
 pub const MAX_CHAIN: usize = 8;
 
 const AGENT_TYPE: &str = "Geekofio::Agent";
-const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -96,9 +95,6 @@ impl Proposal {
 
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
-// Any role can take the registry's lock, so the wait for it is bounded.
-const PATIENCE: &str = "set local lock_timeout = '5s'";
-
 const CREATE_ROOT: &str = "
     insert into geekofio.agent (uid, orchestrator, expires_at)
     values ($1, $2, '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3)
@@ -292,8 +288,8 @@ async fn write(
     pool: &PgPool,
     insert: Query<'static, Postgres, PgArguments>,
 ) -> Result<PgQueryResult, sqlx::Error> {
-    let mut transaction = durable::begin(pool).await?;
-    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
+    // Any role can take the registry's lock, so the wait for it is bounded.
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     let done = insert.execute(&mut *transaction).await?;
     transaction.commit().await?;
     Ok(done)
@@ -315,11 +311,10 @@ fn written(
 
 /// Names the rule of the registry that a write broke.
 fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreError {
-    let database = error.as_database_error();
-    if database.and_then(|e| e.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) {
+    if durable::timed_out(&error) {
         return StoreError::AgentBusy;
     }
-    let constraint = database.and_then(|e| e.constraint());
+    let constraint = error.as_database_error().and_then(|e| e.constraint());
     let agent = agent.to_string();
     match constraint {
         Some("agent_uid_once") => StoreError::AgentTaken(agent),

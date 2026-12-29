@@ -10,10 +10,10 @@ use std::time::Duration;
 use geekofio_audit::record_context;
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use geekofio_gateway::{DenyReason, check_context};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 
 use crate::time::interval;
-use crate::{StoreError, context};
+use crate::{StoreError, context, durable};
 use digest::{MAX_DEPTH, Request};
 pub use pending::{Filed, Pending, pending};
 
@@ -108,13 +108,15 @@ const EXPIRED: &str = "
      where r.id operator(pg_catalog.=) $1
 ";
 
-// A commit that returns before it is on disk can be lost, and with it the record of a use.
-async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    sqlx::query("set local synchronous_commit = on")
-        .execute(&mut *transaction)
-        .await?;
-    Ok(transaction)
+// Longer than the default. A claim that waits on another claim of its request, and whose
+// request expires meanwhile, is told that it expired.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+fn busy(error: StoreError) -> StoreError {
+    match &error {
+        StoreError::Database(refusal) if durable::timed_out(refusal) => StoreError::ApprovalBusy,
+        _ => error,
+    }
 }
 
 /// Files a request that the steward has `wait` to decide and the gateway to claim. `wait`
@@ -128,8 +130,12 @@ pub async fn request(
         return Err(StoreError::Wait);
     }
     let request = proposal.to_request()?;
+    file(pool, &request, wait).await.map_err(busy)
+}
+
+async fn file(pool: &PgPool, request: &Request, wait: Duration) -> Result<RequestId, StoreError> {
     let digest = request.digest();
-    let mut transaction = begin(pool).await?;
+    let mut transaction = durable::begin_bounded(pool, PATIENCE).await?;
     let id = sqlx::query_scalar(REQUEST)
         .bind(&request.chain)
         .bind(&request.action)
@@ -150,7 +156,16 @@ pub async fn decide(
     approved: bool,
     digest: &[u8; 32],
 ) -> Result<(), StoreError> {
-    let mut transaction = begin(pool).await?;
+    record(pool, id, approved, digest).await.map_err(busy)
+}
+
+async fn record(
+    pool: &PgPool,
+    id: RequestId,
+    approved: bool,
+    digest: &[u8; 32],
+) -> Result<(), StoreError> {
+    let mut transaction = durable::begin_bounded(pool, PATIENCE).await?;
     let row: Option<StoredRow> = sqlx::query_as(STORED)
         .bind(id.0)
         .fetch_optional(&mut *transaction)
@@ -192,7 +207,7 @@ fn stored(
 pub async fn claim(pool: &PgPool, id: RequestId, proposal: &Proposal<'_>) -> Claim {
     try_claim(pool, id, proposal)
         .await
-        .unwrap_or_else(Claim::Unreadable)
+        .unwrap_or_else(|error| Claim::Unreadable(busy(error)))
 }
 
 type Row = (
@@ -213,7 +228,7 @@ async fn try_claim(
     proposal: &Proposal<'_>,
 ) -> Result<Claim, StoreError> {
     let wanted = proposal.to_request()?.digest();
-    let mut transaction = begin(pool).await?;
+    let mut transaction = durable::begin_bounded(pool, PATIENCE).await?;
     let row: Option<Row> = sqlx::query_as(LOOK_UP)
         .bind(id.0)
         .fetch_optional(&mut *transaction)

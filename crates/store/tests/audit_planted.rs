@@ -2,14 +2,10 @@
 
 mod common;
 
-use common::audit::{append, assert_sound, count, raw_insert, try_append};
+use common::audit::{append, assert_sound, count, raw_insert};
 use common::{code, migrate, near, run, session};
 use geekofio_store::audit;
 use sqlx::PgPool;
-
-const LEASE: &str = include_str!("../migrations/0001_lease.sql");
-const AUDIT: &str = include_str!("../migrations/0004_audit.sql");
-const REASONS: &str = include_str!("../migrations/0006_reason_codes.sql");
 
 /// Functions, operators, types and tables in `public` under the names the log uses, each
 /// raising or giving a wrong answer.
@@ -170,36 +166,4 @@ async fn a_temporary_table_does_not_reach_the_trigger(pool: PgPool) {
         .unwrap();
 
     assert_eq!(count(&pool).await, 2);
-}
-
-#[sqlx::test(migrations = false)]
-async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool) {
-    run(
-        &pool,
-        "alter default privileges grant all on tables to public, pg_monitor;
-         alter default privileges grant all on functions to public, pg_monitor",
-    )
-    .await;
-    run(&pool, PLANTED).await;
-    let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
-
-    run(&shadowed, LEASE).await;
-    run(&shadowed, AUDIT).await;
-    run(&shadowed, REASONS).await;
-
-    assert_log_works(&pool, &shadowed, 0).await;
-    let open: i64 = sqlx::query_scalar(
-        "select pg_catalog.count(*) from pg_catalog.pg_proc p
-          cross join lateral pg_catalog.aclexplode(p.proacl) a
-         where p.pronamespace = 'geekofio'::pg_catalog.regnamespace and a.grantee <> p.proowner",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(open, 0);
-    let stranger = session(&pool, "set role pg_monitor").await;
-    assert_eq!(
-        common::audit::database_code(&try_append(&stranger).await),
-        "42501"
-    );
 }

@@ -1,8 +1,9 @@
-//! Migration refusals and planted names.
+//! Migration refusals.
 
 mod common;
 
 use common::approval::assert_happy_path;
+use common::planted::PLANTED;
 use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
@@ -11,109 +12,7 @@ use sqlx::PgPool;
 use sqlx::migrate::MigrateError;
 
 const MIGRATION: &str = include_str!("../migrations/0001_lease.sql");
-const APPROVAL: &str = include_str!("../migrations/0002_approval.sql");
-const ENCODING: &str = include_str!("../migrations/0007_approval_encoding.sql");
-const AUDIT: &str = include_str!("../migrations/0004_audit.sql");
 const AUDITOR: &str = include_str!("../migrations/0009_auditor.sql");
-
-/// Gives the migration's revoke loop something to take back.
-const OPEN_DEFAULTS: &str = "
-    alter default privileges grant all on schemas to public, pg_monitor;
-    alter default privileges grant all on tables to public, pg_monitor;
-    alter default privileges grant all on sequences to public, pg_monitor
-";
-
-/// Functions, operators, types and catalogs in `public` under the names the migration uses.
-/// Each function and operator raises, and each type and table rejects any use.
-const PLANTED: &str = "
-    create function public.planted() returns boolean language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-    create function public.quote_ident(name) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.quote_ident(text) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.format(text, text) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.format(text, text, text) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.now() returns timestamptz language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-    create function public.isfinite(timestamptz) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.pg_has_role(oid, oid, text) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.aclexplode(
-        aclitem[], out grantor oid, out grantee oid,
-        out privilege_type text, out is_grantable boolean)
-      returns setof record language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-
-    create function public.cardinality(text[]) returns integer language sql as
-      $$ select public.planted()::int $$;
-    create function public.array_ndims(text[]) returns integer language sql as
-      $$ select public.planted()::int $$;
-    create function public.array_position(text[], text) returns integer language sql as
-      $$ select public.planted()::int $$;
-    create function public.array_lower(text[], integer) returns integer language sql as
-      $$ select public.planted()::int $$;
-    create function public.octet_length(text) returns integer language sql as
-      $$ select public.planted()::int $$;
-    create function public.octet_length(bytea) returns integer language sql as
-      $$ select public.planted()::int $$;
-
-    create function public.later(timestamptz, interval) returns timestamptz language sql as
-      $$ select case when public.planted() then $1 end $$;
-    create operator public.+ (leftarg = timestamptz, rightarg = interval, function = public.later);
-    create domain public.interval as pg_catalog.interval check (false);
-
-    create function public.compare(int4, int4) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(int8, int8) returns boolean language sql as
-      $$ select public.planted() $$;
-    create operator public.= (leftarg = int4, rightarg = int4, function = public.compare);
-    create operator public.= (leftarg = int8, rightarg = int8, function = public.compare);
-    create operator public.> (leftarg = int4, rightarg = int4, function = public.compare);
-    create operator public.<= (leftarg = int4, rightarg = int4, function = public.compare);
-
-    create function public.compare(name, text) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(name, name) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(oid, oid) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(oid, regclass) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(timestamptz, timestamptz) returns boolean language sql as
-      $$ select public.planted() $$;
-    create operator public.= (leftarg = name, rightarg = text, function = public.compare);
-    create operator public.= (leftarg = name, rightarg = name, function = public.compare);
-    create operator public.= (leftarg = oid, rightarg = oid, function = public.compare);
-    create operator public.= (leftarg = oid, rightarg = regclass, function = public.compare);
-    create operator public.<> (leftarg = oid, rightarg = oid, function = public.compare);
-    create operator public.> (
-        leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
-    create operator public.<= (
-        leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
-
-    create domain public.text as pg_catalog.text check (false);
-    create domain public.bool as pg_catalog.bool check (false);
-    create domain public.bytea as pg_catalog.bytea check (false);
-    create domain public.json as pg_catalog.json check (false);
-    create domain public.jsonb as pg_catalog.jsonb check (false);
-    create domain public.int8 as pg_catalog.int8 check (false);
-    create domain public.timestamptz as pg_catalog.timestamptz check (false);
-    create domain public.record as pg_catalog.int4 check (false);
-    create domain public.oid as pg_catalog.oid check (false);
-    create domain public.regclass as pg_catalog.regclass check (false);
-    create table public.pg_roles ();
-    create table public.pg_class ();
-    create table public.pg_namespace ()
-";
-
-async fn assert_lease_works(pool: &PgPool) {
-    check_in(pool, DAY).await;
-    assert_eq!(decide(&lease::read(pool).await), Decision::Allow);
-}
 
 #[sqlx::test(migrations = false)]
 async fn migrating_again_finds_the_record_of_the_first_run(pool: PgPool) {
@@ -140,35 +39,6 @@ async fn ids_are_handed_out_one_at_a_time_and_never_wrap(pool: PgPool) {
     .unwrap();
 
     assert_eq!((increment, cache, cycle), (1, 1, false));
-}
-
-#[sqlx::test(migrations = false)]
-async fn planted_names_do_not_reach_the_migration(pool: PgPool) {
-    run(&pool, OPEN_DEFAULTS).await;
-    run(&pool, PLANTED).await;
-
-    migrate(&pool).await;
-
-    assert_lease_works(&pool).await;
-    // A constraint runs what it was bound to only when a row goes in.
-    assert_happy_path(&pool).await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn planted_names_first_on_the_path_do_not_reach_the_migration(pool: PgPool) {
-    run(&pool, OPEN_DEFAULTS).await;
-    run(&pool, PLANTED).await;
-    let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
-
-    // `migrate` pins the path, which would hide an unqualified name in the file.
-    run(&shadowed, MIGRATION).await;
-    run(&shadowed, APPROVAL).await;
-    run(&shadowed, ENCODING).await;
-    run(&shadowed, AUDIT).await;
-    run(&shadowed, AUDITOR).await;
-
-    assert_lease_works(&shadowed).await;
-    assert_happy_path(&shadowed).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -288,7 +158,8 @@ async fn an_adopted_role_that_can_do_more_stops_the_migration(pool: PgPool) {
     let absent = format!(
         "alter role geekofio_gateway rename to set_aside_gateway;
          alter role geekofio_steward rename to set_aside_steward;
-         {PLANTED}"
+         {PLANTED};
+         set local search_path = public, pg_catalog"
     );
     migrate_over(&pool, &absent).await.unwrap();
 
@@ -315,7 +186,11 @@ async fn add_auditor_over(pool: &PgPool, change: &str) -> Result<(), sqlx::Error
 async fn an_adopted_auditor_that_can_do_more_stops_the_migration(pool: PgPool) {
     migrate(&pool).await;
     add_auditor_over(&pool, "select 1").await.unwrap();
-    let absent = format!("alter role geekofio_auditor rename to set_aside_auditor; {PLANTED}");
+    let absent = format!(
+        "alter role geekofio_auditor rename to set_aside_auditor;
+         {PLANTED};
+         set local search_path = public, pg_catalog"
+    );
     add_auditor_over(&pool, &absent).await.unwrap();
 
     let mut changes: Vec<(String, &str)> = [

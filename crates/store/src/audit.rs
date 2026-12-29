@@ -6,9 +6,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use geekofio_audit::{Anchor, AuditError, Entry, Head, Verifier};
 use geekofio_gateway::{ActionRequest, Decision};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgPool};
 
-use crate::{StoreError, context};
+use crate::{StoreError, context, durable};
 use row::Row;
 
 macro_rules! columns {
@@ -17,19 +17,6 @@ macro_rules! columns {
          outcome, reason, detail, previous_hash, hash"
     };
 }
-
-// Under a stricter level the snapshot can predate the lock, and the last entry read is stale.
-const BEGIN: &str = "begin isolation level read committed";
-
-// With `synchronous_commit` off, a crash can lose an entry that was reported as written.
-const DURABLE: &str = "
-    select pg_catalog.set_config('synchronous_commit', 'on', true)
-     where pg_catalog.current_setting('synchronous_commit') operator(pg_catalog.=) 'off'
-";
-
-// Any role can take the lock below, so the wait for it has an end.
-const PATIENCE: &str = "set local lock_timeout = '5s'";
-const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 // Any number will do, as long as nothing else in the database locks it.
 const LOCK: &str = "select pg_catalog.pg_advisory_xact_lock(7450479463790048372)";
@@ -57,9 +44,6 @@ const ALL: &str = concat!(
     columns!(),
     " from geekofio.audit_entry order by sequence"
 );
-
-// Entries appended while the pages are read stay out of sight.
-const BEGIN_PAGES: &str = "begin isolation level repeatable read";
 
 // A cursor returns every row. Paging by sequence would pass over a NULL or a repeated one.
 const DECLARE: &str = concat!(
@@ -102,11 +86,7 @@ pub async fn append(
     write(pool, request, decision)
         .await
         .map_err(|error| match &error {
-            StoreError::Database(sqlx::Error::Database(refusal))
-                if refusal.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
-            {
-                StoreError::Busy
-            }
+            StoreError::Database(refusal) if durable::timed_out(refusal) => StoreError::Busy,
             _ => error,
         })
 }
@@ -116,15 +96,14 @@ async fn write(
     request: &ActionRequest<'_>,
     decision: &Decision,
 ) -> Result<Entry, StoreError> {
-    let mut transaction = pool.begin_with(BEGIN).await?;
-    sqlx::query(DURABLE).execute(&mut *transaction).await?;
-    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
+    // Any role can take the lock below, so the wait for it has an end.
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     sqlx::query(LOCK).execute(&mut *transaction).await?;
     let now: i64 = sqlx::query_scalar(CLOCK)
         .fetch_one(&mut *transaction)
         .await?;
     let now = u64::try_from(now).map_err(|_| StoreError::Time)?;
-    let previous = last(&mut *transaction).await?;
+    let previous = last(&mut transaction).await?;
     let now = previous
         .as_ref()
         .map_or(now, |previous| now.max(previous.time_micros));
@@ -134,7 +113,7 @@ async fn write(
     let entry = Entry::record(previous.as_ref(), now, request, decision)?;
 
     // A row that does not read back as the entry rolls back.
-    let stored = insert(&mut *transaction, &entry).await?;
+    let stored = insert(&mut transaction, &entry).await?;
     if stored != entry {
         return Err(StoreError::NotStored {
             sequence: entry.sequence,
@@ -185,7 +164,8 @@ pub async fn verify_from(pool: &PgPool, anchored: &Anchor) -> Result<Head, Store
 /// [`verify_from`] for heads taken at several times, oldest first.
 pub async fn verify_from_all(pool: &PgPool, anchored: &[Anchor]) -> Result<Head, StoreError> {
     let mut verifier = Verifier::with_anchors(anchored)?;
-    let mut transaction = pool.begin_with(BEGIN_PAGES).await?;
+    // Entries appended while the pages are read stay out of sight.
+    let mut transaction = durable::snapshot(pool).await?;
     sqlx::query(DECLARE).execute(&mut *transaction).await?;
     loop {
         let page = sqlx::query_as::<_, Row>(PAGE)
@@ -203,9 +183,9 @@ pub async fn verify_from_all(pool: &PgPool, anchored: &[Anchor]) -> Result<Head,
     Ok(verifier.finish()?)
 }
 
-async fn last(executor: impl PgExecutor<'_>) -> Result<Option<Entry>, StoreError> {
+async fn last(transaction: &mut PgConnection) -> Result<Option<Entry>, StoreError> {
     let row = sqlx::query_as::<_, Row>(LAST)
-        .fetch_optional(executor)
+        .fetch_optional(&mut *transaction)
         .await?;
     row.map(|row| intact(row.entry()?)).transpose()
 }
@@ -221,7 +201,7 @@ fn intact(entry: Entry) -> Result<Entry, StoreError> {
     Ok(entry)
 }
 
-async fn insert(executor: impl PgExecutor<'_>, entry: &Entry) -> Result<Entry, StoreError> {
+async fn insert(transaction: &mut PgConnection, entry: &Entry) -> Result<Entry, StoreError> {
     let unstorable = |_| StoreError::Unstorable {
         sequence: entry.sequence,
     };
@@ -238,7 +218,7 @@ async fn insert(executor: impl PgExecutor<'_>, entry: &Entry) -> Result<Entry, S
         .bind(detail)
         .bind(entry.previous_hash.as_slice())
         .bind(entry.hash.as_slice())
-        .fetch_one(executor)
+        .fetch_one(&mut *transaction)
         .await?
         .entry()
 }

@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use agent::{tomorrow, uid};
 use books::{cents, register};
+use common::approval::{answer, claim, file, publish};
+use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
+use geekofio_store::approval::Claim;
 use geekofio_store::{agents, ledger};
 use sqlx::PgPool;
 
@@ -40,12 +43,20 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.agent_activation
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_retirement
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_request
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_decision
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.approval_use
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.audit_entry
       for each row execute function public.note()
 ";
 
-/// Every write the lease, the ledger and the agent registry make, and the table each inserts
-/// into. The ledger's agents, `root` and `a`, are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
+/// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
+/// are registered already.
+async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
     check_in(pool, DAY).await;
     ledger::open_account(pool, "root").await.unwrap();
     ledger::open_account(pool, "a").await.unwrap();
@@ -74,6 +85,12 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
         .unwrap();
     agents::activate(pool, &sub).await.unwrap();
     agents::retire(pool, &sub).await.unwrap();
+    let action = publish();
+    let id = file(pool, &action).await;
+    answer(pool, id, true).await;
+    let outcome = claim(pool, id, &action).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    append(pool).await;
     [
         "steward_check_in",
         "ledger_account",
@@ -88,6 +105,10 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 13] {
         "agent",
         "agent_activation",
         "agent_retirement",
+        "approval_request",
+        "approval_decision",
+        "approval_use",
+        "audit_entry",
     ]
 }
 
@@ -147,8 +168,13 @@ async fn writes_run_at_read_committed_in_a_serializable_session(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn writes_keep_a_setting_that_waits_for_less_than_a_replica(pool: PgPool) {
-    settings(pool, "set synchronous_commit = local", "local").await;
+async fn writes_wait_for_a_standby_when_the_session_waits_for_this_disk_only(pool: PgPool) {
+    settings(pool, "set synchronous_commit = local", "on").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn writes_wait_for_a_flush_when_the_session_waits_for_a_standby_to_write(pool: PgPool) {
+    settings(pool, "set synchronous_commit = remote_write", "on").await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -187,6 +213,24 @@ async fn migration_settings(pool: PgPool, setup: &'static str) -> Vec<(String, S
 async fn a_migration_waits_for_the_disk_when_the_session_would_not(pool: PgPool) {
     let seen = migration_settings(pool, "set synchronous_commit = off").await;
     assert_eq!(seen, [("on".to_owned(), "session".to_owned())]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migration_raises_a_setting_that_waits_for_less(pool: PgPool) {
+    for setup in [
+        "set synchronous_commit = local",
+        "set synchronous_commit = remote_write",
+    ] {
+        run(
+            &pool,
+            "drop event trigger if exists note; drop function if exists public.note_ddl;
+                    drop table if exists public.seen;
+                    drop schema if exists geekofio, geekofio_migrations cascade",
+        )
+        .await;
+        let seen = migration_settings(pool.clone(), setup).await;
+        assert_eq!(seen, [("on".to_owned(), "session".to_owned())], "{setup}");
+    }
 }
 
 #[sqlx::test(migrations = false)]

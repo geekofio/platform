@@ -35,11 +35,10 @@ pub enum LedgerError {
 
 impl From<sqlx::Error> for LedgerError {
     fn from(error: sqlx::Error) -> Self {
-        let database = error.as_database_error();
-        if database.and_then(|e| e.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) {
+        if durable::timed_out(&error) {
             return Self::Busy;
         }
-        match database.and_then(|e| e.constraint()) {
+        match error.as_database_error().and_then(|e| e.constraint()) {
             Some("ledger_account_balance_not_negative") => Self::WouldOverdraw,
             // Through `open_account`, only a parent with no account breaks this.
             Some("ledger_account_follows_the_registry") => Self::UnknownAccount,
@@ -50,10 +49,6 @@ impl From<sqlx::Error> for LedgerError {
         }
     }
 }
-
-// A cost or a cap waits on the month's total, which an open transaction can hold.
-const PATIENCE: &str = "set local lock_timeout = '5s'";
-const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 /// An amount of at least one cent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,8 +289,8 @@ async fn write_or_give_up(
     pool: &PgPool,
     query: Query<'_, Postgres, PgArguments>,
 ) -> Result<(), LedgerError> {
-    let mut transaction = durable::begin(pool).await?;
-    sqlx::query(PATIENCE).execute(&mut *transaction).await?;
+    // A cost or a cap waits on the month's total, which an open transaction can hold.
+    let transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     finish(transaction, query).await
 }
 

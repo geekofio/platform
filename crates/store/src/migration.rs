@@ -117,7 +117,6 @@ const UNRECORDED: &str = "
 
 // Any role that can connect can hold the lock, so the wait for it has an end.
 const PATIENCE: &str = "set lock_timeout = '30s'";
-const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 // Under a stricter level the second look reuses the first one's snapshot of the catalogs.
 const ISOLATION: &str = "set default_transaction_isolation = 'read committed'";
@@ -167,11 +166,7 @@ async fn prepare(connection: &mut PgConnection) -> Result<(), StoreError> {
 
 fn busy(error: MigrateError) -> StoreError {
     match &error {
-        MigrateError::Execute(sqlx::Error::Database(refusal))
-            if refusal.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
-        {
-            StoreError::MigrationBusy
-        }
+        MigrateError::Execute(refusal) if durable::timed_out(refusal) => StoreError::MigrationBusy,
         _ => error.into(),
     }
 }

@@ -1,4 +1,4 @@
-//! Look-alike tables, functions, operators and types change nothing.
+//! Temporary tables under the registry's names change nothing, and its triggers are pinned.
 
 #[path = "common/agents.rs"]
 mod agent;
@@ -12,70 +12,6 @@ use common::{migrate, session};
 use geekofio_store::agents;
 use geekofio_store::ledger;
 use sqlx::PgPool;
-
-const MIGRATIONS: [&str; 3] = [
-    include_str!("../migrations/0001_lease.sql"),
-    include_str!("../migrations/0003_ledger.sql"),
-    include_str!("../migrations/0005_agents.sql"),
-];
-
-/// Raising functions and operators, and unusable types and catalogs, in `public`.
-const PLANTED: &str = "
-    create function public.planted() returns boolean language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-    create function public.clock_timestamp() returns timestamptz language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-    create function public.current_setting(text) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.set_config(text, text, boolean) returns text language sql as
-      $$ select public.planted()::text $$;
-    create function public.pg_advisory_xact_lock(bigint) returns void language plpgsql as
-      $$ begin raise exception 'a planted name was used'; end $$;
-    create function public.hashtextextended(text, integer) returns bigint language sql as
-      $$ select public.planted()::integer::bigint $$;
-    create function public.pg_has_role(name, text) returns boolean language sql as
-      $$ select true $$;
-    create function public.both(boolean, boolean) returns boolean language sql as
-      $$ select true $$;
-    create aggregate public.bool_and(boolean) (sfunc = public.both, stype = boolean);
-    create aggregate public.bool_or(boolean) (sfunc = public.both, stype = boolean);
-
-    create function public.compare(text, text) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(bigint, bigint) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(bigint, integer) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(integer, integer) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(boolean, boolean) returns boolean language sql as
-      $$ select public.planted() $$;
-    create function public.compare(timestamptz, timestamptz) returns boolean language sql as
-      $$ select public.planted() $$;
-    create operator public.= (leftarg = text, rightarg = text, function = public.compare);
-    create operator public.= (leftarg = bigint, rightarg = bigint, function = public.compare);
-    create operator public.< (leftarg = bigint, rightarg = bigint, function = public.compare);
-    create operator public.< (leftarg = integer, rightarg = integer, function = public.compare);
-    create operator public.= (leftarg = integer, rightarg = integer, function = public.compare);
-    create operator public.= (leftarg = boolean, rightarg = boolean, function = public.compare);
-    create operator public.<= (
-        leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
-    create operator public.> (
-        leftarg = timestamptz, rightarg = timestamptz, function = public.compare);
-    create function public.later(timestamptz, interval) returns timestamptz language sql as
-      $$ select case when public.planted() then $1 end $$;
-    create operator public.+ (leftarg = timestamptz, rightarg = interval, function = public.later);
-    create function public.add(integer, integer) returns integer language sql as
-      $$ select 0 $$;
-    create operator public.+ (leftarg = integer, rightarg = integer, function = public.add);
-
-    create domain public.text as pg_catalog.text check (false);
-    create domain public.int8 as pg_catalog.int8 check (false);
-    create domain public.int4 as pg_catalog.int4 check (false);
-    create domain public.bool as pg_catalog.bool check (false);
-    create domain public.name as pg_catalog.name check (false);
-    create domain public.timestamptz as pg_catalog.timestamptz check (false)
-";
 
 const SHADOW: &str = "
     create temp table agent (
@@ -127,39 +63,6 @@ async fn names_planted_in_a_session_change_nothing(pool: PgPool) {
     ok(&steward, SHADOW).await;
 
     assert_registry_works(&books, &gateway, &steward).await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn planted_names_reach_neither_the_migration_nor_the_statements(pool: PgPool) {
-    ok(
-        &pool,
-        "alter default privileges grant all on tables to public;
-         alter default privileges grant all on sequences to public",
-    )
-    .await;
-    ok(&pool, PLANTED).await;
-    let shadowed = session(&pool, "set search_path = public, pg_catalog").await;
-    // The migrator's own bookkeeping is unqualified, so the files run by themselves.
-    for migration in MIGRATIONS {
-        ok(&shadowed, migration).await;
-    }
-    let gateway = session(
-        &pool,
-        "set role geekofio_gateway; set search_path = public, pg_catalog",
-    )
-    .await;
-    let steward = session(
-        &pool,
-        "set role geekofio_steward; set search_path = public, pg_catalog",
-    )
-    .await;
-    let books = Books {
-        owner: pool,
-        gateway,
-        steward,
-    };
-
-    assert_registry_works(&books, &books.gateway, &books.steward).await;
 }
 
 #[sqlx::test(migrations = false)]
