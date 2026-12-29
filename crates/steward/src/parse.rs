@@ -1,0 +1,283 @@
+//! What the steward types. Each parser accepts one spelling and guesses at nothing.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use geekofio_audit::Head;
+use time::{Date, Month};
+
+/// The charter's lease, 3.5.
+pub(crate) const LONGEST_PERIOD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The most one `fund` moves, the charter's monthly cap on running costs.
+pub(crate) const MOST_CENTS: i64 = 30_000;
+
+const DAY_SECONDS: u64 = 24 * 60 * 60;
+
+fn digits(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Days, hours and minutes, each at most once and in that order.
+pub(crate) fn period(text: &str) -> Result<Duration, String> {
+    const FORM: &str = "write days, hours and minutes, such as 7d, 12h or 1d6h30m";
+    let mut rest = text;
+    let mut seconds: u64 = 0;
+    for (unit, length) in [('d', DAY_SECONDS), ('h', 60 * 60), ('m', 60)] {
+        if let Some((count, after)) = rest.split_once(unit) {
+            let count = digits(count).ok_or(FORM)?;
+            seconds = count
+                .checked_mul(length)
+                .and_then(|part| seconds.checked_add(part))
+                .ok_or("the longest check-in is 7d")?;
+            rest = after;
+        }
+    }
+    if !rest.is_empty() || text.is_empty() {
+        return Err(FORM.to_owned());
+    }
+    let period = Duration::from_secs(seconds);
+    if period.is_zero() {
+        return Err("a check-in of no time is `stop`".to_owned());
+    }
+    if period > LONGEST_PERIOD {
+        return Err("the longest check-in is 7d".to_owned());
+    }
+    Ok(period)
+}
+
+/// Dollars and cents as whole cents.
+pub(crate) fn cents(text: &str) -> Result<i64, String> {
+    const FORM: &str = "write dollars with at most two decimal places, such as 25 or 25.50";
+    const MOST: &str = "one `fund` moves at most 300.00";
+    let (dollars, fraction) = match text.split_once('.') {
+        Some((dollars, fraction)) if (1..=2).contains(&fraction.len()) => (dollars, fraction),
+        Some(_) => return Err(FORM.to_owned()),
+        None => (text, "0"),
+    };
+    if dollars.is_empty() || !dollars.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(FORM.to_owned());
+    }
+    let scale = if fraction.len() == 1 { 10 } else { 1 };
+    let fraction = digits(fraction).ok_or(FORM)? * scale;
+    let cents = dollars
+        .parse::<u64>()
+        .ok()
+        .and_then(|dollars| dollars.checked_mul(100))
+        .and_then(|cents| cents.checked_add(fraction))
+        .and_then(|cents| i64::try_from(cents).ok())
+        .filter(|cents| *cents <= MOST_CENTS)
+        .ok_or(MOST)?;
+    if cents == 0 {
+        return Err("an amount must be at least 0.01".to_owned());
+    }
+    Ok(cents)
+}
+
+/// The moment a YYYY-MM-DD day ends in UTC.
+pub(crate) fn last_day(text: &str) -> Result<SystemTime, String> {
+    const FORM: &str = "write the date as YYYY-MM-DD";
+    let parts: Vec<&str> = text.split('-').collect();
+    let [year, month, day] = parts[..] else {
+        return Err(FORM.to_owned());
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return Err(FORM.to_owned());
+    }
+    let number = |part| digits(part).and_then(|n| u16::try_from(n).ok()).ok_or(FORM);
+    let month = u8::try_from(number(month)?)
+        .ok()
+        .and_then(|month| Month::try_from(month).ok())
+        .ok_or("there is no such date")?;
+    let day = u8::try_from(number(day)?).map_err(|_| FORM)?;
+    let date = Date::from_calendar_date(i32::from(number(year)?), month, day)
+        .map_err(|_| "there is no such date")?;
+    let start = date.midnight().assume_utc().unix_timestamp();
+    let start = u64::try_from(start).map_err(|_| "the date is before 1970")?;
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(start + DAY_SECONDS))
+        .ok_or_else(|| FORM.to_owned())
+}
+
+/// An agent's name, plain enough that no two look alike by accident of encoding.
+pub(crate) fn name(text: &str) -> Result<String, String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    if (1..=64).contains(&text.len()) && text.bytes().all(plain) {
+        Ok(text.to_owned())
+    } else {
+        Err(
+            "give the name alone: ASCII letters, digits, `.`, `_` and `-`, at most 64 of them"
+                .to_owned(),
+        )
+    }
+}
+
+/// A head line as `audit verify` prints it, with or without its newline.
+pub(crate) fn head(text: &str) -> Result<Head, String> {
+    let line = format!("{}\n", text.strip_suffix('\n').unwrap_or(text));
+    Head::from_line(&line).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_period_is_days_hours_and_minutes() {
+        for (text, seconds) in [
+            ("1m", 60),
+            ("90m", 90 * 60),
+            ("1h", 3600),
+            ("12h", 12 * 3600),
+            ("1d", 86_400),
+            ("7d", 7 * 86_400),
+            ("168h", 7 * 86_400),
+            ("1d6h30m", 86_400 + 6 * 3600 + 30 * 60),
+            ("6d23h60m", 7 * 86_400),
+        ] {
+            assert_eq!(period(text), Ok(Duration::from_secs(seconds)), "{text}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_no_period() {
+        for text in [
+            "",
+            "7",
+            "d",
+            "7 d",
+            " 7d",
+            "7d ",
+            "+7d",
+            "-1d",
+            "1.5d",
+            "1s",
+            "1w",
+            "1m1h",
+            "1d1d",
+            "7D",
+            "0m",
+            "0d0h0m",
+            "8d",
+            "7d1m",
+            "169h",
+            "10081m",
+            "99999999999999999999d",
+            "18446744073709551615d",
+            "1d18446744073709551615m",
+        ] {
+            assert!(period(text).is_err(), "{text:?}");
+        }
+        assert!(period("0m").unwrap_err().contains("stop"));
+        assert!(period("8d").unwrap_err().contains("longest"));
+        assert!(period("7 d").unwrap_err().contains("such as"));
+    }
+
+    #[test]
+    fn an_amount_is_exact_cents() {
+        for (text, expected) in [
+            ("0.01", 1),
+            ("0.1", 10),
+            ("1", 100),
+            ("1.5", 150),
+            ("1.05", 105),
+            ("0.29", 29),
+            ("007", 700),
+            ("299.99", 29_999),
+            ("300", 30_000),
+            ("300.00", 30_000),
+        ] {
+            assert_eq!(cents(text), Ok(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_no_amount() {
+        for text in [
+            "",
+            "0",
+            "0.00",
+            "-1",
+            "-0.01",
+            "+1",
+            "1.005",
+            "1.000",
+            "1.",
+            ".5",
+            "1.+5",
+            "1.5.0",
+            "1e2",
+            "1e3",
+            " 1",
+            "1 ",
+            "1,000",
+            "1_000",
+            "$5",
+            "١",
+            "300.01",
+            "301",
+            "92233720368547758.08",
+            "184467440737095516.16",
+            "99999999999999999999",
+        ] {
+            assert!(cents(text).is_err(), "{text:?}");
+        }
+        assert!(cents("300.01").unwrap_err().contains("at most"));
+        assert!(cents("0").unwrap_err().contains("at least"));
+    }
+
+    #[test]
+    fn a_last_day_ends_at_the_next_midnight_utc() {
+        let ends = |seconds| Ok(UNIX_EPOCH + Duration::from_secs(seconds));
+        assert_eq!(last_day("1970-01-01"), ends(86_400));
+        // `date -u -d 2028-03-01 +%s` is 1835481600.
+        assert_eq!(last_day("2028-02-29"), ends(1_835_481_600));
+        for text in [
+            "",
+            "2027-02-29",
+            "2027-13-01",
+            "2027-00-01",
+            "2027-01-00",
+            "2027-01-32",
+            "1969-12-31",
+            "27-01-01",
+            "2027-1-01",
+            "2027-01-1",
+            "2027/01/01",
+            "2027-01-01T00:00",
+            "+027-01-01",
+            "2027-256-01",
+            " 2027-01-01",
+            "02027-01-01",
+            "2027-001-01",
+            "2027-01-001",
+        ] {
+            assert!(last_day(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_plain_ascii() {
+        for text in ["a", "boss", "A.b_c-9", &"a".repeat(64)] {
+            assert_eq!(name(text), Ok(text.to_owned()));
+        }
+        for text in ["", "a b", "a\"", "a\\", "á", "а", "a\n", &"a".repeat(65)] {
+            assert!(name(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_head_line_is_read_with_or_without_its_newline() {
+        let kept = Head {
+            count: 3,
+            hash: [0xab; 32],
+        };
+        let line = kept.to_line();
+        assert_eq!(head(&line), Ok(kept));
+        assert_eq!(head(line.trim_end()), Ok(kept));
+        assert!(head(&format!("{line}\n")).is_err());
+        assert!(head("3").is_err());
+    }
+}

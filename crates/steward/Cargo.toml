@@ -1,0 +1,42 @@
+[package]
+name = "geekofio-steward"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+clap = { version = "4", default-features = false, features = [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
+geekofio-audit = { path = "../audit", version = "0.1.0" }
+geekofio-gateway = { path = "../gateway", version = "0.1.0" }
+geekofio-store = { path = "../store", version = "0.1.0" }
+percent-encoding = "2"
+rustix = { version = "1", features = ["termios"] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+] }
+time = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
+serde_json = "1"
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+] }

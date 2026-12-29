@@ -1,0 +1,235 @@
+//! The approval queue, charter 3.3. A digest is printed only under the whole of what it
+//! covers.
+
+use std::fmt::Write as _;
+
+use geekofio_store::StoreError;
+use geekofio_store::agents::MAX_CHAIN;
+use geekofio_store::approval::{self, Filed, Pending, RequestId};
+use sqlx::PgPool;
+
+use crate::cli::Decision;
+use crate::failure::{Failure, confirmed, unsure};
+use crate::report::Report;
+use crate::text::{SHOWN, escape, printable, say, utc};
+
+// Why a request is not in the pending list.
+const STATE: &str = "
+    select r.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp(), d.approved
+      from geekofio.approval_request r
+      left join geekofio.approval_decision d on d.request_id operator(pg_catalog.=) r.id
+     where r.id operator(pg_catalog.=) $1
+";
+
+fn hex(digest: &[u8; 32]) -> String {
+    digest.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+fn request(out: &mut Report<'_>, entry: &Pending, full: bool) {
+    let limit = (!full).then_some(SHOWN);
+    let (filed, intact) = match entry {
+        Pending::Intact(filed) => (filed, true),
+        Pending::Altered(filed) => (filed, false),
+        Pending::Unreadable(id, error) => {
+            say!(out, "request {}  UNREADABLE", id.0);
+            out.field("error", &escape(&error.to_string()), limit);
+            say!(
+                out,
+                "  It cannot be approved, and no decision can be recorded. It will expire."
+            );
+            return;
+        }
+    };
+    let status = if intact { "intact" } else { "ALTERED" };
+    say!(out, "request {}  {status}", filed.id.0);
+    body(out, filed, limit, intact);
+}
+
+fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool) {
+    say!(out, "  filed     {}", utc(filed.requested_at));
+    say!(out, "  expires   {}", utc(filed.expires_at));
+    let mut cut = false;
+    // A chain has at most `MAX_CHAIN` agents, but a row written by hand can name more.
+    let shown = limit.map_or(filed.chain.len(), |_| MAX_CHAIN);
+    let mut label = "chain";
+    for agent in filed.chain.iter().take(shown) {
+        cut |= out.field(label, &escape(agent), limit);
+        label = "  then";
+    }
+    let left_out = filed.chain.len().saturating_sub(shown);
+    if left_out > 0 {
+        say!(out, "            [cut: {left_out} more agents]");
+        cut = true;
+    }
+    cut |= out.field("action", &escape(&filed.action), limit);
+    cut |= out.field("resource", &escape(&filed.resource), limit);
+    cut |= out.field("context", &printable(&filed.context), limit);
+    again(out, filed);
+    if !intact {
+        say!(
+            out,
+            "  digest    withheld: the fields are not what it was taken of"
+        );
+    } else if cut {
+        say!(
+            out,
+            "  digest    withheld until all of it is shown: show {} --full",
+            filed.id.0
+        );
+    } else {
+        say!(out, "  digest    {}", hex(&filed.digest));
+    }
+    if !intact {
+        say!(
+            out,
+            "  ALTERED: these fields are not what the digest was taken of. It cannot be \
+             approved, and no decision can be recorded. It will expire."
+        );
+    }
+}
+
+/// What the digest under this decides. A long context scrolls the fields above off the screen.
+fn again(out: &mut Report<'_>, filed: &Filed) {
+    let acting = filed.chain.last().map_or("", String::as_str);
+    say!(out, "  again, above the digest:");
+    say!(out, "  request   {}", filed.id.0);
+    repeated(out, "acting", &escape(acting));
+    repeated(out, "action", &escape(&filed.action));
+    repeated(out, "resource", &escape(&filed.resource));
+    let lines = printable(&filed.context).len().div_ceil(out.width());
+    say!(out, "  context   {lines} lines in all");
+}
+
+/// A value in three lines at most, so that all of them fit on one screen. A longer one keeps
+/// its start and its end, either of which can be what tells it from another.
+fn repeated(out: &mut Report<'_>, label: &str, value: &str) {
+    let width = out.width();
+    let cut = value.len().saturating_sub(3 * width);
+    let ends = value
+        .split_at_checked(2 * width)
+        .zip(value.split_at_checked(value.len().saturating_sub(width)));
+    match ends {
+        Some(((head, _), (_, tail))) if cut > 0 => {
+            out.field(label, head, None);
+            say!(out, "            [cut: {cut} more characters]");
+            out.field("", tail, None);
+        }
+        _ => {
+            out.field(label, value, None);
+        }
+    }
+}
+
+fn id_of(entry: &Pending) -> RequestId {
+    match entry {
+        Pending::Intact(filed) | Pending::Altered(filed) => filed.id,
+        Pending::Unreadable(id, _) => *id,
+    }
+}
+
+async fn waiting(pool: &PgPool, id: i64) -> Result<Pending, Failure> {
+    let found = approval::pending(pool)
+        .await?
+        .into_iter()
+        .find(|entry| id_of(entry) == RequestId(id));
+    if let Some(entry) = found {
+        return Ok(entry);
+    }
+    let state: Option<(bool, Option<bool>)> =
+        sqlx::query_as(STATE).bind(id).fetch_optional(pool).await?;
+    Err(Failure::Refused(match state {
+        None => format!("there is no request {id}"),
+        Some((_, Some(true))) => format!("request {id} is already approved"),
+        Some((_, Some(false))) => format!("request {id} is already refused"),
+        Some((true, None)) => format!("request {id} has expired"),
+        Some((false, None)) => format!("request {id} was filed just now: run it again"),
+    }))
+}
+
+pub(crate) async fn list(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
+    out.can_show_a_request()?;
+    let entries = approval::pending(pool).await?;
+    say!(out, "{} waiting", entries.len());
+    for entry in &entries {
+        say!(out);
+        request(out, entry, false);
+    }
+    Ok(())
+}
+
+pub(crate) async fn show(
+    pool: &PgPool,
+    id: i64,
+    full: bool,
+    out: &mut Report<'_>,
+) -> Result<(), Failure> {
+    out.can_show_a_request()?;
+    request(out, &waiting(pool, id).await?, full);
+    Ok(())
+}
+
+pub(crate) async fn decide(
+    pool: &PgPool,
+    decision: &Decision,
+    approved: bool,
+    out: &mut Report<'_>,
+) -> Result<(), Failure> {
+    out.can_show_a_request()?;
+    let id = decision.id;
+    let entry = waiting(pool, id).await?;
+    let filed = match &entry {
+        Pending::Intact(filed) => filed,
+        Pending::Altered(_) => {
+            request(out, &entry, false);
+            return Err(Failure::Refused(format!(
+                "request {id} has been altered: nothing was written"
+            )));
+        }
+        Pending::Unreadable(..) => {
+            request(out, &entry, false);
+            return Err(Failure::Refused(format!(
+                "request {id} cannot be read: nothing was written"
+            )));
+        }
+    };
+    // The whole digest: a prefix can be matched by grinding the context of another request.
+    let digest = hex(&filed.digest);
+    if decision.digest.len() != digest.len() {
+        return Err(Failure::Refused(format!(
+            "give all 64 characters of the digest that `show {id}` prints: nothing was written"
+        )));
+    }
+    if decision.digest != digest {
+        return Err(Failure::Refused(format!(
+            "that is not the digest of request {id}: read it again with `show {id}`. Nothing \
+             was written"
+        )));
+    }
+    let (verb, done) = if approved {
+        ("approve", "approved")
+    } else {
+        ("refuse", "refused")
+    };
+    request(out, &entry, false);
+    say!(out, "{verb} request {id}");
+    confirmed(decision.yes)?;
+    out.sending();
+    approval::decide(pool, filed.id, approved, &filed.digest)
+        .await
+        .map_err(|error| match error {
+            StoreError::ApprovalBusy => error.into(),
+            error => match unsure(error) {
+                Failure::Refused(why) => Failure::Refused(format!(
+                    "request {id} was decided, expired or changed meanwhile: nothing was \
+                     written. {why}"
+                )),
+                failure => failure,
+            },
+        })?;
+    out.written();
+    say!(out, "{done} request {id}, digest {digest}");
+    Ok(())
+}
