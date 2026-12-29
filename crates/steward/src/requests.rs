@@ -28,13 +28,14 @@ fn hex(digest: &[u8; 32]) -> String {
     })
 }
 
-/// Each sum of money in the context, as stored and in dollars.
+/// Each sum of money in the context, in dollars and as stored. The dollars come first, so that
+/// no terminal wraps inside the figure.
 fn sums(filed: &Filed) -> impl Iterator<Item = String> {
     [AMOUNT_MICROS, BUDGET_MICROS]
         .into_iter()
         .filter_map(|name| {
             let micros = *filed.numbers.get(name)?;
-            Some(format!("{name} {micros} millionths is {}", money(micros)))
+            Some(format!("{} is {name} {micros} millionths", money(micros)))
         })
 }
 
