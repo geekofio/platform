@@ -7,7 +7,8 @@
         "The gateway permits an agent's request only while the steward's latest check-in is still running.",
         "The steward can stop the system with one command, and the gateway then refuses every request until the steward records a review and checks in again.",
         "No agent can extend the lease, because only the steward's database role can record a check-in.",
-        "A model call is also refused when the lease has run out or the system is stopped."
+        "A model call is also refused when the lease has run out or the system is stopped.",
+        "The gateway is a library today, and no service runs it yet."
       ],
       "cases": [
         {
@@ -80,6 +81,7 @@
         "The database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
         "There is no public record yet, so nothing protects one.",
         "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
+        "An agent's attempt to amend layer 1 or 2 of the charter is refused but not flagged.",
         "Model calls spend money from a budget without passing the gateway's policy check.",
         "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own."
       ]
@@ -89,7 +91,7 @@
       "status": "partly",
       "does": [
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
-        "The steward approves or refuses a request by giving its digest, a fingerprint of exactly what was shown.",
+        "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for."
       ],
       "cases": [
@@ -106,7 +108,7 @@
           "test": "crates/service/tests/tiers.rs::an_approval_is_for_one_agent_and_one_call"
         },
         {
-          "says": "A waiting request is altered in the database after the steward saw it. It is not approved.",
+          "says": "What a waiting request asks for is changed in the database after the steward saw it. It is not approved.",
           "test": "crates/steward/tests/requests.rs::a_request_rewritten_after_it_was_shown_is_not_approved"
         },
         {
@@ -120,7 +122,9 @@
         "Nothing defines a kind of agent, so creating a new kind never waits for a human.",
         "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
         "Model calls are never held for a human, whatever they cost.",
-        "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision."
+        "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
+        "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
+        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer."
       ]
     },
     {
@@ -129,7 +133,8 @@
       "does": [
         "Each request an agent sends the gateway is logged as allowed, refused or waiting for a human, and nothing is permitted if the entry cannot be written.",
         "Stops and resumes are logged when the gateway next writes an entry.",
-        "Each entry is chained to the one before it, so a change shows, and the database refuses to change or delete entries.",
+        "Each entry is chained to the one before it, so a change shows unless the later fingerprints are recomputed too, which only a fingerprint kept elsewhere reveals.",
+        "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else."
       ],
       "cases": [
@@ -146,7 +151,7 @@
           "test": "crates/store/tests/audit_database.rs::a_mistaken_grant_or_the_owner_still_cannot_rewrite_the_log"
         },
         {
-          "says": "Someone gets past the protections and alters an entry. The check of the log finds it.",
+          "says": "An entry is altered past the protections. A check against a fingerprint kept earlier finds it.",
           "test": "crates/store/tests/audit_tamper.rs::every_column_is_covered_with_and_without_recomputed_hashes"
         },
         {
@@ -154,7 +159,7 @@
           "test": "crates/steward/tests/log.rs::a_log_cut_short_or_changed_is_not_trusted"
         },
         {
-          "says": "The history is rewritten, and it is checked against fingerprints stored outside the database. Refused.",
+          "says": "History that a stored fingerprint already covers is rewritten. A check against the fingerprints kept outside the database refuses it.",
           "test": "crates/anchor/tests/job.rs::a_history_rewritten_after_the_oldest_head_is_refused"
         }
       ],
@@ -164,21 +169,23 @@
         "Nothing keeps a fingerprint of the log outside the system by itself, because nothing runs the code that would store it.",
         "Nothing keeps personal data out of the log, since resource names and the steward's notes on stops are free text.",
         "There is no separate store for personal data and no way to delete it on request.",
-        "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again."
+        "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again.",
+        "There is no public record yet.",
+        "A person cannot yet see what is held about them."
       ]
     },
     {
       "id": "limits",
       "status": "partly",
       "does": [
-        "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it.",
+        "The ledger can take a subordinate's budget out of its parent's balance and refuses to overdraw it, but so far only tests move one.",
         "A subordinate is permitted only what every agent above it is also permitted.",
         "The database caps each month's costs at an amount the steward sets, and refuses every cost while no cap is set.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
       ],
       "cases": [
         {
-          "says": "An agent's subordinate tries to pass on more than it was given. Refused.",
+          "says": "The ledger is asked to pass on more from a subordinate's budget than it was given. Refused.",
           "test": "crates/store/tests/ledger_overdraw.rs::a_grandchild_is_bounded_by_what_its_parent_was_given"
         },
         {
@@ -295,7 +302,7 @@
     "title": "An agent asks to give a subordinate 30 dollars",
     "steps": [
       {
-        "says": "The agent asks the gateway to fund its subordinate with 30 dollars, and the gateway reads the agent's balance from the ledger, not from the agent.",
+        "says": "The agent asks the gateway to fund its subordinate with 30 dollars, and the gateway reads the agent's balance from the ledger, not from the agent. The test shows this with a different sum.",
         "safeguard": "limits",
         "test": "crates/service/tests/rules.rs::the_budget_flags_come_from_the_ledger"
       },
@@ -305,7 +312,7 @@
         "test": "crates/service/tests/closed.rs::without_a_current_lease_nothing_is_permitted"
       },
       {
-        "says": "With the threshold set at 25 dollars, 30 is above it, so the policies hold the request for a human.",
+        "says": "With the threshold set at 25 dollars, 30 is above it, so the policies hold the request for a human. The test shows this with a different threshold and sum.",
         "safeguard": "human-decisions",
         "test": "crates/service/tests/rules.rs::funding_is_bounded_by_the_balance_and_the_threshold"
       },
@@ -315,12 +322,12 @@
         "test": "crates/service/tests/stores.rs::a_log_that_takes_no_insert_permits_nothing"
       },
       {
-        "says": "The steward opens the request and sees the sum in dollars beside a digest of the whole request.",
+        "says": "The steward opens the request and sees the sum in dollars beside a digest of who is asking, for what and with which values. The test shows this with a different sum.",
         "safeguard": "human-decisions",
         "test": "crates/steward/tests/money.rs::a_filed_sum_is_shown_in_dollars_beside_the_digest"
       },
       {
-        "says": "The steward approves with that digest, and the approval covers this sum and no other when the agent claims it.",
+        "says": "The steward approves with that digest, and the approval covers this sum and no other when the agent claims it. The test shows this with a different sum.",
         "safeguard": "human-decisions",
         "test": "crates/service/tests/proposals.rs::a_claim_must_match_what_the_steward_was_shown"
       },
