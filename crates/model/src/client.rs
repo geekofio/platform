@@ -1,0 +1,337 @@
+use std::collections::VecDeque;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use anthropic::credentials::{IdentityToken, SignInError, WorkloadIdentity};
+use anthropic::error::{ApiError, CredentialsError, RequestError};
+use anthropic::types::beta::messages::{BetaMessage, MessageCreateParams};
+use anthropic::{CallError, ClientBuilder};
+use http::{StatusCode, Uri};
+use tracing::instrument::WithSubscriber;
+use tracing::subscriber::NoSubscriber;
+
+use crate::cost::{self, Floor};
+use crate::reply::{self, request_id};
+use crate::transport::{ApiTransport, SENT, overloaded};
+use crate::{
+    Config, ConfigError, IdentityError, IdentitySource, ModelError, Refused, Reply, Request,
+    ServiceTier,
+};
+
+const ORIGIN: &str = "https://api.anthropic.com";
+/// Above this the SDK wants a streamed reply.
+const MAX_UNSTREAMED_TOKENS: u32 = 21_333;
+const MAX_REPLY_BYTES: usize = 33_554_432;
+const FIRST_BACKOFF: Duration = Duration::from_millis(500);
+const MAX_BACKOFF: Duration = Duration::from_secs(8);
+const REMEMBERED_TOKENS: usize = 64;
+
+/// Makes model calls with an access token got by workload identity federation.
+pub struct Client {
+    api: anthropic::Client,
+    config: Config,
+}
+
+/// Which identity tokens have been used, without keeping them.
+#[derive(Default)]
+struct Used {
+    hasher: RandomState,
+    seen: Mutex<VecDeque<u64>>,
+}
+
+impl Used {
+    fn first_time(&self, token: &str) -> bool {
+        let print = self.hasher.hash_one(token);
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.contains(&print) {
+            return false;
+        }
+        seen.truncate(REMEMBERED_TOKENS - 1);
+        seen.push_front(print);
+        true
+    }
+}
+
+fn federation<S: IdentitySource>(config: &Config, source: S) -> WorkloadIdentity {
+    let source = Arc::new(source);
+    let used = Arc::new(Used::default());
+    let token = IdentityToken::from_fn(move || async move {
+        // An AWS reply holds the token, and its SDK can log replies.
+        let token = source
+            .identity_token()
+            .with_subscriber(NoSubscriber::default())
+            .await?
+            .into_secret();
+        if used.first_time(&token) {
+            Ok(token)
+        } else {
+            Err(IdentityError::new("Reused"))
+        }
+    });
+    WorkloadIdentity::builder()
+        .identity_token(token)
+        .federation_rule_id(config.federation_rule_id.clone())
+        .organization_id(config.organization_id.clone())
+        .service_account_id(config.service_account_id.clone())
+        .workspace_id(config.workspace_id.clone())
+        .build()
+}
+
+impl Client {
+    pub fn new(config: Config, source: impl IdentitySource) -> Result<Self, ConfigError> {
+        Self::at(config, source, ORIGIN)
+    }
+
+    /// For tests only: talks to a server on this machine instead of the API.
+    #[cfg(feature = "insecure-test-hooks")]
+    pub fn with_insecure_test_server(
+        config: Config,
+        source: impl IdentitySource,
+        url: &str,
+    ) -> Result<Self, ConfigError> {
+        let loopback = url.parse::<Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("http" | "https"))
+                && matches!(uri.host(), Some("127.0.0.1" | "[::1]" | "localhost"))
+                && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+                && uri.path() == "/"
+        });
+        if !loopback {
+            return Err(ConfigError::NotLoopback);
+        }
+        Self::at(config, source, url)
+    }
+
+    // Built without `from_env`, so no ANTHROPIC_* variable or profile file is read.
+    fn at(config: Config, source: impl IdentitySource, url: &str) -> Result<Self, ConfigError> {
+        config.check()?;
+        let roots = geekofio_fetch::roots(&config.root_certificates)?;
+        let origin: Uri = url.parse().map_err(|_| ConfigError::Build)?;
+        let api = ClientBuilder::new()
+            .base_url(url)
+            .credentials(federation(&config, source))
+            .http_client(ApiTransport::new(origin, roots)?)
+            // The SDK would retry requests that may have been billed, and resend identity tokens.
+            .max_retries(0)
+            .max_redirects(0)
+            // `attempt` holds the one clock.
+            .timeout(None)
+            .max_response_bytes(MAX_REPLY_BYTES)
+            .build()
+            .map_err(|_| ConfigError::Build)?;
+        Ok(Self { api, config })
+    }
+
+    // Everything that refuses a request, so that nothing is sent for one that fails it.
+    fn prepare(&self, request: &Request) -> Result<(MessageCreateParams, Floor), Refused> {
+        let config = &self.config;
+        if !config.models.iter().any(|model| model.id == request.model) {
+            return Err(Refused::UnknownModel);
+        }
+        if request.max_tokens == 0 || request.max_tokens > config.max_output_tokens {
+            return Err(Refused::MaxTokens);
+        }
+        let params = request.params(config)?;
+        let bytes = serde_json::to_vec(&params)
+            .map_err(|_| Refused::Invalid)?
+            .len();
+        if bytes > config.max_request_bytes {
+            return Err(Refused::TooLarge);
+        }
+        let floor = Floor {
+            request_bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
+            max_output: u64::from(request.max_tokens),
+        };
+        Ok((params, floor))
+    }
+
+    /// A bound on what one `complete` of `request` is billed, in millionths of a US dollar. Record
+    /// it for a failure that [`ModelError::may_have_been_billed`] and that carries no cost.
+    ///
+    /// It assumes, and holds only as far as:
+    /// - A prompt token is at least one byte of the request body. A request holds text and earlier
+    ///   replies, never an image or a link that the API expands.
+    /// - The API adds at most 1,000 tokens of its own. Its published tool prompt is under 700.
+    /// - One attempt writes at most `max_tokens`, thinking included.
+    /// - With fallbacks on there are at most two attempts, the second reading the request and what
+    ///   the first wrote. That is the API's default routing today.
+    /// - No token costs more than [`Config::ceiling_price`], or 1.1 times it away from the global
+    ///   standard tier.
+    /// - Retries follow only failures that are not billed, and no server tool can be asked for.
+    ///
+    /// Where it could be low: an earlier reply's thinking is billed from an opaque signature, so
+    /// its tokens are taken to be no more than its bytes without the vendor saying so; a ceiling
+    /// below the price of an unlisted fallback model; a change to the routing or the surcharges.
+    pub fn cost_bound(&self, request: &Request) -> Result<u64, Refused> {
+        let (_, floor) = self.prepare(request)?;
+        let config = &self.config;
+        let list =
+            config.inference_geo == "global" && config.service_tier == ServiceTier::StandardOnly;
+        // The API's default routing goes one model deep.
+        let attempts = if config.fallbacks { 2 } else { 1 };
+        let tenths = if list { 10 } else { 11 };
+        Ok(cost::bound(floor, attempts, config.ceiling_price, tenths))
+    }
+
+    /// Makes one model call. Dropping the future loses the account of a call already sent.
+    pub async fn complete(&self, request: Request) -> Result<Reply, ModelError> {
+        let (params, floor) = self.prepare(&request)?;
+        let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
+
+        // The range bounds the retries, whatever is decided about each one.
+        let mut retries = 0..self.config.max_retries;
+        loop {
+            let error = match self.attempt(params.clone(), stream).await {
+                Ok((message, id)) => {
+                    let id = request_id(id.as_deref());
+                    return reply::read(message, id, &self.config, floor);
+                }
+                Err(error) => error,
+            };
+            let wait = retries
+                .next()
+                .and_then(|taken| self.wait_before_retry(&error, taken));
+            match wait {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => return Err(error),
+            }
+        }
+    }
+
+    // Only failures that are known not to be billed are retried.
+    fn wait_before_retry(&self, error: &ModelError, taken: u32) -> Option<Duration> {
+        let asked = match error {
+            ModelError::RateLimited { retry_after, .. }
+            | ModelError::Overloaded { retry_after, .. } => *retry_after,
+            ModelError::Unreachable => None,
+            _ => return None,
+        };
+        let backoff = FIRST_BACKOFF
+            .saturating_mul(2_u32.saturating_pow(taken))
+            .min(MAX_BACKOFF);
+        let wait = asked.unwrap_or(backoff);
+        (wait <= self.config.request_timeout).then_some(wait)
+    }
+
+    async fn attempt(
+        &self,
+        params: MessageCreateParams,
+        stream: bool,
+    ) -> Result<(BetaMessage, Option<String>), ModelError> {
+        let sent = Arc::new(AtomicBool::new(false));
+        let call = async {
+            let messages = self.api.beta().messages();
+            if !stream {
+                let message = messages
+                    .create(params)
+                    .await
+                    .map_err(|error| Failure::Call(Box::new(error)))?;
+                let id = message.request_id().map(str::to_owned);
+                return Ok((message, id));
+            }
+            let reply = messages
+                .create_stream(params)
+                .accumulate()
+                .await
+                .map_err(|error| Failure::Call(Box::new(error)))?;
+            let id = reply.request_id().map(str::to_owned);
+            match reply.final_message().await {
+                Ok(message) => Ok((message, id)),
+                Err(_) => Err(Failure::Stream(id)),
+            }
+        };
+        // The SDK logs request bodies at trace level, and they hold what the agent wrote.
+        let call = call.with_subscriber(NoSubscriber::default());
+        let outcome = SENT
+            .scope(
+                sent.clone(),
+                tokio::time::timeout(self.config.request_timeout, call),
+            )
+            .await;
+        let sent = sent.load(Ordering::Relaxed);
+        match outcome {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(Failure::Call(error))) => Err(classify(&error, sent)),
+            Ok(Err(Failure::Stream(id))) => Err(ModelError::StreamFailedMayHaveBilled {
+                request_id: request_id(id.as_deref()),
+            }),
+            Err(_) if sent => Err(ModelError::TimedOutMayHaveBilled),
+            Err(_) => Err(ModelError::TimedOut),
+        }
+    }
+}
+
+enum Failure {
+    Call(Box<CallError>),
+    Stream(Option<String>),
+}
+
+fn classify(error: &CallError, sent: bool) -> ModelError {
+    match error {
+        CallError::Api(error) => classify_api(error),
+        CallError::Request(RequestError::Credentials(error)) => classify_token(error),
+        CallError::Decode(error) => ModelError::UndecodableMayHaveBilled {
+            request_id: request_id(error.request_id()),
+        },
+        _ if sent => ModelError::ConnectionLostMayHaveBilled,
+        _ => ModelError::Unreachable,
+    }
+}
+
+fn classify_api(error: &ApiError) -> ModelError {
+    let request_id = request_id(error.request_id());
+    let status = error.status();
+    match status {
+        StatusCode::UNAUTHORIZED => ModelError::Unauthorized { request_id },
+        StatusCode::FORBIDDEN => ModelError::ScopeForbidden { request_id },
+        StatusCode::TOO_MANY_REQUESTS => ModelError::RateLimited {
+            retry_after: error.retry_after(),
+            request_id,
+        },
+        _ if status == overloaded() => ModelError::Overloaded {
+            retry_after: error.retry_after(),
+            request_id,
+        },
+        _ if status.is_server_error() => ModelError::ServerErrorMayHaveBilled {
+            status: status.as_u16(),
+            request_id,
+        },
+        // A success status with an error body: the API had started on the reply.
+        _ if status.is_success() => ModelError::UndecodableMayHaveBilled { request_id },
+        _ => ModelError::Rejected {
+            status: status.as_u16(),
+            request_id,
+        },
+    }
+}
+
+fn classify_token(error: &CredentialsError) -> ModelError {
+    if let Some(identity) = error.downcast_ref::<IdentityError>() {
+        return identity.clone().into();
+    }
+    let request_id = request_id(error.request_id());
+    let status = match error.downcast_ref::<SignInError>() {
+        Some(SignInError::ErrorResponse { status, .. }) => Some(*status),
+        _ => None,
+    };
+    match status {
+        Some(StatusCode::UNAUTHORIZED) => ModelError::ExchangeRefused { request_id },
+        Some(StatusCode::FORBIDDEN) => ModelError::ScopeForbidden { request_id },
+        Some(StatusCode::TOO_MANY_REQUESTS) => ModelError::RateLimited {
+            retry_after: None,
+            request_id,
+        },
+        Some(status) if status == overloaded() => ModelError::Overloaded {
+            retry_after: None,
+            request_id,
+        },
+        _ => ModelError::ExchangeFailed {
+            status: status.map(|status| status.as_u16()),
+            request_id,
+        },
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

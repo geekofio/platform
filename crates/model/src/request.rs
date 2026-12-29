@@ -1,0 +1,152 @@
+use anthropic::types::beta::AnthropicBeta;
+use anthropic::types::beta::messages::{
+    BetaContentBlock, BetaContentBlockParam, BetaEffortLevel, BetaFallbacksParam, BetaMessageParam,
+    BetaOutputConfig, BetaTextBlockParam, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam,
+    BetaToolUnion, MessageCreateParams, MessageCreateServiceTier, MessageCreateSystem,
+};
+use anthropic::{Nullable, types::messages::Model};
+use serde_json::Value;
+
+use crate::{Config, Refused, ServiceTier};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+/// A tool the caller runs. Tools that the API runs cannot be asked for.
+#[derive(Clone)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    /// A JSON schema for an object.
+    pub input_schema: Value,
+}
+
+#[derive(Clone)]
+pub enum UserBlock {
+    Text(String),
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Clone)]
+pub enum Message {
+    User(Vec<UserBlock>),
+    /// The content of an earlier `Reply`, unchanged.
+    Assistant(Vec<BetaContentBlock>),
+}
+
+/// One call. It has no `Debug`, because it holds what an agent wrote.
+#[derive(Clone)]
+pub struct Request {
+    pub model: String,
+    pub system: Option<String>,
+    pub messages: Vec<Message>,
+    pub max_tokens: u32,
+    pub effort: Effort,
+    pub tools: Vec<Tool>,
+}
+
+const MAX_SCHEMA_DEPTH: usize = 32;
+
+// Iterative, because serializing a value nested without bound overflows the stack.
+fn too_deep(value: &Value) -> bool {
+    let mut open = vec![(value, 0)];
+    while let Some((value, depth)) = open.pop() {
+        if depth > MAX_SCHEMA_DEPTH {
+            return true;
+        }
+        match value {
+            Value::Array(items) => open.extend(items.iter().map(|item| (item, depth + 1))),
+            Value::Object(map) => open.extend(map.values().map(|item| (item, depth + 1))),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn tool(tool: &Tool) -> Result<BetaToolUnion, Refused> {
+    if !tool.input_schema.is_object() || too_deep(&tool.input_schema) {
+        return Err(Refused::ToolSchema);
+    }
+    if tool.input_schema.get("type").and_then(Value::as_str) != Some("object") {
+        return Err(Refused::ToolSchema);
+    }
+    let schema = BetaToolInputSchema::try_from(tool.input_schema.clone())
+        .map_err(|_| Refused::ToolSchema)?;
+    let built = BetaTool::new(tool.name.clone(), schema).description(tool.description.clone());
+    Ok(BetaToolUnion::Custom(built))
+}
+
+fn message(message: &Message) -> BetaMessageParam {
+    match message {
+        Message::User(blocks) => BetaMessageParam::user(
+            blocks
+                .iter()
+                .map(|block| match block {
+                    UserBlock::Text(text) => {
+                        BetaContentBlockParam::Text(BetaTextBlockParam::new(text.clone()))
+                    }
+                    UserBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                    } => BetaContentBlockParam::ToolResult(
+                        BetaToolResultBlockParam::new(tool_use_id.clone())
+                            .content(content.clone())
+                            .is_error(*is_error),
+                    ),
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Message::Assistant(blocks) => BetaMessageParam::assistant(
+            blocks
+                .iter()
+                .cloned()
+                .map(BetaContentBlockParam::from)
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
+impl Request {
+    pub(crate) fn params(&self, config: &Config) -> Result<MessageCreateParams, Refused> {
+        let mut params = MessageCreateParams::new(
+            Model::from(self.model.clone()),
+            self.messages.iter().map(message),
+            i64::from(self.max_tokens),
+        );
+        params.system = self.system.clone().map(MessageCreateSystem::Text);
+        let effort = match self.effort {
+            Effort::Low => BetaEffortLevel::Low,
+            Effort::Medium => BetaEffortLevel::Medium,
+            Effort::High => BetaEffortLevel::High,
+            Effort::XHigh => BetaEffortLevel::XHigh,
+            Effort::Max => BetaEffortLevel::Max,
+        };
+        let mut output = BetaOutputConfig::default();
+        output.effort = Nullable::Some(effort);
+        params.output_config = Some(output);
+        if !self.tools.is_empty() {
+            params.tools = Some(self.tools.iter().map(tool).collect::<Result<_, _>>()?);
+        }
+        params.service_tier = Some(match config.service_tier {
+            ServiceTier::StandardOnly => MessageCreateServiceTier::StandardOnly,
+            ServiceTier::Auto => MessageCreateServiceTier::Auto,
+        });
+        params.inference_geo = Nullable::Some(config.inference_geo.clone());
+        if config.fallbacks {
+            params.fallbacks = Nullable::Some(BetaFallbacksParam::Default);
+            params.betas = Some(vec![AnthropicBeta::ServerSideFallback2026_07_01]);
+        }
+        Ok(params)
+    }
+}

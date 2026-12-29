@@ -18,9 +18,20 @@
 #[cfg(all(feature = "insecure-test-hooks", not(debug_assertions)))]
 compile_error!("insecure-test-hooks must not be built into a release");
 
+mod client;
 mod config;
 mod cost;
+mod error;
+mod identity;
+mod reply;
+mod request;
 mod transport;
 
+pub use anthropic;
+pub use client::Client;
 pub use config::{Config, ConfigError, LongPrompt, Model, Prices, ServiceTier};
 pub use cost::{Cost, EstimateReason, Usage};
+pub use error::{ModelError, Refused};
+pub use identity::{IdentityError, IdentitySource, IdentityToken};
+pub use reply::{Reply, StopReason};
+pub use request::{Effort, Message, Request, Tool, UserBlock};
