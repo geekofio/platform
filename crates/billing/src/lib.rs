@@ -20,6 +20,7 @@
 mod refusal;
 mod settler;
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::EntityUid;
@@ -103,10 +104,11 @@ impl Billing {
     /// From then on the request may still be sent, and is charged. A reservation that is being
     /// committed as the future is dropped, or whose answer is lost on the way back, is left
     /// open for a call that was never sent, and counts as spent. The lease is not read after
-    /// the call: the money is spent either way.
+    /// the call: the money is spent either way. It is read again, with the agent and the ledger,
+    /// before each retry the model client makes.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
-        let stop = self.current(agent).await?;
+        let stop = current(&self.pool, agent).await?;
         let bound = self.client.cost_bound(&request)?;
         let amount = i64::try_from(bound)
             .ok()
@@ -133,15 +135,14 @@ impl Billing {
             armed: true,
         };
         // The waits for a connection and for the month's total can be long.
-        let still = self.current(agent).await.and_then(|latest| {
-            // A stop that was recorded and resumed during the wait.
-            if latest == stop {
-                self.ledger_whole()
-            } else {
-                Err(Refusal::Stopped(latest))
-            }
-        });
-        if let Err(refusal) = still {
+        let admission = Admission {
+            pool: self.pool.clone(),
+            client: self.client.clone(),
+            settler: self.settler.clone(),
+            agent: agent.clone(),
+            stop,
+        };
+        if let Err(refusal) = admission.still().await {
             unsent.disarm();
             self.settler.settle(id, bound, nothing()).await;
             return Err(refusal);
@@ -156,7 +157,21 @@ impl Billing {
         // Nothing is awaited between here and the client's first poll, from which on it calls
         // `on_abandoned` if this future is dropped.
         unsent.disarm();
-        let may_retry = || std::future::ready(Ok(()));
+        // The client only carries words back, so the refusal itself is kept here.
+        let refused = Arc::new(Mutex::new(None));
+        let may_retry = {
+            let refused = refused.clone();
+            move || {
+                let (admission, refused) = (admission.clone(), refused.clone());
+                async move {
+                    admission.still().await.map_err(|refusal| {
+                        let reason = refusal.to_string();
+                        *refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+                        reason
+                    })
+                }
+            }
+        };
         let outcome = self.client.complete(request, may_retry, on_abandoned).await;
 
         // Handed over before the next await, so a caller that leaves from here on is charged.
@@ -169,49 +184,88 @@ impl Billing {
                 charged_micro_usd,
                 record,
             }),
-            Err(error) => Err(Refusal::Failed {
-                error,
-                charged_micro_usd,
-                record,
-            }),
+            Err(error) => {
+                let why = refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                Err(match (&error, why) {
+                    (ModelError::RetryRefused { reason, .. }, why) => Refusal::RetryRefused {
+                        // With no refusal of its own, the check panicked or did not answer.
+                        why: Box::new(why.unwrap_or_else(|| Refusal::Unavailable(reason.clone()))),
+                        error,
+                        charged_micro_usd,
+                        record,
+                    },
+                    _ => Refusal::Failed {
+                        error,
+                        charged_micro_usd,
+                        record,
+                    },
+                })
+            }
         }
     }
 
     /// Refuses while this process knows of a cost that is not in the ledger.
     fn ledger_whole(&self) -> Result<(), Refusal> {
-        if self.unwritten().calls > 0 || self.client.unrecorded().calls > 0 {
-            return Err(Refusal::LedgerShort);
-        }
-        Ok(())
+        ledger_whole(&self.settler, &self.client)
     }
+}
 
-    /// Refuses unless the lease is current and the agent and all above it may act. It gives
-    /// the latest stop there has been.
-    async fn current(&self, agent: &EntityUid) -> Result<Option<StopId>, Refusal> {
-        // One connection for both reads, so that no wait for the pool comes between them.
-        let mut connection = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|error| Refusal::Unavailable(error.to_string()))?;
-        let chain = agents::chain(&mut *connection, agent).await?;
-        // The lease is read last, so that a stop committed during the waits above is seen.
-        let lease = lease::read(&mut *connection).await;
-        match lease.state() {
-            LeaseState::Current => {}
-            LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
-                return Err(Refusal::LeaseNotCurrent);
-            }
-            LeaseState::Stopped => return Err(Refusal::Stopped(lease.stop)),
-            LeaseState::Unreadable(error) => {
-                return Err(Refusal::Unavailable(error.to_string()));
-            }
+fn ledger_whole(settler: &Settler, client: &Client) -> Result<(), Refusal> {
+    if settler.unwritten().calls > 0 || client.unrecorded().calls > 0 {
+        return Err(Refusal::LedgerShort);
+    }
+    Ok(())
+}
+
+/// Refuses unless the lease is current and the agent and all above it may act. It gives the
+/// latest stop there has been.
+async fn current(pool: &PgPool, agent: &EntityUid) -> Result<Option<StopId>, Refusal> {
+    // One connection for both reads, so that no wait for the pool comes between them.
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| Refusal::Unavailable(error.to_string()))?;
+    let chain = agents::chain(&mut *connection, agent).await?;
+    // The lease is read last, so that a stop committed during the waits above is seen.
+    let lease = lease::read(&mut *connection).await;
+    match lease.state() {
+        LeaseState::Current => {}
+        LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
+            return Err(Refusal::LeaseNotCurrent);
         }
-        // By the lease's clock, which is the database's, as the chain's expiry is.
-        if lease.now >= chain.valid_until() {
-            return Err(StoreError::AgentExpired(agent.to_string()).into());
+        LeaseState::Stopped => return Err(Refusal::Stopped(lease.stop)),
+        LeaseState::Unreadable(error) => {
+            return Err(Refusal::Unavailable(error.to_string()));
         }
-        Ok(lease.stop)
+    }
+    // By the lease's clock, which is the database's, as the chain's expiry is.
+    if lease.now >= chain.valid_until() {
+        return Err(StoreError::AgentExpired(agent.to_string()).into());
+    }
+    Ok(lease.stop)
+}
+
+/// What a call was let in on, to be read again before each time it is sent.
+#[derive(Clone)]
+struct Admission {
+    pool: PgPool,
+    client: Client,
+    settler: Settler,
+    agent: EntityUid,
+    stop: Option<StopId>,
+}
+
+impl Admission {
+    async fn still(&self) -> Result<(), Refusal> {
+        let latest = current(&self.pool, &self.agent).await?;
+        // A stop that was recorded and resumed since the call was let in.
+        if latest != self.stop {
+            return Err(Refusal::Stopped(latest));
+        }
+        ledger_whole(&self.settler, &self.client)
     }
 }
 
