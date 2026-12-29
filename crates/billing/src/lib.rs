@@ -24,11 +24,11 @@ use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_model::{Abandoned, Client, ModelError, Recorded, Reply, Request};
-use geekofio_store::agents;
 use geekofio_store::lease::{self, LeaseState};
 use geekofio_store::ledger::Micros;
 use geekofio_store::reservation::{self, Charge, ReservationId, Token, Tokens};
 use geekofio_store::stop::StopId;
+use geekofio_store::{StoreError, agents};
 use sqlx::PgPool;
 
 use settler::{Settler, Writer};
@@ -99,11 +99,11 @@ impl Billing {
     /// Reserves the most `request` can cost, sends it, and charges what it did cost. Nothing is
     /// sent unless the reservation is on disk.
     ///
-    /// Dropped before the request is sent, it releases the reservation, and from then on it
-    /// still charges the call. A reservation that is being committed as the future is dropped,
-    /// or whose answer is lost on the way back, is left open for a call that was never sent,
-    /// and counts as spent. The lease is not read after the call: the money is spent either
-    /// way.
+    /// Dropped before the call is handed to the model client, it releases the reservation.
+    /// From then on the request may still be sent, and is charged. A reservation that is being
+    /// committed as the future is dropped, or whose answer is lost on the way back, is left
+    /// open for a call that was never sent, and counts as spent. The lease is not read after
+    /// the call: the money is spent either way.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
         let stop = self.current(agent).await?;
@@ -187,9 +187,15 @@ impl Billing {
     /// Refuses unless the lease is current and the agent and all above it may act. It gives
     /// the latest stop there has been.
     async fn current(&self, agent: &EntityUid) -> Result<Option<StopId>, Refusal> {
-        agents::chain(&self.pool, agent).await?;
-        // The lease is read last, so that a stop committed during the wait above is seen.
-        let lease = lease::read(&self.pool).await;
+        // One connection for both reads, so that no wait for the pool comes between them.
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| Refusal::Unavailable(error.to_string()))?;
+        let chain = agents::chain(&mut *connection, agent).await?;
+        // The lease is read last, so that a stop committed during the waits above is seen.
+        let lease = lease::read(&mut *connection).await;
         match lease.state() {
             LeaseState::Current => {}
             LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
@@ -199,6 +205,10 @@ impl Billing {
             LeaseState::Unreadable(error) => {
                 return Err(Refusal::Unavailable(error.to_string()));
             }
+        }
+        // By the lease's clock, which is the database's, as the chain's expiry is.
+        if lease.now >= chain.valid_until() {
+            return Err(StoreError::AgentExpired(agent.to_string()).into());
         }
         Ok(lease.stop)
     }

@@ -7,7 +7,7 @@ pub mod model;
 
 use std::time::{Duration, SystemTime};
 
-use geekofio_billing::{Billing, Settlement};
+use geekofio_billing::{Billing, Refusal, Settlement};
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_model::{Client, Request};
 use geekofio_store::ledger::{self, Micros};
@@ -199,6 +199,32 @@ pub async fn release_by_hand(owner: &PgPool) {
 /// The amount of each cost in the ledger, summed.
 pub async fn recorded(owner: &PgPool) -> i64 {
     charges(owner).await.1.iter().sum()
+}
+
+pub async fn started(pool: &PgPool) -> (Server, Billing) {
+    prepare(pool).await;
+    let server = Server::start().await;
+    let billing = billing(pool, &server).await;
+    (server, billing)
+}
+
+pub async fn refused(billing: &Billing, agent: &str, request: Request) -> Refusal {
+    billing.ask(&uid(agent), request).await.unwrap_err()
+}
+
+/// Nothing reached the server or the ledger.
+pub async fn assert_untouched(pool: &PgPool, server: &Server) {
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(pool).await, 0);
+    assert_eq!(charges(pool).await, (vec![], vec![]));
+}
+
+/// Nothing is sent, and the reservation that was made is released.
+pub async fn assert_released(pool: &PgPool, server: &Server) {
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(pool).await, 1);
+    assert_eq!(charges(pool).await, (vec![0], vec![]));
+    assert_eq!(spent(pool).await, 0);
 }
 
 /// Holds the month's total, so that no settlement can be written.

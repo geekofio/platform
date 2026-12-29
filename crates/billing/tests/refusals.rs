@@ -8,27 +8,9 @@ use std::time::Duration;
 use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
-use geekofio_model::{Refused, Request};
+use geekofio_model::Refused;
 use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::{PgPool, Postgres, Transaction};
-
-async fn refused(billing: &Billing, agent: &str, request: Request) -> Refusal {
-    billing.ask(&uid(agent), request).await.unwrap_err()
-}
-
-/// Nothing reached the server or the ledger.
-async fn assert_untouched(pool: &PgPool, server: &Server) {
-    assert_eq!(server.requests(), 0);
-    assert_eq!(reservations(pool).await, 0);
-    assert_eq!(charges(pool).await, (vec![], vec![]));
-}
-
-async fn started(pool: &PgPool) -> (Server, Billing) {
-    prepare(pool).await;
-    let server = Server::start().await;
-    let billing = billing(pool, &server).await;
-    (server, billing)
-}
 
 #[sqlx::test(migrations = false)]
 async fn a_lease_that_has_lapsed_refuses(pool: PgPool) {
@@ -299,14 +281,6 @@ async fn overtaken(pool: &PgPool, billing: &Billing, meanwhile: impl AsyncFnOnce
     };
     let (why, ()) = tokio::join!(refused(billing, "worker", ask_for()), changing);
     why
-}
-
-/// Nothing is sent, and the reservation that was made is released.
-async fn assert_released(pool: &PgPool, server: &Server) {
-    assert_eq!(server.requests(), 0);
-    assert_eq!(reservations(pool).await, 1);
-    assert_eq!(charges(pool).await, (vec![0], vec![]));
-    assert_eq!(spent(pool).await, 0);
 }
 
 #[sqlx::test(migrations = false)]
