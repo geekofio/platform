@@ -90,6 +90,7 @@ fn help_exits_0_and_says_where_the_url_comes_from() {
         assert!(out.contains(expected), "{expected} not in {out}");
     }
     assert!(!out.contains('\u{1b}'), "{out:?}");
+    assert!(out.contains("  5  a fault in the tool itself"), "{out}");
 }
 
 #[test]

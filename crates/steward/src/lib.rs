@@ -51,6 +51,8 @@ pub const USAGE: u8 = 2;
 pub const UNTRUSTED: u8 = 3;
 /// A `stop` that may not have stopped anything. Run it again.
 pub const UNCONFIRMED: u8 = 4;
+/// The program panicked. A write it had sent may or may not have happened.
+pub const PANICKED: u8 = 5;
 
 /// What one run of the tool prints and returns.
 #[derive(Debug)]

@@ -24,6 +24,7 @@ use crate::parse;
 ///   3  the database could not be reached or trusted. A write that was being sent may or may
 ///      not have happened, and the message says so: check before running it again.
 ///   4  `stop` only: not confirmed stopped. Run `stop` again, which is harmless.
+///   5  a fault in the tool itself. A write already sent may or may not have happened.
 #[derive(Debug, Parser)]
 #[command(name = "geekofio-steward", verbatim_doc_comment)]
 pub(crate) struct Cli {
