@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::model::{Answer, Server, reply, usage};
 use common::*;
@@ -88,4 +89,19 @@ async fn a_call_above_its_room_and_a_reservation_not_made_are_logged(pool: PgPoo
     let shown = shown.split(';').next().unwrap();
     assert_eq!(shown.len(), token.len(), "{fields}");
     assert!(shown.bytes().all(|b| b.is_ascii_hexdigit()), "{fields}");
+
+    // The pauses between tries grow from 100 ms, so only a few fit into a second and a half.
+    cap(&pool, PLENTY).await;
+    stop_writes(&pool).await;
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))));
+    let billing = billing_with(&pool, &server, AS_GATEWAY, Duration::from_millis(100)).await;
+    billing.ask(&worker, ask_for()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let tries = events
+        .take()
+        .iter()
+        .filter(|(_, fields)| fields.contains("will be tried again"))
+        .count();
+    assert!((3..=6).contains(&tries), "{tries}");
+    allow_writes(&pool).await;
 }

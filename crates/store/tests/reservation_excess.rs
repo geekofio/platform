@@ -175,14 +175,16 @@ async fn two_excesses_of_one_reservation_do_not_add_up(pool: PgPool) {
         .execute(&mut *first)
         .await
         .unwrap();
-    let second = record(&writers, id, 40);
+    // A bare excess takes the lock itself, where a record has it from its settlement.
+    let second = execute(&writers, excess(id.0, "45"));
     let end = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
     };
-    tokio::join!(second, end);
+    let (second, ()) = tokio::join!(second, end);
+    second.unwrap();
 
-    assert_eq!(spent(&books).await, 40);
+    assert_eq!(spent(&books).await, 45);
 }
 
 #[sqlx::test(migrations = false)]
@@ -217,8 +219,6 @@ async fn only_what_is_owed_can_be_charged_as_excess(pool: PgPool) {
     for sql in [
         "insert into geekofio.model_excess (reservation_id, billed_micros, amount_micros)
          values (1, 99, 1)",
-        "insert into geekofio.model_excess (reservation_id, billed_micros, recorded_at)
-         values (1, 99, now())",
         "update geekofio.model_excess set amount_micros = 1",
         "delete from geekofio.model_excess",
         "truncate geekofio.model_excess",

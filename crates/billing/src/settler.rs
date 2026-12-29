@@ -307,16 +307,16 @@ fn run(
         let next = waiting.iter().map(|one| one.due).min();
         let wait = next.map(|due| due.saturating_duration_since(Instant::now()));
         let taken = match wait {
-            Some(wait) if open => jobs.recv_timeout(wait),
-            Some(wait) => {
-                std::thread::sleep(wait);
-                Err(RecvTimeoutError::Timeout)
-            }
+            Some(wait) => jobs.recv_timeout(wait),
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match taken {
             Ok(job) => ledger.attempt(job, FIRST_PAUSE, &mut waiting),
-            Err(RecvTimeoutError::Disconnected) => open = false,
+            // With no one left to hand a job over, the wait is slept out.
+            Err(RecvTimeoutError::Disconnected) => {
+                open = false;
+                std::thread::sleep(wait.unwrap_or_default());
+            }
             Err(RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
@@ -380,6 +380,23 @@ mod tests {
             model: None,
             tokens: None,
         }
+    }
+
+    /// Before any try has been made, while the job is still queued.
+    #[test]
+    fn a_charge_above_its_reservation_counts_from_the_moment_it_is_handed_over() {
+        let (jobs, _queued) = mpsc::channel();
+        let settler = Settler { jobs, ..dead() };
+
+        settler.hand_over(ReservationId(1), 10, charge(10), |_| {});
+        assert_eq!(settler.unwritten(), Unwritten::default());
+        settler.hand_over(ReservationId(2), 10, charge(11), |_| {});
+
+        let unwritten = Unwritten {
+            calls: 1,
+            above_reservation_micro_usd: 1,
+        };
+        assert_eq!(settler.unwritten(), unwritten);
     }
 
     #[test]

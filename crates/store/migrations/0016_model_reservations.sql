@@ -53,7 +53,6 @@ create table geekofio.model_excess (
     cache_read_tokens pg_catalog.int8,
     cache_write_5m_tokens pg_catalog.int8,
     cache_write_1h_tokens pg_catalog.int8,
-    recorded_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp(),
     constraint model_excess_once primary key (reservation_id, billed_micros),
     constraint model_excess_amount_positive check (amount_micros operator(pg_catalog.>) 0),
     constraint model_excess_model_short
@@ -344,7 +343,6 @@ begin
         return null;
     end if;
     new.amount_micros := new.billed_micros::pg_catalog.numeric operator(pg_catalog.-) charged;
-    new.recorded_at := pg_catalog.clock_timestamp();
     return new;
 end
 $$;
