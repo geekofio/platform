@@ -143,8 +143,19 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
     }
     let (code, shown) = on_a_terminal(&url, 39, &line);
     assert_eq!((code, shown.as_str()), (1, ""));
-    for line in [&["pending"][..], &["approve", &id, "--digest", "0"]] {
-        assert_eq!(on_a_terminal(&url, 39, line), (1, String::new()));
+    // With the request's own digest, so that the width is all that stands in the way.
+    let (_, shown, _) = binary(Some(&url), &line);
+    let digest = value(&shown, "  digest    ");
+    for line in [
+        &["pending"][..],
+        &["approve", &id, "--digest", digest],
+        &["refuse", &id, "--digest", digest],
+    ] {
+        assert_eq!(
+            on_a_terminal(&url, 39, line),
+            (1, String::new()),
+            "{line:?}"
+        );
     }
     // A pipe has no width.
     let (_, out, _) = binary(Some(&url), &line);
