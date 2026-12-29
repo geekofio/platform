@@ -4,8 +4,9 @@
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
 use geekofio_store::approval::RequestId;
+use geekofio_store::lease::LeaseReading;
 use geekofio_store::ledger::{self, Account};
-use geekofio_store::{agents, lease};
+use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::Call;
@@ -66,7 +67,7 @@ impl Records<'_> {
                     // call that the lease or the ledger already refuses.
                     let lease = lease::read(self.pool).await;
                     if lease.now >= lease.expires_at {
-                        return Err(DenyReason::LeaseLapsed.into());
+                        return Err(lapsed(&lease).into());
                     }
                 }
                 let (held, flags) = self.budget(actor, *budget_cents).await?;
@@ -140,6 +141,18 @@ impl Records<'_> {
             flag("aboveApprovalBudget", cents > self.approval_threshold_cents),
         ];
         Ok((held, flags))
+    }
+}
+
+/// Why a lease that is not current refuses. A database fault must not read in the log as
+/// the steward letting the lease run out.
+pub(crate) fn lapsed(lease: &LeaseReading) -> DenyReason {
+    match &lease.error {
+        None | Some(StoreError::NoCheckIn) => DenyReason::LeaseLapsed,
+        Some(error) => {
+            let message = error.to_string();
+            DenyReason::LeaseUnreadable { message }
+        }
     }
 }
 

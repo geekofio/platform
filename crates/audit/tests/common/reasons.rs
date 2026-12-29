@@ -39,4 +39,5 @@ pub const ALL: &[ReasonCode] = listed!(
     OverBudget,
     Overtaken,
     Unclaimed,
+    LeaseUnreadable,
 );

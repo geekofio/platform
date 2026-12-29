@@ -111,6 +111,10 @@ pub enum DenyReason {
     Overtaken {
         message: String,
     },
+    /// The lease could not be read, so it was taken as lapsed.
+    LeaseUnreadable {
+        message: String,
+    },
     /// The policies did not refuse the claim, and it gave no approval: either the call
     /// needs none, or the approval queue gave none.
     Unclaimed {

@@ -42,6 +42,7 @@ pub enum ReasonCode {
     OverBudget,
     Overtaken,
     Unclaimed,
+    LeaseUnreadable,
 }
 
 impl ReasonCode {
@@ -75,6 +76,7 @@ impl ReasonCode {
             Self::OverBudget => "over_budget",
             Self::Overtaken => "overtaken",
             Self::Unclaimed => "unclaimed",
+            Self::LeaseUnreadable => "lease_unreadable",
         }
     }
 }
@@ -112,6 +114,7 @@ impl FromStr for ReasonCode {
             "over_budget" => Ok(Self::OverBudget),
             "overtaken" => Ok(Self::Overtaken),
             "unclaimed" => Ok(Self::Unclaimed),
+            "lease_unreadable" => Ok(Self::LeaseUnreadable),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -198,6 +201,7 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
             format!("{cents} cents, the parent holds {held}"),
         ),
         DenyReason::Overtaken { message } => (ReasonCode::Overtaken, message.clone()),
+        DenyReason::LeaseUnreadable { message } => (ReasonCode::LeaseUnreadable, message.clone()),
         DenyReason::Unclaimed { request, why } => {
             (ReasonCode::Unclaimed, format!("request {request}: {why}"))
         }

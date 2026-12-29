@@ -33,8 +33,19 @@ async fn without_a_current_lease_nothing_is_permitted(pool: PgPool) {
     world
         .sql("revoke select on geekofio.steward_check_in from geekofio_gateway")
         .await;
-    let unread = denied(world.call("worker", read_task()).await);
-    assert_eq!(unread, DenyReason::LeaseLapsed);
+    let before = world.count("geekofio.agent").await;
+    // At the first decision, and at the check ahead of a proposal.
+    for call in [read_task(), create("new", 1)] {
+        let unread = denied(world.call("worker", call).await);
+        assert!(
+            matches!(&unread, DenyReason::LeaseUnreadable { message }
+                if message.contains("permission denied")),
+            "{unread:?}"
+        );
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("lease_unreadable"));
+    }
+    assert_eq!(world.count("geekofio.agent").await, before);
     world.finish().await;
 }
 

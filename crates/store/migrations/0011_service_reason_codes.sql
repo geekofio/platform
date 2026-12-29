@@ -11,5 +11,5 @@ alter table geekofio.audit_entry
             'unknown_agent', 'proposed_agent', 'retired_agent', 'expired_agent',
             'registry_unreadable', 'registry_refused', 'ledger_unreadable',
             'foreign_proposal', 'over_budget', 'overtaken',
-            'unclaimed'
+            'unclaimed', 'lease_unreadable'
         ]::pg_catalog.text[]));

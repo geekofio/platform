@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use crate::call::check_length;
 use crate::error::registry;
 use crate::logged::{Logged, Subject, approval_named};
-use crate::request::{Asked, Draft, Records, Stage};
+use crate::request::{Asked, Draft, Records, Stage, lapsed};
 use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
 
 #[derive(Debug, Clone, Copy)]
@@ -230,7 +230,15 @@ impl Gateway {
             reading,
         };
         let decision = match asked.and_then(entities) {
-            Ok((context, entities)) => self.engine.decide(&subject.request(&context, &entities)),
+            Ok((context, entities)) => {
+                match self.engine.decide(&subject.request(&context, &entities)) {
+                    // The same refusal, saying whether the lease was read at all.
+                    Decision::Deny(DenyReason::LeaseLapsed) => {
+                        Decision::Deny(lapsed(&subject.reading))
+                    }
+                    decided => decided,
+                }
+            }
             Err(reason) => Decision::Deny(*reason),
         };
         let decision = match (stage, decision) {

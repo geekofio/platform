@@ -81,6 +81,11 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             ReasonCode::Unclaimed,
             "request 7: what happened",
         ),
+        (
+            DenyReason::LeaseUnreadable { message: text() },
+            ReasonCode::LeaseUnreadable,
+            "what happened",
+        ),
     ] {
         let decision = Decision::Deny(reason);
         let entry = record(None, UNIX_EPOCH, &Context::empty(), &decision).unwrap();
