@@ -69,6 +69,22 @@ async fn a_write_that_never_answers_is_reported_as_unsure(pool: PgPool) {
     assert!(output.err.contains("run `stop` again"), "{output:?}");
 }
 
+#[sqlx::test(migrations = false)]
+async fn only_a_stop_that_never_answers_is_told_to_run_again(pool: PgPool) {
+    migrate(&pool).await;
+    plant(
+        &pool,
+        "steward_check_in",
+        "perform pg_sleep(8); return new;",
+    )
+    .await;
+    let line = ["check-in", "--for", "1d", "--resume", "--yes"];
+    let output = tool_setup(bounded(NEVER, SOON), &pool, &line).await;
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert!(output.err.contains("may or may not"), "{output:?}");
+    assert!(!output.err.contains("`stop`"), "{output:?}");
+}
+
 /// Reading the lease takes forever once it holds more than `rows` check-ins.
 async fn stall_reads_past(pool: &PgPool, rows: u32) {
     let sql = format!(
