@@ -148,6 +148,20 @@ fn message(message: &Message) -> BetaMessageParam {
 }
 
 impl Request {
+    /// The earlier replies whose thinking is sent back.
+    pub(crate) fn replayed_thinking(&self) -> u64 {
+        let thinks = |block: &BetaContentBlock| {
+            matches!(
+                block,
+                BetaContentBlock::Thinking(_) | BetaContentBlock::RedactedThinking(_)
+            )
+        };
+        let replies = self.messages.iter().filter(
+            |message| matches!(message, Message::Assistant(blocks) if blocks.iter().any(thinks)),
+        );
+        u64::try_from(replies.count()).unwrap_or(u64::MAX)
+    }
+
     pub(crate) fn params(&self, config: &Config) -> Result<MessageCreateParams, Refused> {
         check_messages(&self.messages)?;
         let mut params = MessageCreateParams::new(

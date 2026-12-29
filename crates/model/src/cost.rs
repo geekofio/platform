@@ -85,11 +85,12 @@ impl Usage {
     }
 }
 
-/// Stands in for counts the reply got wrong.
+/// What a request says about the most it can be billed.
 #[derive(Clone, Copy)]
 pub(crate) struct Floor {
-    /// A token is at least one byte of the request.
     pub(crate) request_bytes: u64,
+    /// Allowed for the thinking sent back, which is billed at its full length and not its bytes.
+    pub(crate) replayed: u64,
     pub(crate) max_output: u64,
 }
 
@@ -232,7 +233,9 @@ fn prices<'a>(table: &'a [Model], id: &str, usage: &Usage) -> Option<&'a Prices>
 /// The most a call could be billed, for one that returned no figure. Each attempt reads the whole
 /// request and writes `max_output`, and a later one reads what the earlier ones wrote.
 pub(crate) fn bound(floor: Floor, attempts: u64, ceiling: u64, tenths: u128) -> u64 {
-    let prompt = u128::from(floor.request_bytes) + u128::from(HIDDEN_PROMPT_TOKENS);
+    let prompt = u128::from(floor.request_bytes)
+        + u128::from(floor.replayed)
+        + u128::from(HIDDEN_PROMPT_TOKENS);
     let output = u128::from(floor.max_output);
     let attempts = u128::from(attempts);
     let tokens = prompt

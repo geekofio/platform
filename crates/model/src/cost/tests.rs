@@ -41,6 +41,7 @@ const HIGHEST: u64 = 50;
 fn floor() -> Floor {
     Floor {
         request_bytes: 500,
+        replayed: 0,
         max_output: 2_000,
     }
 }
@@ -433,9 +434,15 @@ fn the_bound_counts_the_prompt_and_the_output_of_every_attempt() {
     assert_eq!(bound(floor(), 1, 1, 10), 1);
     let endless = Floor {
         request_bytes: u64::MAX,
+        replayed: u64::MAX,
         max_output: u64::MAX,
     };
     assert_eq!(bound(endless, 2, u64::MAX, 11), u64::MAX);
+    let replayed = Floor {
+        replayed: 7_000,
+        ..floor()
+    };
+    assert_eq!(bound(replayed, 2, 1_000_000, 10), 17_000 + 6_000);
 }
 
 #[test]

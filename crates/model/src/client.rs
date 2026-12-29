@@ -159,6 +159,9 @@ impl Inner {
         }
         let floor = Floor {
             request_bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
+            replayed: request
+                .replayed_thinking()
+                .saturating_mul(u64::from(config.largest_output_tokens)),
             max_output: u64::from(request.max_tokens),
         };
         let list =
@@ -175,20 +178,31 @@ impl Client {
     /// A bound on what one `complete` of `request` is billed, in millionths of a US dollar. Record
     /// it for a failure that [`ModelError::may_have_been_billed`] and that carries no cost.
     ///
+    /// ```text
+    /// prompt = body bytes + 1,000 + thinking replies * largest_output_tokens
+    /// tokens = attempts * (prompt + max_tokens) + (attempts - 1) * max_tokens
+    /// bound  = tokens * ceiling_price * tariff / 1,000,000, rounded up
+    /// ```
+    ///
+    /// `attempts` is 2 with fallbacks on and 1 without. `tariff` is 1.1 when the request asks for
+    /// anything but the global standard tier, and 1 otherwise. A thinking reply is an assistant
+    /// message of the request that holds a thinking or redacted thinking block.
+    ///
     /// It assumes, and holds only as far as:
-    /// - A prompt token is at least one byte of the request body. A request holds text and earlier
-    ///   replies, never an image or a link that the API expands.
+    /// - Apart from thinking, a prompt token is at least one byte of the request body. A request
+    ///   holds text and earlier replies, never an image or a link that the API expands.
+    /// - Thinking sent back is billed at its full length, which its bytes need not show, and no
+    ///   reply's thinking is longer than [`Config::largest_output_tokens`].
     /// - The API adds at most 1,000 tokens of its own. Its published tool prompt is under 700.
     /// - One attempt writes at most `max_tokens`, thinking included.
-    /// - With fallbacks on there are at most two attempts, the second reading the request and what
-    ///   the first wrote. That is the API's default routing today.
-    /// - No token costs more than [`Config::ceiling_price`], or 1.1 times it away from the global
-    ///   standard tier.
+    /// - There are at most two attempts, the second reading the request and what the first wrote.
+    ///   That is the API's default routing today.
+    /// - No token costs more than [`Config::ceiling_price`] before the tariff. Fast mode is never
+    ///   asked for.
     /// - Retries follow only failures that are not billed, and no server tool can be asked for.
     ///
-    /// Where it could be low: an earlier reply's thinking is billed from an opaque signature, so
-    /// its tokens are taken to be no more than its bytes without the vendor saying so; a ceiling
-    /// below the price of an unlisted fallback model; a change to the routing or the surcharges.
+    /// It is low if a ceiling is set below the price of an unlisted fallback model, or the API
+    /// changes its routing or surcharges.
     pub fn cost_bound(&self, request: &Request) -> Result<u64, Refused> {
         Ok(self.inner.prepare(request)?.1)
     }

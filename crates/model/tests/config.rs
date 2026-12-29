@@ -45,6 +45,7 @@ fn a_new_configuration_has_fallbacks_on() {
     assert_eq!(made.request_timeout, std::time::Duration::from_secs(600));
     assert_eq!(made.max_retries, 2);
     assert_eq!(made.max_output_tokens, 16_000);
+    assert_eq!(made.largest_output_tokens, 128_000);
     assert_eq!(made.max_request_bytes, 4_194_304);
     assert_eq!(made.max_reply_bytes, 33_554_432);
     assert_eq!(made.models.len(), 3);
@@ -65,6 +66,12 @@ async fn the_ceiling_covers_every_price_in_the_table() {
         });
     });
     assert!(matches!(long, ConfigError::Ceiling), "{long}");
+    // Equal to the most that may be asked for is enough.
+    let mut equal = config();
+    equal.largest_output_tokens = equal.max_output_tokens;
+    assert!(Client::new(equal, Tokens::default()).is_ok());
+    let small = refused(|c| c.largest_output_tokens = c.max_output_tokens - 1);
+    assert!(matches!(small, ConfigError::LargestOutput), "{small}");
     for factor in [0, 1] {
         let slow = refused(|c| c.fast_mode_factor = factor);
         assert!(matches!(slow, ConfigError::FastMode), "{slow}");

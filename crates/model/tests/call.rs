@@ -163,6 +163,36 @@ async fn an_earlier_reply_may_not_carry_what_the_api_would_expand() {
 }
 
 #[tokio::test]
+async fn the_bound_allows_for_the_thinking_of_each_reply_sent_back() {
+    let server = Server::start().await;
+    let mut config = config();
+    config.fallbacks = false;
+    let client = with(&server, config, Tokens::default());
+    let block = |json: Value| serde_json::from_value::<BetaContentBlock>(json).unwrap();
+    let thought = block(json!({"type": "thinking", "thinking": "", "signature": "s"}));
+    let hidden = block(json!({"type": "redacted_thinking", "data": "d"}));
+    let text = block(json!({"type": "text", "text": "said"}));
+    let again = request("claude-haiku-5-5").messages[0].clone();
+    let mut asked = request("claude-haiku-5-5");
+    for reply in [
+        // Two blocks of one reply are allowed for once.
+        vec![thought, hidden.clone(), text.clone()],
+        vec![hidden],
+        vec![text],
+    ] {
+        asked.messages.push(Message::Assistant(reply));
+        asked.messages.push(again.clone());
+    }
+    let bound = client.cost_bound(&asked).unwrap();
+    client.ask(asked).await.unwrap();
+    let bytes = serde_json::to_vec(&server.messages()[0].body)
+        .unwrap()
+        .len() as u64;
+    let tokens = bytes + 1_000 + 2 * 128_000 + 1_000;
+    assert_eq!(bound, tokens * 20);
+}
+
+#[tokio::test]
 async fn every_effort_is_sent_by_name() {
     let server = Server::start().await;
     let client = client(&server);

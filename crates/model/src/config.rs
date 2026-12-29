@@ -18,6 +18,10 @@ pub struct Config {
     /// Retries of attempts that are known not to be billed: 429, 529 and failures to connect.
     pub max_retries: u32,
     pub max_output_tokens: u32,
+    /// The most output any listed model can write in one reply, at least `max_output_tokens`.
+    /// [`Client::cost_bound`](crate::Client::cost_bound) allows this much for each earlier reply
+    /// whose thinking is sent back.
+    pub largest_output_tokens: u32,
     /// The largest request body, in bytes.
     pub max_request_bytes: usize,
     /// The most that is read of any reply, streamed or not. A reply cut off by it may have been
@@ -99,6 +103,8 @@ pub enum ConfigError {
     ZeroPrice,
     #[error("the ceiling price is below a price in the table")]
     Ceiling,
+    #[error("the largest output is below `max_output_tokens`")]
+    LargestOutput,
     #[error("the fast-mode factor is below 2")]
     FastMode,
     #[error("the test server must be an http or https URL on a loopback address")]
@@ -163,6 +169,7 @@ impl Config {
             request_timeout: Duration::from_secs(600),
             max_retries: 2,
             max_output_tokens: 16_000,
+            largest_output_tokens: 128_000,
             max_request_bytes: 4_194_304,
             max_reply_bytes: 33_554_432,
             models,
@@ -200,6 +207,9 @@ impl Config {
         ];
         if let Some((name, _)) = zeros.iter().find(|(_, zero)| *zero) {
             return Err(ConfigError::Zero(name));
+        }
+        if self.largest_output_tokens < self.max_output_tokens {
+            return Err(ConfigError::LargestOutput);
         }
         if self.fast_mode_factor < 2 {
             return Err(ConfigError::FastMode);

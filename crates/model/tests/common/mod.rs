@@ -318,6 +318,7 @@ pub fn config() -> Config {
         request_timeout: Duration::from_secs(5),
         max_retries: 0,
         max_output_tokens: 64_000,
+        largest_output_tokens: 128_000,
         max_request_bytes: 100_000,
         max_reply_bytes: 100_000,
         models: table(),
