@@ -165,8 +165,48 @@ impl Drop for InFlight {
 
 #[cfg(test)]
 mod tests {
-    use super::charge;
+    use std::sync::{Arc, Mutex};
+
+    use super::{InFlight, Losses, Recorded, charge};
     use crate::{Cost, ModelError, Usage};
+
+    /// A call in flight whose callback lists what it is charged.
+    fn watched() -> (
+        InFlight,
+        tokio::sync::oneshot::Receiver<super::Owed>,
+        Arc<Mutex<Vec<u64>>>,
+    ) {
+        let charged = Arc::new(Mutex::new(Vec::new()));
+        let seen = charged.clone();
+        let on_abandoned = Box::new(move |call: super::Abandoned| {
+            seen.lock().unwrap().push(call.charge_micro_usd);
+            Recorded::durably()
+        });
+        let (flight, result) = InFlight::new(on_abandoned, Losses::default(), "m".into(), 100);
+        (flight, result, charged)
+    }
+
+    // The window a failed send does not see: the caller leaves with the result already sent.
+    #[test]
+    fn a_result_dropped_after_it_was_sent_is_charged_once() {
+        let (flight, result, charged) = watched();
+        flight.finish(Err(ModelError::ConnectionLostMayHaveBilled));
+        assert!(charged.lock().unwrap().is_empty());
+        drop(result);
+        assert_eq!(*charged.lock().unwrap(), [100]);
+    }
+
+    #[test]
+    fn a_result_that_was_taken_is_charged_to_nobody_else() {
+        let (flight, mut result, charged) = watched();
+        flight.finish(Err(ModelError::ConnectionLostMayHaveBilled));
+        let mut owed = result.try_recv().unwrap();
+        let taken = owed.take().unwrap();
+        assert_eq!(taken.unwrap_err(), ModelError::ConnectionLostMayHaveBilled);
+        drop(owed);
+        drop(result);
+        assert!(charged.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn a_known_cost_is_charged_and_an_unknown_one_is_the_bound() {
