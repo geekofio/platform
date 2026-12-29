@@ -243,6 +243,27 @@ fn cache_writes_of_unknown_lifetime_are_an_upper_estimate() {
 }
 
 #[test]
+fn an_entry_of_another_kind_is_counted_by_its_cache_lifetimes_too() {
+    for kind in ["compaction", "advisor_message", "something_new"] {
+        let entry = json!({"type": kind, "model": "large", "input_tokens": 0, "output_tokens": 0,
+            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 4}});
+        let (cost, counted) = of(listed(1, 0, vec![entry]), "large");
+        assert_eq!(
+            cost.upper_estimate,
+            [UnknownIteration, UnknownModel],
+            "{kind}"
+        );
+        assert_eq!(
+            (counted.cache_write_5m, counted.cache_write_1h),
+            (3, 4),
+            "{kind}"
+        );
+        assert_eq!(cost.micro_usd, 8 * HIGHEST, "{kind}");
+    }
+}
+
+#[test]
 fn server_tools_are_flagged_only_when_they_cost_extra() {
     let used = |search: u64, fetch: u64| {
         json!({"input_tokens": 1, "output_tokens": 1,

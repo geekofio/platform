@@ -199,15 +199,7 @@ fn attempts(usage: &BetaUsage, answered: &str, reasons: &mut Reasons) -> Vec<Att
             BetaIterationsUsageItem::FallbackMessage(it) => {
                 attempts.push(attempt!(it, Some(it.model.as_str().to_owned())));
             }
-            BetaIterationsUsageItem::Compaction(it) => {
-                reasons.add(EstimateReason::UnknownIteration);
-                attempts.push(attempt!(it, None));
-            }
-            BetaIterationsUsageItem::AdvisorMessage(it) => {
-                reasons.add(EstimateReason::UnknownIteration);
-                attempts.push(attempt!(it, None));
-            }
-            // A kind this version does not know still says what it used.
+            // Compaction, advice and any newer kind: none is asked for, and each says what it used.
             _ => {
                 reasons.add(EstimateReason::UnknownIteration);
                 attempts.push(Attempt {
@@ -217,7 +209,7 @@ fn attempts(usage: &BetaUsage, answered: &str, reasons: &mut Reasons) -> Vec<Att
                         output: item.output_tokens().unwrap_or(0),
                         cache_read: item.cache_read_input_tokens(),
                         cache_write: item.cache_creation_input_tokens(),
-                        lifetimes: None,
+                        lifetimes: lifetimes(item.cache_creation().as_deref()),
                     }),
                 });
             }
