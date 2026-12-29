@@ -9,7 +9,8 @@ use crate::parse;
 /// The steward's tool for a geekofio instance.
 ///
 /// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
-/// an argument. The login must be allowed to `set role geekofio_steward`.
+/// an argument. The login must be allowed to `set role geekofio_steward`. Its password comes
+/// only from the URL: .pgpass and PGPASSWORD are ignored.
 ///
 /// A database on another machine is reached only with full TLS verification.
 ///
@@ -26,7 +27,7 @@ use crate::parse;
 #[derive(Debug, Parser)]
 #[command(name = "geekofio-steward", verbatim_doc_comment)]
 pub(crate) struct Cli {
-    /// Read the database URL from this file.
+    /// Read the database URL from this file, which only its owner may be able to read.
     #[arg(long, global = true, value_name = "PATH")]
     pub url_file: Option<PathBuf>,
 

@@ -1,6 +1,9 @@
 //! A connection that is the steward's role, or none.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use sqlx::postgres::PgPoolOptions;
@@ -21,12 +24,7 @@ const ROLE: &str = "geekofio_steward";
 // No message here holds the URL, any part of it or an error that might quote it.
 pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<String, Failure> {
     let url = match file {
-        Some(file) => std::fs::read_to_string(file).map_err(|error| {
-            Failure::Usage(format!(
-                "cannot read the file given to --url-file: {}",
-                error.kind()
-            ))
-        })?,
+        Some(file) => private(file)?,
         None => variable
             .ok_or_else(|| Failure::Usage(format!("set {URL_VARIABLE} or use --url-file")))?
             .into_string()
@@ -37,6 +35,25 @@ pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<Str
         return Err(Failure::Usage("the database URL is empty".to_owned()));
     }
     Ok(url.to_owned())
+}
+
+/// The text of a file that holds a password, refused if others can get at it.
+fn private(path: &Path) -> Result<String, Failure> {
+    let unread = |error: std::io::Error| {
+        Failure::Usage(format!(
+            "cannot read the file given to --url-file: {}",
+            error.kind()
+        ))
+    };
+    let mut file = File::open(path).map_err(unread)?;
+    if file.metadata().map_err(unread)?.permissions().mode() & 0o077 != 0 {
+        return Err(Failure::Usage(
+            "the file given to --url-file is open to group or others: chmod 600 it".to_owned(),
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(unread)?;
+    Ok(text)
 }
 
 /// A pool of one connection on which `current_user` is the steward's role. `assume` runs on

@@ -107,6 +107,13 @@ pub(crate) fn options(
         ));
     };
 
+    if password.is_empty() && !this_machine(&host) {
+        return Err(usage(
+            "a database on another machine needs its password in the URL: .pgpass and \
+             PGPASSWORD are not read",
+        ));
+    }
+
     // Each of these replaces what the constructor took from the environment.
     let mut options = PgConnectOptions::new_without_pgpass()
         .port(url.port().unwrap_or(5432))
@@ -158,16 +165,16 @@ mod tests {
     #[test]
     fn another_machine_is_fully_verified() {
         for url in [
-            "postgres://u@db.example/d",
+            "postgres://u:p@db.example/d",
             "postgresql://u:p@192.0.2.1:6000/d?sslmode=verify-full",
-            "postgres://u@[2001:db8::1]/d",
-            "postgres://u@localhost.example/d",
-            "postgres://u@127.1/d",
+            "postgres://u:p@[2001:db8::1]/d",
+            "postgres://u:p@localhost.example/d",
+            "postgres://u:p@127.1/d",
         ] {
             assert_eq!(mode(url), "VerifyFull", "{url}");
         }
         for asked in ["disable", "allow", "prefer", "require", "verify-ca"] {
-            let url = format!("postgres://u@db.example/d?sslmode={asked}");
+            let url = format!("postgres://u:p@db.example/d?sslmode={asked}");
             let why = read(&url).unwrap_err();
             assert!(why.contains("only with sslmode=verify-full"), "{why}");
         }
@@ -186,6 +193,17 @@ mod tests {
             assert_eq!(mode(url), "Prefer", "{url}");
         }
         assert_eq!(mode("postgres://u@localhost/d?sslmode=disable"), "Disable");
+    }
+
+    #[test]
+    fn another_machine_needs_a_password_in_the_url() {
+        for url in ["postgres://u@db.example/d", "postgres://u:@db.example/d"] {
+            let why = read(url).unwrap_err();
+            assert!(why.contains("needs its password in the URL"), "{why}");
+        }
+        for url in ["postgres://u@localhost/d", "postgres://u@%2Ftmp/d"] {
+            assert!(read(url).is_ok(), "{url}");
+        }
     }
 
     #[test]
@@ -241,7 +259,7 @@ mod tests {
                 .map(|failure| failure.report().1)
         };
         let near = "postgres://u@localhost/d";
-        let far = "postgres://u@db.example/d";
+        let far = "postgres://u:p@db.example/d";
         for name in ["PGHOSTADDR", "PGOPTIONS", "PGSSLCERT", "PGSSLKEY"] {
             for url in [near, far] {
                 let why = refused(url, name).unwrap();
@@ -260,12 +278,12 @@ mod tests {
         let why =
             |url, roots: Option<&Path>| options(url, roots, |_| false).unwrap_err().report().1;
         for url in [
-            "postgres://u@db.example/d",
+            "postgres://u:p@db.example/d",
             "postgres://u@localhost/d?sslmode=verify-ca",
         ] {
             assert!(why(url, None).contains("give --root-certificates"));
         }
-        let far = "postgres://u@db.example/d";
+        let far = "postgres://u:p@db.example/d";
         let missing = Path::new("/nonexistent/secret-name");
         let unread = why(far, Some(missing));
         assert!(unread.contains("cannot read the file"), "{unread}");

@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::store::approval::{file, publish, roles};
@@ -270,6 +272,17 @@ async fn the_url_comes_from_the_file_or_the_variable(pool: PgPool) {
     let file = std::env::temp_dir().join(format!("steward-url-{}", std::process::id()));
     let path = file.to_str().unwrap();
     std::fs::write(&file, format!("{}\n", url(&pool))).unwrap();
+    let mode = |mode| std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+    for open in [0o640, 0o604, 0o620, 0o602, 0o610, 0o644] {
+        mode(open);
+        let output = run(args(&["--url-file", path, "status"]), None).await;
+        assert_eq!(output.code, USAGE, "{open:o}: {output:?}");
+        assert!(output.err.contains("open to group or others"), "{output:?}");
+    }
+    mode(0o400);
+    let output = run(args(&["--url-file", path, "status"]), None).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    mode(0o600);
     let named = ["--url-file", path, "status"];
     assert_eq!(run(args(&named), None).await.code, DONE);
     // The file outranks the variable.
