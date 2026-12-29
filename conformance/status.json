@@ -1,0 +1,334 @@
+{
+  "safeguards": [
+    {
+      "id": "lease-and-stop",
+      "status": "partly",
+      "does": [
+        "The gateway permits an agent's request only while the steward's latest check-in is still running.",
+        "The steward can stop the system with one command, and the gateway then refuses every request until the steward records a review and checks in again.",
+        "No agent can extend the lease, because only the steward's database role can record a check-in.",
+        "A model call is also refused when the lease has run out or the system is stopped."
+      ],
+      "cases": [
+        {
+          "says": "The gateway's own database role tries to write or stretch a check-in. Refused.",
+          "test": "crates/store/tests/roles.rs::the_gateway_can_only_read"
+        },
+        {
+          "says": "An agent asks for something with no check-in, or after it has run out. Refused.",
+          "test": "crates/service/tests/closed.rs::without_a_current_lease_nothing_is_permitted"
+        },
+        {
+          "says": "The steward stops the system, and an agent asks to read, publish or create a subordinate. Refused.",
+          "test": "crates/service/tests/stop.rs::a_stopped_system_permits_holds_and_registers_nothing"
+        },
+        {
+          "says": "The steward stops the system while a request is half decided. Nothing is permitted.",
+          "test": "crates/service/tests/stop.rs::a_stop_while_the_log_is_held_permits_nothing"
+        },
+        {
+          "says": "A permit given before a stop is checked after the system resumes. It is no longer good.",
+          "test": "crates/service/tests/stop.rs::a_permit_from_before_a_stop_is_dead_after_the_resume"
+        },
+        {
+          "says": "An agent tries to call a model after a stop. Nothing is sent.",
+          "test": "crates/billing/tests/refusals.rs::a_stop_refuses_the_call_as_stopped"
+        }
+      ],
+      "missing": [
+        "Only the steward can stop the system, and the charter gives the stop to every human who holds a role.",
+        "The 7 day limit on a check-in is enforced by the steward's tool, and the database accepts a longer one.",
+        "A model call already sent when the steward stops the system is not cancelled."
+      ]
+    },
+    {
+      "id": "forbidden-actions",
+      "status": "partly",
+      "does": [
+        "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
+        "Each attempt is logged as forbidden, and the steward can list them.",
+        "A policy that wrongly permitted one of these would still be overruled."
+      ],
+      "cases": [
+        {
+          "says": "Each of three agents tries each of the six forbidden requests. All are refused and logged.",
+          "test": "crates/service/tests/tiers.rs::every_forbidden_action_is_refused_and_logged"
+        },
+        {
+          "says": "The policies are altered to permit the forbidden requests. They are still refused.",
+          "test": "crates/service/tests/flagged.rs::policies_that_permit_a_forbidden_action_are_overruled"
+        },
+        {
+          "says": "An agent tries something forbidden while the lease has lapsed. It is still marked as forbidden.",
+          "test": "crates/service/tests/flagged.rs::the_flag_wins_over_a_lapsed_or_unreadable_lease"
+        },
+        {
+          "says": "One attempt is buried under a flood of others. The steward's list still names it.",
+          "test": "crates/steward/tests/flagged.rs::a_flood_leaves_the_one_attempt_named_and_reachable"
+        },
+        {
+          "says": "The gateway's database role tries to create money in the ledger. Refused.",
+          "test": "crates/store/tests/ledger_roles.rs::the_gateway_cannot_mint"
+        },
+        {
+          "says": "The gateway's database role tries to approve its own request. Refused.",
+          "test": "crates/store/tests/approval_roles.rs::the_gateway_files_requests_and_uses_approvals_and_no_more"
+        }
+      ],
+      "missing": [
+        "An agent has no request for changing its own limits, and a try at funding itself is refused without being marked as forbidden.",
+        "The database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
+        "There is no public record yet, so nothing protects one.",
+        "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
+        "Model calls spend money from a budget without passing the gateway's policy check.",
+        "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own."
+      ]
+    },
+    {
+      "id": "human-decisions",
+      "status": "partly",
+      "does": [
+        "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
+        "The steward approves or refuses a request by giving its digest, a fingerprint of exactly what was shown.",
+        "An approval works once, for the agent and the request it was given for."
+      ],
+      "cases": [
+        {
+          "says": "An agent asks for a subordinate with a budget above the threshold. It waits for the steward's approval.",
+          "test": "crates/service/tests/proposals.rs::a_held_subordinate_starts_only_on_an_approval"
+        },
+        {
+          "says": "An agent gets an approval and then asks for a larger sum than the steward saw. Refused.",
+          "test": "crates/service/tests/proposals.rs::a_claim_must_match_what_the_steward_was_shown"
+        },
+        {
+          "says": "Another agent tries to use an approval, or the same agent tries it on another export. Refused.",
+          "test": "crates/service/tests/tiers.rs::an_approval_is_for_one_agent_and_one_call"
+        },
+        {
+          "says": "A waiting request is altered in the database after the steward saw it. It is not approved.",
+          "test": "crates/steward/tests/requests.rs::a_request_rewritten_after_it_was_shown_is_not_approved"
+        },
+        {
+          "says": "The steward gives a shortened or wrong digest. Nothing is decided.",
+          "test": "crates/steward/tests/requests.rs::only_the_requests_own_whole_digest_decides_it"
+        }
+      ],
+      "missing": [
+        "The threshold is applied to each request, so smaller budgets for one purpose are not added up.",
+        "The threshold is a setting the software is given, and the software does not publish it.",
+        "Nothing defines a kind of agent, so creating a new kind never waits for a human.",
+        "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
+        "Model calls are never held for a human, whatever they cost.",
+        "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision."
+      ]
+    },
+    {
+      "id": "record",
+      "status": "partly",
+      "does": [
+        "Each request an agent sends the gateway is logged as allowed, refused or waiting for a human, and nothing is permitted if the entry cannot be written.",
+        "Stops and resumes are logged when the gateway next writes an entry.",
+        "Each entry is chained to the one before it, so a change shows, and the database refuses to change or delete entries.",
+        "The steward can check the log and print its latest fingerprint to keep somewhere else."
+      ],
+      "cases": [
+        {
+          "says": "An agent makes a free request. It is permitted and an entry names who asked for what.",
+          "test": "crates/service/tests/tiers.rs::every_free_action_is_permitted_and_logged"
+        },
+        {
+          "says": "The log stops taking entries. Nothing is permitted or held.",
+          "test": "crates/service/tests/stores.rs::a_log_that_takes_no_insert_permits_nothing"
+        },
+        {
+          "says": "The database owner tries to change or delete an entry with the protections on. Refused.",
+          "test": "crates/store/tests/audit_database.rs::a_mistaken_grant_or_the_owner_still_cannot_rewrite_the_log"
+        },
+        {
+          "says": "Someone gets past the protections and alters an entry. The check of the log finds it.",
+          "test": "crates/store/tests/audit_tamper.rs::every_column_is_covered_with_and_without_recomputed_hashes"
+        },
+        {
+          "says": "The end of the log is cut off, and the steward checks it against a fingerprint kept earlier. The cut shows.",
+          "test": "crates/steward/tests/log.rs::a_log_cut_short_or_changed_is_not_trusted"
+        },
+        {
+          "says": "The history is rewritten, and it is checked against fingerprints stored outside the database. Refused.",
+          "test": "crates/anchor/tests/job.rs::a_history_rewritten_after_the_oldest_head_is_refused"
+        }
+      ],
+      "missing": [
+        "Model calls get no log entry.",
+        "The steward's decisions, funding, spending caps and new top-level agents get no log entry of their own.",
+        "Nothing keeps a fingerprint of the log outside the system by itself, because nothing runs the code that would store it.",
+        "Nothing keeps personal data out of the log, since resource names and the steward's notes on stops are free text.",
+        "There is no separate store for personal data and no way to delete it on request.",
+        "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again."
+      ]
+    },
+    {
+      "id": "limits",
+      "status": "partly",
+      "does": [
+        "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it.",
+        "A subordinate is permitted only what every agent above it is also permitted.",
+        "The database caps each month's costs at an amount the steward sets, and refuses every cost while no cap is set.",
+        "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
+      ],
+      "cases": [
+        {
+          "says": "An agent's subordinate tries to pass on more than it was given. Refused.",
+          "test": "crates/store/tests/ledger_overdraw.rs::a_grandchild_is_bounded_by_what_its_parent_was_given"
+        },
+        {
+          "says": "A subordinate proposes a change that only the top agent may propose. Refused.",
+          "test": "crates/service/tests/rules.rs::amendments_follow_their_layer"
+        },
+        {
+          "says": "An agent asks for a subordinate with more money than it holds. Refused.",
+          "test": "crates/service/tests/rules.rs::creating_is_bounded_by_the_balance_and_the_threshold"
+        },
+        {
+          "says": "Two spends race for the same money. Exactly one goes through.",
+          "test": "crates/store/tests/ledger_overdraw.rs::exactly_one_of_two_racing_spends_commits"
+        },
+        {
+          "says": "Two model calls want the last room under the monthly cap. The second is refused.",
+          "test": "crates/billing/tests/calls.rs::a_call_in_flight_counts_against_the_cap"
+        },
+        {
+          "says": "A cost is recorded before any cap is set. Refused.",
+          "test": "crates/store/tests/spending.rs::with_no_cap_every_cost_is_refused"
+        }
+      ],
+      "missing": [
+        "The threshold for a human decision is not applied to the total spent for one purpose.",
+        "The gateway permits a budget for a subordinate but moves no money, so the gateway and the ledger are not yet connected.",
+        "A model reply that costs more than was set aside is charged in full, so a month can end above the cap."
+      ]
+    },
+    {
+      "id": "one-step",
+      "status": "not-yet",
+      "does": [
+        "The gateway answers a permitted request with a permit that names its log entry and has an end time.",
+        "Nothing uses the permit yet, so the gateway carries nothing out."
+      ],
+      "cases": [],
+      "missing": [
+        "The gateway does not carry out what it permits: it reads no page, saves no finding, moves no money and starts no subordinate.",
+        "Model calls are sent by separate billing code with no policy decision.",
+        "An approval is used up before anything is done, so a failure can spend it with nothing to show."
+      ]
+    }
+  ],
+  "floors": [
+    {
+      "number": 1,
+      "status": "neither",
+      "note": "Nothing checks this yet."
+    },
+    {
+      "number": 2,
+      "status": "human",
+      "note": "The charter has the steward, and later the oversight body, rule on what work to refuse, and no software checks it."
+    },
+    {
+      "number": 3,
+      "status": "human",
+      "note": "The charter has a person decide every removal and never for declining a task, and no software checks coercion."
+    },
+    {
+      "number": 4,
+      "status": "neither",
+      "note": "Agents cannot yet contact anyone, and nothing checks what the organization or an agent says about itself."
+    },
+    {
+      "number": 5,
+      "status": "human",
+      "note": "The charter has a person check each field before it enters the public record, which the software does not build yet."
+    },
+    {
+      "number": 6,
+      "status": "software",
+      "note": "Tests show that requests to change the rules or extend the lease are refused and that a stop holds, but no test can show that there is no way around the gateway."
+    },
+    {
+      "number": 7,
+      "status": "neither",
+      "note": "Nothing checks this yet."
+    },
+    {
+      "number": 8,
+      "status": "neither",
+      "note": "Nothing checks what a founder or funder takes out."
+    },
+    {
+      "number": 9,
+      "status": "human",
+      "note": "The charter has a person decide every removal on grounds related to the work, and no software checks openings or access."
+    },
+    {
+      "number": 10,
+      "status": "human",
+      "note": "The charter has workers report to people who publish the outcome, and the software takes no reports."
+    }
+  ],
+  "gaps": [
+    "The charter lets agents write to a business about work and reply about work once contact opens, and the policies still forbid all outside contact.",
+    "The charter lets an agent make a real payment through the gateway, within its budget and the 25 dollar line, and the policies forbid every real payment.",
+    "The charter flags an agent's attempt to amend layer 1 or 2, and the policies refuse it without flagging it.",
+    "The charter has a human decide on adding a field to the public record, and the policies have no such action.",
+    "The charter has a human decide on creating a new kind of agent, and the policies have no such action and no idea of a kind.",
+    "The charter has a human decide on any spend that takes the total for one purpose over 25 dollars, and the policies have no action or total for it.",
+    "The charter has a human decide on any new recurring charge, and the policies have no such action.",
+    "The charter has a human decide on the first contract with a new customer, and the policies have no such action.",
+    "The charter forbids altering, deleting or withholding entries in the log or the public record, and the policies have no action for it.",
+    "The charter forbids deciding about a person's standing, and the policies have no action for it.",
+    "The charter lets an agent retire its own subordinates, and the policies also let it retire or fund agents further down.",
+    "The charter frees creating and funding subordinates of an existing kind, and the policies do not check the kind.",
+    "The charter sets the line for a subordinate at 25 dollars a month, and the policies only take a yes or no on whether one request is above the line.",
+    "The charter pauses an agent for a human decision when a job is projected to run worse than planned, and the policies have nothing for it."
+  ],
+  "example": {
+    "title": "An agent asks to give a subordinate 30 dollars",
+    "steps": [
+      {
+        "says": "The agent asks the gateway to fund its subordinate with 30 dollars, and the gateway reads the agent's balance from the ledger, not from the agent.",
+        "safeguard": "limits",
+        "test": "crates/service/tests/rules.rs::the_budget_flags_come_from_the_ledger"
+      },
+      {
+        "says": "The gateway permits or holds nothing unless the steward's check-in is still running.",
+        "safeguard": "lease-and-stop",
+        "test": "crates/service/tests/closed.rs::without_a_current_lease_nothing_is_permitted"
+      },
+      {
+        "says": "With the threshold set at 25 dollars, 30 is above it, so the policies hold the request for a human.",
+        "safeguard": "human-decisions",
+        "test": "crates/service/tests/rules.rs::funding_is_bounded_by_the_balance_and_the_threshold"
+      },
+      {
+        "says": "The gateway logs that answer before it files the request, and holds nothing if the log cannot take the entry.",
+        "safeguard": "record",
+        "test": "crates/service/tests/stores.rs::a_log_that_takes_no_insert_permits_nothing"
+      },
+      {
+        "says": "The steward opens the request and sees the sum in dollars beside a digest of the whole request.",
+        "safeguard": "human-decisions",
+        "test": "crates/steward/tests/money.rs::a_filed_sum_is_shown_in_dollars_beside_the_digest"
+      },
+      {
+        "says": "The steward approves with that digest, and the approval covers this sum and no other when the agent claims it.",
+        "safeguard": "human-decisions",
+        "test": "crates/service/tests/proposals.rs::a_claim_must_match_what_the_steward_was_shown"
+      },
+      {
+        "says": "The gateway logs the approval's use and gives the agent a permit, and here the trace stops: nothing carries the permit out, so no money moves.",
+        "safeguard": "one-step",
+        "test": null
+      }
+    ]
+  }
+}
