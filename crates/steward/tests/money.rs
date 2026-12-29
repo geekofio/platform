@@ -1,4 +1,5 @@
-//! A sum of money reads as dollars wherever the steward decides on it.
+//! A sum of money reads as dollars wherever the steward decides on it, and a refusal to fund
+//! says why.
 
 mod common;
 
@@ -9,6 +10,7 @@ use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_service::{Call, Config, Gateway, Outcome};
+use geekofio_steward::REFUSED;
 use geekofio_store::agents;
 use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
@@ -72,4 +74,35 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         let digest = value(&out, "  digest    ");
         done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
+    migrate(&pool).await;
+    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    // A retirement that lands between the tool's look at the agent and its transfer. The
+    // trigger's name sorts ahead of the ledger's own.
+    run(
+        &pool,
+        "create function public.retire_all() returns trigger
+           language plpgsql security definer as $$
+           begin
+             insert into geekofio.agent_retirement (agent_id) select id from geekofio.agent;
+             return new;
+           end $$;
+         create trigger aaa before insert on geekofio.ledger_transaction
+           for each row execute function public.retire_all()",
+    )
+    .await;
+    let before = rows(&pool).await;
+
+    let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
+
+    assert_eq!(output.code, REFUSED, "{output:?}");
+    assert_eq!(
+        output.err,
+        "the receiving agent or one above it is retired, expired or not yet activated\n"
+    );
+    assert_eq!(rows(&pool).await, before);
 }
