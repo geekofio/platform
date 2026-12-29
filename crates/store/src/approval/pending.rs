@@ -1,7 +1,9 @@
 //! What the steward is shown.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use geekofio_audit::ContextValue;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
@@ -22,6 +24,8 @@ pub struct Filed {
     /// The context written out to be read, from the values the digest covers. Two contexts
     /// never read the same. It holds printable ASCII only: any other character is `\u{..}`.
     pub context: String,
+    /// The context's own whole numbers by name, from the values the digest covers.
+    pub numbers: BTreeMap<String, i64>,
     /// What to hand back to `decide`.
     pub digest: [u8; 32],
 }
@@ -86,6 +90,7 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
         requested_at: time(1)?,
         expires_at: time(2)?,
         context: render(&request.context),
+        numbers: numbers(&request.context),
         chain: request.chain,
         action: request.action,
         resource: request.resource,
@@ -96,4 +101,12 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
     } else {
         Pending::Altered(filed)
     })
+}
+
+fn numbers(context: &BTreeMap<String, ContextValue>) -> BTreeMap<String, i64> {
+    let number = |(name, value): (&String, &ContextValue)| match value {
+        ContextValue::Long(number) => Some((name.clone(), *number)),
+        _ => None,
+    };
+    context.iter().filter_map(number).collect()
 }

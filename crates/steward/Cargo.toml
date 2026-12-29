@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]
+geekofio-service = { path = "../service", version = "0.1.0" }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }

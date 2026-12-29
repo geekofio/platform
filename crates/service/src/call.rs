@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{EntityId, EntityTypeName, EntityUid, RestrictedExpression};
+use geekofio_store::approval::{AMOUNT_MICROS, BUDGET_MICROS};
 
 /// The most bytes in the identifier of a resource that is not an agent.
 pub const MAX_ID_BYTES: usize = 256;
@@ -216,13 +217,13 @@ impl Call {
                 budget_micros,
                 ..
             } => {
-                let mut parameters = vec![long("budgetMicros", *budget_micros)];
+                let mut parameters = vec![long(BUDGET_MICROS, *budget_micros)];
                 parameters
                     .extend(micros(*expires_at).map(|micros| long("expiresAtMicros", micros)));
                 parameters
             }
             Self::FundSubordinate { amount_micros, .. } => {
-                vec![long("amountMicros", *amount_micros)]
+                vec![long(AMOUNT_MICROS, *amount_micros)]
             }
             _ => Vec::new(),
         }

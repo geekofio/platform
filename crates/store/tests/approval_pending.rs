@@ -172,3 +172,15 @@ async fn a_context_that_reads_one_way_and_shows_another_is_not_intact(pool: PgPo
         "{second:?}\n{decided:?}\n{outcome:?}"
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_contexts_own_whole_numbers_are_given_by_name(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = common::session(&pool, AS_GATEWAY).await;
+    file(&gateway, &publish()).await;
+
+    let filed = intact(&pool).await;
+
+    // `window.days` is a number inside a record, and not the context's own.
+    assert_eq!(filed[0].numbers, [("copies".to_owned(), 2)].into());
+}
