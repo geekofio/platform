@@ -46,6 +46,8 @@ pub(crate) enum Command {
     /// The lease, the requests waiting, the audit log and the root agents' balances.
     Status,
     /// Hold the lease for this long from now. A shorter time than what is left shortens it.
+    ///
+    /// --resume and --shorten are judged on the lease as read just before the write.
     CheckIn {
         /// Days, hours and minutes, such as 7d, 12h or 1d6h30m. At most 7d (charter 3.5).
         #[arg(long = "for", value_name = "DURATION", value_parser = parse::period)]

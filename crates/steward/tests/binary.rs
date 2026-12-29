@@ -91,6 +91,9 @@ fn help_exits_0_and_says_where_the_url_comes_from() {
     }
     assert!(!out.contains('\u{1b}'), "{out:?}");
     assert!(out.contains("  5  a fault in the tool itself"), "{out}");
+    let (_, out, _) = binary(None, &["check-in", "--help"]);
+    let judged = "--resume and --shorten are judged on the lease as read just before the write";
+    assert!(out.contains(judged), "{out}");
 }
 
 #[test]
