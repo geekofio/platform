@@ -16,10 +16,10 @@ use common::audit::{append, assert_sound, count, request};
 use common::{DAY, code};
 use geekofio_audit::{ContextValue, Entry, Outcome, ReasonCode};
 use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
-use geekofio_store::approval::{self, Claim, RequestId};
+use geekofio_store::approval::{self, Claim, MAX_WAIT, RequestId};
 use geekofio_store::ledger::{self, Account, LedgerError};
 use geekofio_store::{StoreError, Transaction, agents, audit, stop, transaction};
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 
 /// `org`, with a cap set and money at the top.
 async fn funded(pool: PgPool) -> Books {
@@ -103,6 +103,64 @@ async fn the_entry_and_the_effects_roll_back_together(pool: PgPool) {
     }
     assert_eq!(held(&books, "boss").await, 90);
     assert_eq!(assert_sound(&books.owner).await.count, 1);
+}
+
+/// Whether the registry's lock and the log's are free, asked from a connection of its own.
+/// The caller's runtime is blocked meanwhile, so that nothing it has only queued is sent.
+fn locks_are_free(pool: &PgPool) -> (bool, bool) {
+    const FREE: &str = "
+        select pg_try_advisory_xact_lock(hashtextextended('geekofio.agent', 0)),
+               pg_try_advisory_xact_lock(7450479463790048372)";
+    let options = pool.connect_options();
+    let asked = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut connection = PgConnection::connect_with(&options).await.unwrap();
+            sqlx::query_as(FREE).fetch_one(&mut connection).await
+        })
+    };
+    std::thread::spawn(asked).join().unwrap().unwrap()
+}
+
+/// Dropping a transaction also rolls it back, but only once the runtime gets to it.
+#[sqlx::test(migrations = false)]
+async fn the_locks_are_free_as_soon_as_a_rollback_returns(pool: PgPool) {
+    let books = funded(pool).await;
+    let open = create(&books, "new").await;
+    assert_eq!(locks_are_free(&books.owner), (false, false));
+
+    open.rollback().await.unwrap();
+
+    assert_eq!(locks_are_free(&books.owner), (true, true));
+    assert!(!active(&books, "new").await);
+    assert_eq!(count(&books.owner).await, 0);
+    // The pool's one connection is back, and takes the same writes.
+    let mut open = begin(&books.gateway).await;
+    agents::activate_in(&mut open, &uid("new")).await.unwrap();
+    open.commit().await.unwrap();
+    assert!(active(&books, "new").await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_may_wait_the_longest_wait_and_no_longer(pool: PgPool) {
+    let books = funded(pool).await;
+    let action = publish();
+
+    let mut open = begin(&books.gateway).await;
+    let id = approval::request_in(&mut open, &action.proposal(), MAX_WAIT)
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+    let outcome = claim(&books.gateway, id, &action).await;
+    assert!(matches!(outcome, Claim::Pending), "{outcome:?}");
+
+    let mut open = begin(&books.gateway).await;
+    let longer = MAX_WAIT + Duration::from_micros(1);
+    let filed = approval::request_in(&mut open, &action.proposal(), longer).await;
+    assert!(matches!(filed, Err(StoreError::Wait)), "{filed:?}");
 }
 
 #[sqlx::test(migrations = false)]
