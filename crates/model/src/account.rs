@@ -105,12 +105,15 @@ impl Drop for Owed {
                 lost.calls = lost.calls.saturating_add(1);
                 lost.micro_usd = lost.micro_usd.saturating_add(charged);
                 drop(lost);
-                // Numbers and the model's id only: nothing the call said may be logged.
-                tracing::error!(
-                    micro_usd = charged,
-                    model = %self.model,
-                    "a charge was lost because the callback given it panicked"
-                );
+                // A subscriber that panics here, during an unwind, would end the process.
+                drop(catch_unwind(AssertUnwindSafe(|| {
+                    // Numbers and the model's id only: nothing the call said may be logged.
+                    tracing::error!(
+                        micro_usd = charged,
+                        model = %self.model,
+                        "a charge was lost because the callback given it panicked"
+                    );
+                })));
             }
         }
     }
@@ -253,6 +256,36 @@ mod tests {
             "model=m",
         ];
         assert_eq!(*events.0.lock().unwrap(), [expected]);
+    }
+
+    struct Broken;
+
+    impl Subscriber for Broken {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {
+            panic!("the subscriber is broken");
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    #[test]
+    fn a_subscriber_that_panics_does_not_take_the_drop_with_it() {
+        let losses = Losses::default();
+        let on_abandoned = Box::new(|_| -> Recorded { panic!("the ledger is down") });
+        let (flight, result) = InFlight::new(on_abandoned, losses.clone(), "m".into(), 100);
+        tracing::subscriber::with_default(Broken, || {
+            flight.finish(Err(ModelError::ConnectionLostMayHaveBilled));
+            drop(result);
+        });
+        assert_eq!(losses.lock().unwrap().micro_usd, 100);
     }
 
     // The window a failed send does not see: the caller leaves with the result already sent.
