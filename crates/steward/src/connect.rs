@@ -10,6 +10,7 @@ use sqlx::{Connection, PgConnection, PgPool};
 use crate::Setup;
 use crate::failure::Failure;
 use crate::target;
+use crate::text::escape;
 
 /// The environment variable that holds the database URL.
 pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
@@ -69,7 +70,7 @@ fn unreachable_because(error: &sqlx::Error) -> Failure {
         sqlx::Error::Tls(_) => "TLS failed".to_owned(),
         sqlx::Error::Database(error) => format!(
             "the server refused with SQLSTATE {}",
-            error.code().unwrap_or_default()
+            escape(&error.code().unwrap_or_default())
         ),
         _ => "the connection failed".to_owned(),
     };

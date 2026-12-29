@@ -2,8 +2,11 @@
 
 mod common;
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
 use common::*;
-use geekofio_steward::Output;
+use geekofio_steward::{Output, run};
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// Clears the screen and reverses what follows.
@@ -60,6 +63,30 @@ async fn a_servers_message_about_the_lease_is_escaped(pool: PgPool) {
     for line in [&["status"][..], &["check-in", "--for", "1d"]] {
         assert_escaped(&tool(&pool, line).await);
     }
+}
+
+/// Refuses whoever connects, with an SQLSTATE of its own choosing.
+fn refuses(listener: TcpListener) {
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut length = [0; 4];
+    socket.read_exact(&mut length).unwrap();
+    let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+    socket.read_exact(&mut startup).unwrap();
+    let fields = format!("SFATAL\0VFATAL\0C{HOSTILE}\0Mno\0\0");
+    let length = u32::try_from(fields.len() + 4).unwrap().to_be_bytes();
+    let refusal = [&b"E"[..], &length, fields.as_bytes()].concat();
+    socket.write_all(&refusal).unwrap();
+}
+
+#[tokio::test]
+async fn the_state_a_server_refuses_with_is_escaped() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || refuses(listener));
+    let url = format!("postgres://u@127.0.0.1:{port}/d?sslmode=disable");
+    let output = run(args(&["status"]), Some(url.into())).await;
+    server.join().unwrap();
+    assert_escaped(&output);
 }
 
 /// A type whose name is hostile, which an error about a column of it quotes.
