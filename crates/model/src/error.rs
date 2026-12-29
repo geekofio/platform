@@ -79,6 +79,13 @@ pub enum ModelError {
         usage: Usage,
         request_id: Option<String>,
     },
+    /// No reply is handed out, so that a check and an execution cannot read different arguments.
+    #[error("a tool call's input holds a reserved key; it was billed")]
+    UnsafeToolInput {
+        cost: Cost,
+        usage: Usage,
+        request_id: Option<String>,
+    },
     #[error("the cost does not fit in the ledger's number; the call was billed")]
     CostOverflow,
 }
@@ -93,6 +100,7 @@ impl ModelError {
                 | Self::StreamFailedMayHaveBilled { .. }
                 | Self::UndecodableMayHaveBilled { .. }
                 | Self::Unusable { .. }
+                | Self::UnsafeToolInput { .. }
                 | Self::CostOverflow
         )
     }

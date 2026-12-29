@@ -7,6 +7,7 @@ use anthropic::types::beta::messages::{
 use anthropic::{Nullable, types::messages::Model};
 use serde_json::Value;
 
+use crate::reply::unsafe_call;
 use crate::{Config, Refused, ServiceTier};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +93,9 @@ fn check_messages(messages: &[Message]) -> Result<(), Refused> {
     }
     let foreign = messages.iter().any(|message| match message {
         Message::User(_) => false,
-        Message::Assistant(blocks) => !blocks.iter().all(replayable),
+        Message::Assistant(blocks) => {
+            !blocks.iter().all(replayable) || blocks.iter().any(unsafe_call)
+        }
     });
     if foreign {
         return Err(Refused::Content);

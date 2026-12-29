@@ -1,6 +1,7 @@
 use std::fmt;
 
 use anthropic::types::beta::messages::{BetaContentBlock, BetaMessage, BetaStopReason};
+use serde_json::Value;
 
 use crate::cost::{self, Tariff};
 use crate::{Config, Cost, ModelError, Usage};
@@ -67,25 +68,44 @@ pub(crate) fn request_id(id: Option<&str>) -> Option<String> {
     .map(str::to_owned)
 }
 
-// What a model wrote before handing over to another is not to be run or sent back.
-fn after_fallback(content: Vec<BetaContentBlock>) -> Vec<BetaContentBlock> {
+// Nothing a model wrote before it declined is kept. The block that marks the handover stays,
+// because the API wants it back.
+fn after_fallback(mut content: Vec<BetaContentBlock>) -> Vec<BetaContentBlock> {
     let last = content
         .iter()
         .rposition(|block| matches!(block, BetaContentBlock::Fallback(_)));
-    content
-        .into_iter()
-        .enumerate()
-        .filter(|(index, block)| {
-            last.is_none_or(|last| *index >= last)
-                || !matches!(
-                    block,
-                    BetaContentBlock::ToolUse(_)
-                        | BetaContentBlock::Thinking(_)
-                        | BetaContentBlock::RedactedThinking(_)
-                )
-        })
-        .map(|(_, block)| block)
-        .collect()
+    content.split_off(last.unwrap_or(0))
+}
+
+// serde_json reads an object with one of these keys as something else when a feature that other
+// crates switch on is present.
+const RESERVED_KEYS: [&str; 2] = [
+    "$serde_json::private::RawValue",
+    "$serde_json::private::Number",
+];
+
+// Iterative, because the value is as deep as the model made it.
+fn has_reserved_key(value: &Value) -> bool {
+    let mut open = vec![value];
+    while let Some(value) = open.pop() {
+        match value {
+            Value::Array(items) => open.extend(items),
+            Value::Object(map) => {
+                if map.keys().any(|key| RESERVED_KEYS.contains(&key.as_str())) {
+                    return true;
+                }
+                open.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+// An input that is not an object is also what the SDK makes of a lone number key.
+pub(crate) fn unsafe_call(block: &BetaContentBlock) -> bool {
+    matches!(block, BetaContentBlock::ToolUse(call)
+        if !call.input.is_object() || has_reserved_key(&call.input))
 }
 
 pub(crate) fn read(
@@ -115,6 +135,13 @@ pub(crate) fn read(
     } else {
         after_fallback(message.content)
     };
+    if content.iter().any(unsafe_call) {
+        return Err(ModelError::UnsafeToolInput {
+            cost,
+            usage,
+            request_id,
+        });
+    }
     Ok(Reply {
         content,
         stop_reason: reason,

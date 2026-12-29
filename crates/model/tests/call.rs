@@ -432,6 +432,7 @@ async fn a_fallback_is_priced_attempt_by_attempt_and_its_cut_off_calls_are_dropp
     let call = |id: &str| json!({"type": "tool_use", "id": id, "name": "look", "input": {}});
     said["content"] = json!([
         {"type": "thinking", "thinking": "", "signature": "a"},
+        {"type": "redacted_thinking", "data": "b"},
         call("toolu_cut"),
         {"type": "text", "text": "before"},
         {"type": "fallback", "from": {"model": "claude-opus-5-6"},
@@ -450,5 +451,109 @@ async fn a_fallback_is_priced_attempt_by_attempt_and_its_cut_off_calls_are_dropp
     assert_eq!(reply.usage.input, 900);
     assert_eq!(reply.usage.output, 300);
     let kinds: Vec<&str> = reply.content.iter().map(|block| block.kind()).collect();
-    assert_eq!(kinds, ["text", "fallback", "tool_use"]);
+    assert_eq!(kinds, ["fallback", "tool_use"]);
+}
+
+#[tokio::test]
+async fn a_tool_call_with_a_reserved_key_is_not_handed_out() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let raw = "$serde_json::private::RawValue";
+    let number = "$serde_json::private::Number";
+    for input in [
+        json!({raw: "{\"q\":1}"}),
+        json!({number: "1"}),
+        json!({"a": [{"b": {raw: "1"}}]}),
+        json!({"a": [0, {raw: "1"}]}),
+        json!({"a": {number: "x", "also": 1}}),
+    ] {
+        let mut said = reply("claude-haiku-5-5", usage(10, 2));
+        said["content"] =
+            json!([{"type": "tool_use", "id": "toolu_1", "name": "look", "input": input}]);
+        said["stop_reason"] = json!("tool_use");
+        server.answer(Answer::ok(&said));
+        let error = client
+            .complete(request("claude-haiku-5-5"))
+            .await
+            .unwrap_err();
+        assert!(error.may_have_been_billed());
+        let ModelError::UnsafeToolInput { cost, .. } = error else {
+            panic!("{input}: {error:?}");
+        };
+        assert_eq!(cost.micro_usd, 2);
+
+        // Nor is such a call sent back.
+        let call: BetaContentBlock = serde_json::from_value(said["content"][0].clone()).unwrap();
+        let mut asked = request("claude-haiku-5-5");
+        let last = asked.messages[0].clone();
+        asked.messages.push(Message::Assistant(vec![call]));
+        asked.messages.push(last);
+        let refused = client.complete(asked).await.unwrap_err();
+        assert_eq!(refused, Refused::Content.into(), "{input}");
+    }
+}
+
+// The SDK turns a lone number key into a number as it decodes, so what a check reads and what an
+// execution reads are the same number.
+#[tokio::test]
+async fn a_lone_number_key_reaches_the_caller_only_as_a_number() {
+    let server = Server::start().await;
+    let mut said = reply("claude-haiku-5-5", usage(10, 2));
+    said["content"] = json!([{"type": "tool_use", "id": "toolu_1", "name": "look",
+        "input": {"a": [0, {"$serde_json::private::Number": "1"}]}}]);
+    said["stop_reason"] = json!("tool_use");
+    server.answer(Answer::ok(&said));
+    let reply = client(&server)
+        .complete(request("claude-haiku-5-5"))
+        .await
+        .unwrap();
+    let BetaContentBlock::ToolUse(call) = &reply.content[0] else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(call.input, json!({"a": [0, 1]}));
+    let round_tripped: Value =
+        serde_json::from_str(&serde_json::to_string(&call.input).unwrap()).unwrap();
+    assert_eq!(round_tripped, call.input);
+}
+
+#[tokio::test]
+async fn a_streamed_tool_call_with_a_reserved_key_is_not_handed_out() {
+    let server = Server::start().await;
+    let mut start = reply("claude-haiku-5-5", usage(10, 1));
+    start["content"] = json!([]);
+    start["stop_reason"] = Value::Null;
+    server.answer(Answer::sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": start}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0, "content_block":
+                   {"type": "tool_use", "id": "toolu_1", "name": "look", "input": {}}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0, "delta": {
+                "type": "input_json_delta",
+                "partial_json": "{\"\\u0024serde_json::private::RawValue\": \"1\"}"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                   "usage": {"output_tokens": 2}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]));
+    let mut asked = request("claude-haiku-5-5");
+    asked.max_tokens = 30_000;
+    let error = client(&server).complete(asked).await.unwrap_err();
+    assert!(
+        matches!(error, ModelError::UnsafeToolInput { .. }),
+        "{error:?}"
+    );
 }

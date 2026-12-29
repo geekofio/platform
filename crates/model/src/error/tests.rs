@@ -21,6 +21,7 @@ fn billed(error: &ModelError) -> bool {
         | ModelError::StreamFailedMayHaveBilled { .. }
         | ModelError::UndecodableMayHaveBilled { .. }
         | ModelError::Unusable { .. }
+        | ModelError::UnsafeToolInput { .. }
         | ModelError::CostOverflow => true,
     }
 }
@@ -75,6 +76,11 @@ fn every_failure_says_whether_it_may_have_been_billed() {
             request_id: id.clone(),
         },
         ModelError::Unusable {
+            cost: cost.clone(),
+            usage: Usage::default(),
+            request_id: id.clone(),
+        },
+        ModelError::UnsafeToolInput {
             cost,
             usage: Usage::default(),
             request_id: id,
