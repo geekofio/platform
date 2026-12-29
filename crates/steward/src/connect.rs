@@ -65,15 +65,15 @@ pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Resul
             })
         })
         .connect_lazy_with(options);
+    // `acquire_timeout` bounds the connection and the check of it together.
     let first = tokio::select! {
         biased;
         Some(failure) = refusals.recv() => return Err(failure),
-        first = tokio::time::timeout(setup.connect_timeout, pool.acquire()) => first,
+        first = pool.acquire() => first,
     };
     match first {
-        Ok(Ok(_)) => Ok(pool),
-        Ok(Err(error)) => Err(unreachable_because(&error)),
-        Err(_) => Err(unreachable_because(&sqlx::Error::PoolTimedOut)),
+        Ok(_) => Ok(pool),
+        Err(error) => Err(unreachable_because(&error)),
     }
 }
 
