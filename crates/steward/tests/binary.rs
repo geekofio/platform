@@ -192,6 +192,7 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
     let digest = value(&shown, "  digest    ");
     for line in [
         &["pending"][..],
+        &["flagged"],
         &["approve", &id, "--digest", digest],
         &["refuse", &id, "--digest", digest],
     ] {
@@ -234,6 +235,15 @@ async fn it_reads_and_writes_the_database_in_its_environment(pool: PgPool) {
     assert!(err.contains("add --yes"), "{err}");
     let (code, out, _) = binary(url, &["stop", "--yes"]);
     assert_eq!(code, 0, "{out}");
+    let (code, out, err) = binary(url, &["cap", "set", "-1", "--yes"]);
+    assert_eq!(code, 2, "{out}{err}");
+    let (code, out, err) = binary(url, &["cap", "set", "12.5", "--yes"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let (_, out, _) = binary(url, &["cap", "show"]);
+    assert!(out.contains("spending cap: $12.50"), "{out}");
+    let (code, out, err) = binary(url, &["flagged"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("no attempts to list"), "{out}");
 }
 
 /// Stands in for a server that asks for the password in clear, and returns what it was told.
