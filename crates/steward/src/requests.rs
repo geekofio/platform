@@ -92,16 +92,34 @@ fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool)
 
 /// What the digest under this decides. A long context scrolls the fields above off the screen.
 fn again(out: &mut Report<'_>, filed: &Filed) {
-    // Three lines a value, so that these always fit on one screen.
-    let limit = Some(3 * out.width());
     let acting = filed.chain.last().map_or("", String::as_str);
     say!(out, "  again, above the digest:");
     say!(out, "  request   {}", filed.id.0);
-    out.field("acting", &escape(acting), limit);
-    out.field("action", &escape(&filed.action), limit);
-    out.field("resource", &escape(&filed.resource), limit);
+    repeated(out, "acting", &escape(acting));
+    repeated(out, "action", &escape(&filed.action));
+    repeated(out, "resource", &escape(&filed.resource));
     let lines = printable(&filed.context).len().div_ceil(out.width());
     say!(out, "  context   {lines} lines in all");
+}
+
+/// A value in three lines at most, so that all of them fit on one screen. A longer one keeps
+/// its start and its end, either of which can be what tells it from another.
+fn repeated(out: &mut Report<'_>, label: &str, value: &str) {
+    let width = out.width();
+    let cut = value.len().saturating_sub(3 * width);
+    let ends = value
+        .split_at_checked(2 * width)
+        .zip(value.split_at_checked(value.len().saturating_sub(width)));
+    match ends {
+        Some(((head, _), (_, tail))) if cut > 0 => {
+            out.field(label, head, None);
+            say!(out, "            [cut: {cut} more characters]");
+            out.field("", tail, None);
+        }
+        _ => {
+            out.field(label, value, None);
+        }
+    }
 }
 
 fn id_of(entry: &Pending) -> RequestId {

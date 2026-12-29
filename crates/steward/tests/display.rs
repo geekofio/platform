@@ -205,6 +205,33 @@ async fn what_the_digest_decides_is_repeated_beside_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_value_cut_in_the_repeat_keeps_its_end_and_says_what_it_left_out(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let long = format!("{}THE-END", "a".repeat(400));
+    let id = filed(&gateway, &["root"], "publish", &long, "n").await;
+    let out = done(&pool, &["show", &id, "--full"]).await;
+    let resource = format!(r#"Geekofio::Export::"{long}""#);
+    let expected = format!(
+        "  resource  | {}\n            | {}\n            [cut: {} more characters]\n            \
+         | {}\n  context   ",
+        &resource[..64],
+        &resource[64..128],
+        resource.len() - 192,
+        &resource[resource.len() - 64..],
+    );
+    let again = out.split_once("  again, above the digest:\n").unwrap().1;
+    assert!(again.contains(&expected), "{expected}\nnot in\n{again}");
+
+    // One of three lines is repeated whole.
+    let three = "r".repeat(192 - r#"Geekofio::Export::"""#.len());
+    let id = filed(&gateway, &["root"], "publish", &three, "n").await;
+    let out = done(&pool, &["show", &id]).await;
+    let again = out.split_once("  again, above the digest:\n").unwrap().1;
+    assert!(!again.contains("[cut"), "{again}");
+}
+
+#[sqlx::test(migrations = false)]
 async fn each_long_field_is_cut_and_counted(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
