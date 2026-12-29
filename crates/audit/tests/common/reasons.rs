@@ -40,4 +40,6 @@ pub const ALL: &[ReasonCode] = listed!(
     Overtaken,
     Unclaimed,
     LeaseUnreadable,
+    ForbiddenAction,
+    ForbiddenPermitted,
 );

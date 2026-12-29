@@ -378,6 +378,13 @@ async fn use_audit_log(gateway: &PgPool, auditor: &PgPool) {
     assert_eq!(head.count, 2);
     let anchored = Anchor::new(head).unwrap();
     assert_eq!(audit::verify_from(auditor, &anchored).await.unwrap(), head);
+    let since = std::time::UNIX_EPOCH;
+    let listed = audit::forbidden_since(auditor, since, None).await.unwrap();
+    assert!(listed.attempts.is_empty());
+    let listed = audit::forbidden_after(auditor, None).await.unwrap();
+    assert!(listed.attempts.is_empty());
+    let asked = audit::forbidden_by_agent(auditor, since).await.unwrap();
+    assert!(asked.agents.is_empty());
     let error = raw_insert(gateway, 99, &[0; 32], &[0; 32])
         .await
         .unwrap_err();

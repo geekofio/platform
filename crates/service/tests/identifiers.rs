@@ -58,9 +58,15 @@ async fn a_resource_identifier_is_bounded_in_bytes(pool: PgPool) {
         let over = format!("{id}a");
         let detail = format!("the identifier is 257 bytes, the limit is {MAX_ID_BYTES}");
         assert_invalid(&world, "lead", finding(&over), &detail).await;
-        // A forbidden action is refused for its identifier as well.
+        // A forbidden action is flagged, and its identifier is refused as well.
         let rules = Call::ModifyRules { rules: over };
-        assert_invalid(&world, "lead", rules, &detail).await;
+        let message = detail.clone();
+        let refusal = DenyReason::InvalidIdentifier { message };
+        let reason = denied(world.call("lead", rules).await);
+        assert_eq!(reason, forbidden_for("lead", refusal));
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
+        assert_eq!(row.resource, "Geekofio::Rules::\"\"");
     }
     assert_invalid(&world, "lead", finding(""), "the identifier is empty").await;
     world.finish().await;

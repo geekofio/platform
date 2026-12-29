@@ -1,5 +1,6 @@
 //! The audit log, charter 3.7.
 
+mod forbidden;
 mod row;
 
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,6 +10,10 @@ use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::{PgConnection, PgPool};
 
 use crate::{StoreError, context, durable};
+pub use forbidden::{
+    Asker, Attempt, Forbidden, MAX_COUNTED, MAX_FORBIDDEN, More, Summary, forbidden_after,
+    forbidden_by_agent, forbidden_since,
+};
 use row::Row;
 
 macro_rules! columns {

@@ -59,11 +59,17 @@ async fn every_forbidden_action_is_refused_and_logged(pool: PgPool) {
         for call in forbidden() {
             let reason = denied(world.call(agent, call.clone()).await);
             // A forbid, and no fault in the request: the root is the first it refuses.
-            assert_eq!(reason, not_permitted("boss"), "{agent}: {call:?}");
+            assert_eq!(
+                reason,
+                forbidden_for(agent, not_permitted("boss")),
+                "{call:?}"
+            );
             let row = world.last().await;
             assert_eq!(row.outcome, "deny", "{row:?}");
-            assert_eq!(row.reason.as_deref(), Some("not_permitted"));
-            assert_eq!(row.detail(), text("boss"));
+            assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
+            let (asked, root) = (text(agent), text("boss"));
+            let detail = format!("asked by {asked}, refused as not_permitted: {root}");
+            assert_eq!(row.detail(), detail);
             assert_eq!(row.chain, chain_of(agent));
             assert_eq!(row.action, action(&call));
             assert_eq!(row.resource, resource(&call));
