@@ -2,6 +2,7 @@
 
 use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
+use geekofio_store::reservation::CloseError;
 use geekofio_store::stop::{ResumeError, StopError};
 
 use crate::text::escape;
@@ -139,6 +140,16 @@ pub(crate) fn failed_resume(error: ResumeError) -> Failure {
     }
 }
 
+/// Why a reservation was not closed, or may not have been.
+pub(crate) fn failed_close(error: CloseError) -> Failure {
+    match error {
+        CloseError::Unknown(error) => unsure(lost(&error)),
+        CloseError::Database(error) => error.into(),
+        CloseError::Busy => busy(),
+        error => Failure::Refused(format!("nothing was written: {error}")),
+    }
+}
+
 /// A commit that failed, whatever the server called it.
 fn lost(error: &sqlx::Error) -> Failure {
     Failure::Database(format!("the commit failed: {}", escape(&error.to_string())))
@@ -202,6 +213,22 @@ mod tests {
         );
         for error in [ResumeError::Busy, ResumeError::ReasonMissing] {
             let (code, why) = failed_resume(error).report();
+            assert_eq!(code, REFUSED);
+            assert!(why.contains("nothing was written"), "{why}");
+        }
+    }
+
+    #[test]
+    fn only_a_failed_commit_leaves_a_close_unsure() {
+        let lost = || sqlx::Error::PoolTimedOut;
+        let (code, why) = failed_close(CloseError::Unknown(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(why.contains("may or may not"), "{why}");
+        let (code, why) = failed_close(CloseError::Database(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(!why.contains("may or may not"), "{why}");
+        for error in [CloseError::Busy, CloseError::TooYoung] {
+            let (code, why) = failed_close(error).report();
             assert_eq!(code, REFUSED);
             assert!(why.contains("nothing was written"), "{why}");
         }

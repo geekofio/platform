@@ -9,8 +9,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::store::approval::{AS_GATEWAY, context, file, publish};
+use common::store::backdate;
 use common::*;
 use geekofio_steward::URL_VARIABLE;
 use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
@@ -221,6 +223,45 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
     let (code, shown) = piped(50);
     assert_eq!((code, longest(&shown)), (Some(0), 50), "{shown}");
     assert_eq!(piped(39), (Some(1), String::new()));
+}
+
+#[sqlx::test(migrations = false)]
+async fn it_lists_and_closes_a_dead_reservation(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        r#"insert into geekofio.agent (uid, expires_at)
+           values ('Geekofio::Agent::"boss"', now() + interval '1 day');
+           insert into geekofio.spending_cap (micros) values (10);
+           insert into geekofio.ledger_transaction
+               (kind, from_account_id, to_account_id, amount_micros, memo)
+           select 'fund', f.id, a.id, 10, '' from geekofio.ledger_account f,
+                  geekofio.ledger_account a where f.kind = 'funding' and a.kind = 'agent';
+           insert into geekofio.model_reservation (account_id, token, amount_micros)
+           select id, decode(repeat('01', 16), 'hex'), 10 from geekofio.ledger_account
+            where kind = 'agent'"#,
+    )
+    .await;
+    let id: i64 = sqlx::query_scalar("select id from geekofio.model_reservation")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    backdate(&pool, id, Duration::from_secs(7 * 60 * 60)).await;
+    let url = url(&pool);
+    let url = Some(url.as_str());
+    let id = id.to_string();
+
+    let (code, out, err) = binary(url, &["reservations"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.starts_with(&format!("reservation {id}: ")), "{out}");
+
+    let line = ["reservations", "close", &id, "--reason", "it died"];
+    let (code, _, err) = binary(url, &line);
+    assert_eq!(code, 1, "{err}");
+    let (code, out, err) = binary(url, &[&line[..], &["--yes"]].concat());
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let (_, out, _) = binary(url, &["reservations"]);
+    assert_eq!(out, "no open reservations\n");
 }
 
 #[sqlx::test(migrations = false)]

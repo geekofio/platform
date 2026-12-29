@@ -70,7 +70,8 @@ async fn status_is_one_screen(pool: PgPool) {
         "lease: lapsed: there has never been a check-in\nrequests waiting: 0\n\
          audit log: 0 entries, verifies\n\
          spending this month: no cap is set, so every cost is refused\n\
-         forbidden since check-in: 0 (no check-in yet)\nroot agents\n"
+         forbidden since check-in: 0 (no check-in yet)\n\
+         open reservations: none\nroot agents\n"
     );
     check_in(&pool, DAY).await;
     let gateway = session(&pool, AS_GATEWAY).await;

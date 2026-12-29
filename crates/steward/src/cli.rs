@@ -109,6 +109,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: CapCommand,
     },
+    /// The reservations held for model calls that are not settled, oldest first.
+    Reservations {
+        #[command(subcommand)]
+        command: Option<ReservationsCommand>,
+    },
     /// Attempts at forbidden actions, since the last check-in unless told otherwise.
     Flagged(Flagged),
     /// The audit log.
@@ -176,6 +181,21 @@ pub(crate) enum CapCommand {
         /// Dollars, with at most two decimal places, such as 25 or 25.50.
         #[arg(value_parser = parse::cap, allow_negative_numbers = true)]
         amount: i64,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ReservationsCommand {
+    /// Settle a dead reservation at no cost, to free what it holds. Only one at least 6h old.
+    Close {
+        /// The number `reservations` gives it.
+        id: i64,
+        /// Why the call will never be settled, on one line of at most 1000 characters.
+        #[arg(long)]
+        reason: String,
         /// Write it.
         #[arg(long)]
         yes: bool,
