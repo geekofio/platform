@@ -68,7 +68,7 @@ pub fn assert_over_balance<T: std::fmt::Debug>(result: Result<T, ReservationErro
 /// `root` and `other` hold `held` each, under a cap of `cap`.
 pub async fn two(books: Books, held: i64, cap: i64) -> Books {
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, micros(held), "")
+        ledger::fund(&books.steward, agent, micros(held), "", None)
             .await
             .unwrap();
     }

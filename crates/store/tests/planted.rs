@@ -23,7 +23,7 @@ use geekofio_store::agents;
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
 use geekofio_store::lease;
-use geekofio_store::ledger::{self, Account};
+use geekofio_store::ledger::{self, Account, Written};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::stop;
 use geekofio_store::transaction;
@@ -288,8 +288,12 @@ async fn a_planted_name_that_is_used_is_seen(pool: PgPool) {
     assert!(called(&pool).await);
 }
 
-/// A key begun, seen and in conflict.
+/// A key begun, seen and in conflict, and money moved under it once. It comes after
+/// `use_registry_and_ledger`, whose second root `use_actions` funds.
 async fn use_actions(gateway: &PgPool, steward: &PgPool) {
+    agents::create_root(steward, &uid("payee"), false, tomorrow())
+        .await
+        .unwrap();
     let key = Key::new("k").unwrap();
     let begun = action::begin(steward, Caller::Steward, &key, &[1; 32]).await;
     let Ok(Begun::New(id)) = begun else {
@@ -300,6 +304,12 @@ async fn use_actions(gateway: &PgPool, steward: &PgPool) {
     let other = action::begin(steward, Caller::Steward, &key, &[2; 32]).await;
     assert!(matches!(other, Err(ActionError::Conflict)), "{other:?}");
     assert_eq!(action::state(gateway, id).await.unwrap(), State::Begun);
+
+    let payee = agent::text("payee");
+    for expected in [Written::Now, Written::Before] {
+        let funded = ledger::fund(steward, &payee, micros(1), "", Some(id)).await;
+        assert_eq!(funded.unwrap(), expected);
+    }
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {
@@ -419,28 +429,28 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     let (boss_text, lead_text) = (agent::text("boss"), agent::text("lead"));
     let peer_text = agent::text("peer");
     ledger::set_cap(steward, micros(100)).await.unwrap();
-    ledger::fund(steward, &boss_text, micros(100), "")
+    ledger::fund(steward, &boss_text, micros(100), "", None)
         .await
         .unwrap();
-    ledger::delegate(gateway, &boss_text, &lead_text, micros(40), "")
+    ledger::delegate(gateway, &boss_text, &lead_text, micros(40), "", None)
         .await
         .unwrap();
-    ledger::give_back(gateway, &lead_text, &boss_text, micros(10), "")
+    ledger::give_back(gateway, &lead_text, &boss_text, micros(10), "", None)
         .await
         .unwrap();
     assert_overdraws(ledger::record_cost(gateway, &lead_text, micros(31), "").await);
     ledger::record_cost(gateway, &lead_text, micros(30), "")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, &boss_text, micros(5), "")
+    ledger::record_simulated_pay(gateway, &boss_text, micros(5), "", None)
         .await
         .unwrap();
     assert!(
-        ledger::fund(gateway, &boss_text, micros(1), "")
+        ledger::fund(gateway, &boss_text, micros(1), "", None)
             .await
             .is_err()
     );
-    let sideways = ledger::delegate(gateway, &lead_text, &peer_text, micros(1), "").await;
+    let sideways = ledger::delegate(gateway, &lead_text, &peer_text, micros(1), "", None).await;
     assert!(sideways.is_err(), "{sideways:?}");
     for (account, held) in [
         (Account::Agent(&boss_text), 65),

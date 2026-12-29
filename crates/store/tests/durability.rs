@@ -76,20 +76,20 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 27] {
         .await
         .unwrap();
     check_in(pool, DAY).await;
-    ledger::fund(pool, "root", micros(100), "month")
+    ledger::fund(pool, "root", micros(100), "month", None)
         .await
         .unwrap();
     ledger::set_cap(pool, micros(100)).await.unwrap();
-    ledger::delegate(pool, "root", "a", micros(10), "task")
+    ledger::delegate(pool, "root", "a", micros(10), "task", None)
         .await
         .unwrap();
-    ledger::give_back(pool, "a", "root", micros(1), "unused")
+    ledger::give_back(pool, "a", "root", micros(1), "unused", None)
         .await
         .unwrap();
     ledger::record_cost(pool, "a", micros(2), "model")
         .await
         .unwrap();
-    ledger::record_simulated_pay(pool, "a", micros(3), "pay")
+    ledger::record_simulated_pay(pool, "a", micros(3), "pay", None)
         .await
         .unwrap();
     let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());

@@ -72,9 +72,16 @@ async fn the_budget_flags_come_from_the_ledger(pool: PgPool) {
     let world = World::new(pool).await;
     allowed(world.call("lead", fund("worker", THRESHOLD)).await);
     let micros = Micros::new(LEAD_HOLDS - THRESHOLD + 1).unwrap();
-    ledger::delegate(&world.books, &text("lead"), &text("worker"), micros, "move")
-        .await
-        .unwrap();
+    ledger::delegate(
+        &world.books,
+        &text("lead"),
+        &text("worker"),
+        micros,
+        "move",
+        None,
+    )
+    .await
+    .unwrap();
     let same = world.call("lead", fund("worker", THRESHOLD)).await;
     assert_eq!(denied(same), not_permitted("boss"));
     assert_eq!(flags(&world).await, (false, false));
@@ -144,9 +151,16 @@ async fn an_agent_acts_on_its_own_subordinates_only(pool: PgPool) {
         if agent == "peer" && matches!(call, Call::FundSubordinate { .. }) {
             // With money of its own, so that only the parentage refuses.
             let micros = Micros::new(100).unwrap();
-            ledger::delegate(&world.books, &text("boss"), &text("peer"), micros, "budget")
-                .await
-                .unwrap();
+            ledger::delegate(
+                &world.books,
+                &text("boss"),
+                &text("peer"),
+                micros,
+                "budget",
+                None,
+            )
+            .await
+            .unwrap();
         }
         let reason = denied(world.call(agent, call.clone()).await);
         assert_eq!(reason, not_permitted(first_refused), "{agent}: {call:?}");

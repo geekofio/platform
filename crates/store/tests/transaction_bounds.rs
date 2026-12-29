@@ -134,7 +134,7 @@ async fn a_transaction_held_too_long_is_ended_and_lets_go(pool: PgPool) {
 async fn retiring_and_then_returning_runs_beside_creating(pool: PgPool) {
     let books = funded(pool).await;
     let (boss, peer) = (text("boss"), text("peer"));
-    ledger::delegate(&books.gateway, &boss, &peer, micros(10), "")
+    ledger::delegate(&books.gateway, &boss, &peer, micros(10), "", None)
         .await
         .unwrap();
     propose(&books, "a").await;
