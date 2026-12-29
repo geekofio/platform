@@ -155,3 +155,25 @@ pub async fn read(pool: &PgPool) -> LeaseReading {
         None => LeaseReading::refusing(now, StoreError::Time),
     }
 }
+
+// A `stop` is a check-in that lapses at once, and is not taken for one. `--for` is in minutes.
+const LAST_CHECK_IN: &str = "
+    select (pg_catalog.extract('epoch', checked_in_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
+      from geekofio.steward_check_in
+     where expires_at operator(pg_catalog.>)
+           (checked_in_at operator(pg_catalog.+) '1 second'::pg_catalog.interval)
+     order by id desc
+     limit 1
+";
+
+/// When the latest check-in that held the lease was made, by the database's clock, or none if
+/// there has been none. A stop is passed over.
+pub async fn last_check_in(pool: &PgPool) -> Result<Option<SystemTime>, StoreError> {
+    let micros: Option<i64> = sqlx::query_scalar(LAST_CHECK_IN)
+        .fetch_optional(pool)
+        .await?;
+    micros
+        .map(|micros| from_micros(micros).ok_or(StoreError::Time))
+        .transpose()
+}
