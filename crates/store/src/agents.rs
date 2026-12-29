@@ -9,10 +9,10 @@ use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
 use sqlx::postgres::types::PgInterval;
 use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
-use sqlx::{PgExecutor, PgPool, Postgres};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 
 use crate::time::{from_micros, interval};
-use crate::{StoreError, durable};
+use crate::{StoreError, Transaction, durable};
 
 /// The most agents a chain can hold, the root included.
 pub const MAX_CHAIN: usize = 8;
@@ -207,14 +207,47 @@ pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> 
     written(write(pool, insert).await, agent, agent)
 }
 
+/// [`activate`] inside `transaction`.
+pub async fn activate_in(
+    transaction: &mut Transaction,
+    agent: &EntityUid,
+) -> Result<(), StoreError> {
+    write_in(transaction, ACTIVATE, agent).await
+}
+
+/// [`retire`] inside `transaction`.
+pub async fn retire_in(transaction: &mut Transaction, agent: &EntityUid) -> Result<(), StoreError> {
+    write_in(transaction, RETIRE, agent).await
+}
+
+async fn write_in(
+    transaction: &mut Transaction,
+    statement: &'static str,
+    agent: &EntityUid,
+) -> Result<(), StoreError> {
+    let doubted = transaction.doubt();
+    let done = match name(agent) {
+        Ok(name) => {
+            let done = run(transaction, sqlx::query(statement).bind(name)).await;
+            written(done, agent, agent)
+        }
+        Err(error) => Err(error),
+    };
+    transaction.settle(doubted, done.is_ok());
+    done
+}
+
 /// The chain of an agent that may act: it and all above it are active.
 pub async fn chain(executor: impl PgExecutor<'_>, agent: &EntityUid) -> Result<Chain, StoreError> {
     read(executor, agent, false).await
 }
 
 /// A proposed subordinate, under agents that may act.
-pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Proposal, StoreError> {
-    read(pool, agent, true).await.map(Proposal)
+pub async fn proposal(
+    executor: impl PgExecutor<'_>,
+    agent: &EntityUid,
+) -> Result<Proposal, StoreError> {
+    read(executor, agent, true).await.map(Proposal)
 }
 
 /// The uids from the root down to `agent`, whatever state they are in, for the log of a
@@ -315,9 +348,16 @@ async fn write(
 ) -> Result<PgQueryResult, sqlx::Error> {
     // Any role can take the registry's lock, so the wait for it is bounded.
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
-    let done = insert.execute(&mut *transaction).await?;
+    let done = run(&mut transaction, insert).await?;
     transaction.commit().await?;
     Ok(done)
+}
+
+async fn run(
+    transaction: &mut PgConnection,
+    insert: Query<'static, Postgres, PgArguments>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    insert.execute(&mut *transaction).await
 }
 
 /// An insert that selected no agent wrote nothing. `sought` is the agent it selected by.

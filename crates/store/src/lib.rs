@@ -27,5 +27,6 @@ pub mod reservation;
 pub mod stop;
 mod time;
 
+pub use durable::{Transaction, transaction};
 pub use error::StoreError;
 pub use migration::migrate;

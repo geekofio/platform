@@ -16,7 +16,7 @@ use common::approval::{claim, file, intact, publish};
 use common::audit::{append, assert_sound, raw_insert, try_append};
 use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
 use common::{DAY, check_in, code, decide, migrate, run, session};
-use geekofio_audit::Anchor;
+use geekofio_audit::{Anchor, Outcome};
 use geekofio_gateway::Decision;
 use geekofio_store::agents;
 use geekofio_store::approval::{self, Claim};
@@ -25,6 +25,7 @@ use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::stop;
+use geekofio_store::transaction;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const SHADOWED: &str = "set search_path = public, pg_catalog";
@@ -167,6 +168,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_registry_and_ledger(&pool, &gateway, &steward).await;
     use_audit_log(&gateway, &auditor).await;
     use_stop(&gateway, &steward, &auditor).await;
+    use_transaction(&gateway, &steward).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -314,6 +316,57 @@ async fn use_approvals(gateway: &PgPool, steward: &PgPool) {
         .unwrap();
     let outcome = claim(gateway, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+}
+
+/// Every write a caller's transaction takes, after the others, whose counts these would move.
+async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
+    let (top, under) = (uid("top"), uid("under"));
+    agents::create_root(steward, &top, false, tomorrow())
+        .await
+        .unwrap();
+    let expires = tomorrow() - Duration::from_secs(60);
+    agents::propose_subordinate(gateway, &top, &under, expires)
+        .await
+        .unwrap();
+    let (top_text, under_text) = (agent::text("top"), agent::text("under"));
+    let mut open = transaction(steward).await.unwrap();
+    ledger::fund_in(&mut open, &top_text, micros(20), "")
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+    let action = publish();
+    let id = file(gateway, &action).await;
+    let filed = intact(steward).await;
+    let digest = filed.iter().find(|one| one.id == id).unwrap().digest;
+    approval::decide(steward, id, true, &digest).await.unwrap();
+
+    let mut open = transaction(gateway).await.unwrap();
+    agents::proposal(&mut *open, &under).await.unwrap();
+    agents::activate_in(&mut open, &under).await.unwrap();
+    ledger::delegate_in(&mut open, &top_text, &under_text, micros(10), "")
+        .await
+        .unwrap();
+    ledger::record_cost_in(&mut open, &under_text, micros(1), "")
+        .await
+        .unwrap();
+    ledger::record_simulated_pay_in(&mut open, &under_text, micros(1), "")
+        .await
+        .unwrap();
+    ledger::give_back_in(&mut open, &under_text, &top_text, micros(8), "")
+        .await
+        .unwrap();
+    agents::retire_in(&mut open, &under).await.unwrap();
+    approval::request_in(&mut open, &action.proposal(), DAY)
+        .await
+        .unwrap();
+    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    let case = common::audit::case::Case::new(&["a"]);
+    let request = common::audit::request(&case);
+    audit::append_in(&mut open, &request, &Outcome::Done)
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
 }
 
 /// With a refusal of each kind still in place.

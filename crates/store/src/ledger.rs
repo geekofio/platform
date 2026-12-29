@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres};
 
-use crate::{durable, time};
+use crate::{Transaction, durable, time};
 
 /// Why a call failed. After `Database` a write may or may not have happened: read before a retry.
 #[derive(Debug, thiserror::Error)]
@@ -216,6 +216,97 @@ pub async fn record_simulated_pay(
     .await
 }
 
+/// [`fund`] inside `transaction`.
+pub async fn fund_in(
+    transaction: &mut Transaction,
+    agent: &str,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let (from, to) = (Account::Funding, Account::Agent(agent));
+    add(transaction, transfer("fund", from, to, amount, memo)).await
+}
+
+/// [`delegate`] inside `transaction`, but with one try: while another session writes the agent
+/// registry it is `Busy`, and the whole transaction is to be made again.
+pub async fn delegate_in(
+    transaction: &mut Transaction,
+    parent: &str,
+    child: &str,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let (from, to) = (Account::Agent(parent), Account::Agent(child));
+    add(transaction, transfer("delegate", from, to, amount, memo)).await
+}
+
+/// [`give_back`] inside `transaction`.
+pub async fn give_back_in(
+    transaction: &mut Transaction,
+    child: &str,
+    parent: &str,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let (from, to) = (Account::Agent(child), Account::Agent(parent));
+    add(transaction, transfer("return", from, to, amount, memo)).await
+}
+
+/// [`record_cost`] inside `transaction`.
+pub async fn record_cost_in(
+    transaction: &mut Transaction,
+    agent: &str,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let (from, to) = (Account::Agent(agent), Account::Cost);
+    add(transaction, transfer("cost", from, to, amount, memo)).await
+}
+
+/// [`record_simulated_pay`] inside `transaction`.
+pub async fn record_simulated_pay_in(
+    transaction: &mut Transaction,
+    agent: &str,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let (from, to) = (Account::Agent(agent), Account::SimulatedPay);
+    add(
+        transaction,
+        transfer("simulated_pay", from, to, amount, memo),
+    )
+    .await
+}
+
+async fn add(
+    transaction: &mut Transaction,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<(), LedgerError> {
+    let doubted = transaction.doubt();
+    let added = match run(transaction, query).await {
+        Ok(done) => one_row(&done),
+        Err(error) => Err(error.into()),
+    };
+    transaction.settle(doubted, added.is_ok());
+    added
+}
+
+async fn run(
+    transaction: &mut PgConnection,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    query.execute(&mut *transaction).await
+}
+
+/// An insert that selected no account wrote nothing.
+fn one_row(done: &PgQueryResult) -> Result<(), LedgerError> {
+    if done.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(LedgerError::UnknownAccount)
+    }
+}
+
 /// What an account has free to spend, in millionths of a US dollar: what it holds less its
 /// open reservations. The funding source is zero or negative, and so is an agent's after a
 /// settlement above what it held.
@@ -308,7 +399,7 @@ fn met_registry(error: &sqlx::Error) -> bool {
     constraint == Some("ledger_registry_free")
 }
 
-/// Runs one insert durably. One that selected no account wrote nothing.
+/// Runs one insert durably.
 async fn write(pool: &PgPool, query: Query<'_, Postgres, PgArguments>) -> Result<(), LedgerError> {
     let transaction = durable::begin(pool).await?;
     finish(transaction, query).await
@@ -326,7 +417,7 @@ async fn write_or_give_up(
 }
 
 async fn finish(
-    mut transaction: Transaction<'_, Postgres>,
+    mut transaction: sqlx::Transaction<'_, Postgres>,
     query: Query<'_, Postgres, PgArguments>,
 ) -> Result<(), LedgerError> {
     let done = query.execute(&mut *transaction).await?;
@@ -334,12 +425,10 @@ async fn finish(
 }
 
 async fn settle(
-    transaction: Transaction<'_, Postgres>,
+    transaction: sqlx::Transaction<'_, Postgres>,
     done: PgQueryResult,
 ) -> Result<(), LedgerError> {
-    if done.rows_affected() != 1 {
-        return Err(LedgerError::UnknownAccount);
-    }
+    one_row(&done)?;
     transaction.commit().await?;
     Ok(())
 }

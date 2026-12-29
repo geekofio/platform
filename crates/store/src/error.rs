@@ -75,4 +75,6 @@ pub enum StoreError {
     Unstorable { sequence: u64 },
     #[error("the database did not store entry {sequence} as it was written")]
     NotStored { sequence: u64 },
+    #[error("a write in this transaction did not succeed, so none of it can be committed")]
+    Spoiled,
 }
