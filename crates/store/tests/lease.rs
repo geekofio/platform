@@ -4,14 +4,13 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{DAY, LAPSED, check_in, code, decide, migrate, near, reading_code, run, session};
+use common::{DAY, LAPSED, check_in, decide, migrate, near, reading_code, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading, LeaseState};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-const CHECK_VIOLATION: &str = "23514";
 const UNDEFINED_TABLE: &str = "42P01";
 
 fn assert_refuses(reading: &LeaseReading) {
@@ -55,7 +54,8 @@ async fn a_check_in_is_stamped_and_expired_by_the_database(pool: PgPool) {
     .unwrap();
 
     assert!((0.0..60.0).contains(&age), "{age}");
-    assert_eq!(period, DAY.as_secs_f64());
+    let over = period - DAY.as_secs_f64();
+    assert!((0.0..1.0).contains(&over), "{over}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -299,15 +299,13 @@ async fn a_check_in_that_would_never_lapse_or_is_already_over_is_refused(pool: P
         );
     }
 
-    let zero = lease::check_in(&pool, Duration::ZERO).await;
-    assert!(
-        matches!(&zero, Err(StoreError::Database(e)) if code(e).as_deref() == Some(CHECK_VIOLATION)),
-        "{zero:?}"
-    );
-    assert!(matches!(
-        lease::check_in(&pool, Duration::MAX).await,
-        Err(StoreError::Period)
-    ));
+    for period in [Duration::ZERO, Duration::from_nanos(999), Duration::MAX] {
+        let refused = lease::check_in(&pool, period).await;
+        assert!(
+            matches!(refused, Err(StoreError::Period)),
+            "{period:?}: {refused:?}"
+        );
+    }
     let reading = lease::read(&pool).await;
     assert!(matches!(reading.error, Some(StoreError::NoCheckIn)));
     assert_refuses(&reading);
@@ -391,6 +389,7 @@ fn a_lease_is_over_at_its_expiry_and_not_before() {
         let reading = LeaseReading {
             now: at(now),
             expires_at: at(100),
+            stop: None,
             error: None,
         };
         let state = reading.state();

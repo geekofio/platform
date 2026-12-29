@@ -1,7 +1,7 @@
 //! The stop and the resume, charter 3.6.
 
 use geekofio_store::lease::{self, LeaseState};
-use geekofio_store::stop::{self, Stop, StopError, StopId};
+use geekofio_store::stop::{self, Stop, StopId};
 use sqlx::PgPool;
 
 use crate::failure::{Failure, confirmed, failed_resume, failed_stop};
@@ -30,16 +30,7 @@ pub(crate) async fn stop(
     confirmed(yes)?;
     out.stopping = true;
     out.sending();
-    match stop::stop(pool, note).await {
-        Ok(_) => {}
-        Err(StopError::AlreadyStopped) => {
-            say!(
-                out,
-                "a stop was already in force, so nothing new was written"
-            );
-        }
-        Err(error) => return Err(failed_stop(error)),
-    }
+    stop::stop(pool, note).await.map_err(failed_stop)?;
     out.written();
     match lease::read(pool).await.state() {
         LeaseState::Stopped => {

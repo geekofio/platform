@@ -9,6 +9,7 @@ use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid, RestrictedExp
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::approval::{Proposal, RequestId};
 use geekofio_store::lease::LeaseReading;
+use geekofio_store::stop::StopId;
 use geekofio_store::{StoreError, audit};
 use sqlx::PgPool;
 
@@ -85,6 +86,11 @@ impl Logged {
             entry,
             decision,
         })
+    }
+
+    /// The latest stop when the decision was made.
+    pub(crate) fn stop(&self) -> Option<StopId> {
+        self.subject.reading.stop
     }
 
     /// What the approval queue files and matches a claim against. For a claim that goes to

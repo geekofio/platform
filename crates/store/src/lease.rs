@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::PgPool;
 
+use crate::stop::StopId;
 use crate::time::{from_micros, interval};
 use crate::{StoreError, durable};
 
@@ -13,6 +14,8 @@ use crate::{StoreError, durable};
 pub struct LeaseReading {
     pub now: SystemTime,
     pub expires_at: SystemTime,
+    /// The latest stop there has been. Whatever was permitted under another is dead.
+    pub stop: Option<StopId>,
     /// Why there is no lease to act on, for the caller to log.
     pub error: Option<StoreError>,
 }
@@ -45,6 +48,7 @@ impl LeaseReading {
         Self {
             now,
             expires_at: UNIX_EPOCH,
+            stop: None,
             error: Some(error),
         }
     }
@@ -53,6 +57,10 @@ impl LeaseReading {
 /// Records a check-in that holds the lease for `period` from the database's now. It is refused
 /// while the system is stopped.
 pub async fn check_in(pool: &PgPool, period: Duration) -> Result<(), StoreError> {
+    // The database's own times would accept a check-in of no time, a moment after its start.
+    if period.as_micros() == 0 {
+        return Err(StoreError::Period);
+    }
     let period = interval(period)?;
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     sqlx::query(CHECK_IN)
@@ -68,7 +76,7 @@ pub async fn check_in(pool: &PgPool, period: Duration) -> Result<(), StoreError>
 // stands in for one.
 const CHECK_IN: &str = "
     insert into geekofio.steward_check_in (expires_at)
-    values (pg_catalog.now() operator(pg_catalog.+) $1)
+    values (pg_catalog.clock_timestamp() operator(pg_catalog.+) $1)
 ";
 
 fn refusal(error: sqlx::Error) -> StoreError {
@@ -89,6 +97,7 @@ const READ: &str = "
     select
         (pg_catalog.extract('epoch', pg_catalog.clock_timestamp())
             operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+        stop.id,
         stop.id is not null and resume.stop_id is null,
         check_in.expires_at is not null,
         coalesce(
@@ -111,9 +120,9 @@ const READ: &str = "
 /// Reads the current lease. A stop in force, or anything short of a readable check-in and stop
 /// record, gives a reading the engine refuses.
 pub async fn read(pool: &PgPool) -> LeaseReading {
-    type Columns = (i64, bool, bool, bool, Option<i64>);
+    type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>);
     let row = sqlx::query_as::<_, Columns>(READ).fetch_one(pool).await;
-    let (now, stopped, checked_in, since_the_stop, expires_at) = match row {
+    let (now, stop, stopped, checked_in, since_the_stop, expires_at) = match row {
         Ok(row) => row,
         Err(error) => return LeaseReading::refusing(SystemTime::now(), error.into()),
     };
@@ -126,11 +135,13 @@ pub async fn read(pool: &PgPool) -> LeaseReading {
     if !checked_in {
         return LeaseReading::refusing(now, StoreError::NoCheckIn);
     }
+    let stop = stop.map(StopId);
     // A resume renews nothing.
     if !since_the_stop {
         return LeaseReading {
             now,
             expires_at: UNIX_EPOCH,
+            stop,
             error: None,
         };
     }
@@ -138,6 +149,7 @@ pub async fn read(pool: &PgPool) -> LeaseReading {
         Some(expires_at) => LeaseReading {
             now,
             expires_at,
+            stop,
             error: None,
         },
         None => LeaseReading::refusing(now, StoreError::Time),

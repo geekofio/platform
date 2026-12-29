@@ -62,15 +62,22 @@ impl Gateway {
                 .recheck(agent, &call, &logged, None, Some(&logged.entry), registered)
                 .await?
             {
-                Ok(until) => Ok(Outcome::Permitted(Permit::new(
+                Ok(holds) => Ok(Outcome::Permitted(Permit::new(
                     agent.clone(),
                     call,
                     &logged.entry,
-                    until,
+                    holds,
                 ))),
                 Err(reason) => Ok(refused(reason)),
             },
             Decision::NeedsApproval => {
+                // Nothing is filed for the steward on a lease or agents that no longer hold.
+                if let Err(reason) = self
+                    .recheck(agent, &call, &logged, None, Some(&logged.entry), registered)
+                    .await?
+                {
+                    return Ok(refused(reason));
+                }
                 let proposal = logged.proposal();
                 match approval::request(&self.pool, &proposal, self.config.approval_wait).await {
                     Ok(id) => Ok(Outcome::Held(id)),
@@ -186,8 +193,8 @@ impl Gateway {
             .recheck(agent, &call, logged, Some(id), Some(&entry), held)
             .await?
         {
-            Ok(until) => {
-                let permit = Permit::new(agent.clone(), call, &entry, until);
+            Ok(holds) => {
+                let permit = Permit::new(agent.clone(), call, &entry, holds);
                 Ok(Outcome::Permitted(permit))
             }
             Err(reason) => Ok(refused(reason)),

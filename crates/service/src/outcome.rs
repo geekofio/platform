@@ -7,6 +7,8 @@ use geekofio_audit::Entry;
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::approval::RequestId;
+use geekofio_store::lease::{LeaseReading, LeaseState};
+use geekofio_store::stop::StopId;
 
 use crate::Call;
 
@@ -56,10 +58,9 @@ impl fmt::Display for ApprovalRefusal {
 
 /// Leave to carry out one call, once. It names the log's entry that permits it.
 ///
-/// It is an upper bound and no more. An executor must not act on it at or after
-/// [`Permit::valid_until`], a time on the database's clock. A stop or a retirement after it
-/// issues does not change it, so whatever carries the call out must read the lease and the
-/// agents again before acting. It reserves no money: the balance is checked before it
+/// It is an upper bound and no more. An executor must read the lease again before acting and
+/// act only if [`Permit::good_at`] that reading, which no stop since the permit's decision
+/// survives. A retirement after it issues does not change it, so the agents are read again too. It reserves no money: the balance is checked before it
 /// issues and can be spent before it is used.
 ///
 /// Nothing outside this crate can make one:
@@ -97,7 +98,7 @@ impl fmt::Display for ApprovalRefusal {
 /// fn forge(entry: &geekofio_audit::Entry) -> Permit {
 ///     let agent = r#"Geekofio::Agent::"a""#.parse().unwrap();
 ///     let call = Call::ReadTask { task: "t".to_owned() };
-///     Permit::new(agent, call, entry, std::time::SystemTime::now())
+///     Permit::new(agent, call, entry, (std::time::SystemTime::now(), None))
 /// }
 /// ```
 #[derive(Debug)]
@@ -108,6 +109,7 @@ pub struct Permit {
     sequence: u64,
     hash: [u8; 32],
     valid_until: SystemTime,
+    stop: Option<StopId>,
 }
 
 impl Permit {
@@ -115,10 +117,11 @@ impl Permit {
         agent: EntityUid,
         call: Call,
         entry: &Entry,
-        valid_until: SystemTime,
+        (valid_until, stop): (SystemTime, Option<StopId>),
     ) -> Self {
         Self {
             valid_until,
+            stop,
             agent,
             call,
             sequence: entry.sequence,
@@ -153,11 +156,14 @@ impl Permit {
         self.valid_until
     }
 
-    /// Whether `time`, which must be read from the database's clock, is before
-    /// [`Permit::valid_until`]. True does not say the lease or the agents are still current.
+    /// Whether the lease read as `lease` is current, has seen no stop since the permit's
+    /// decision, and is from before [`Permit::valid_until`]. True does not say the agents are
+    /// still current.
     #[must_use]
-    pub fn good_at(&self, time: SystemTime) -> bool {
-        time < self.valid_until
+    pub fn good_at(&self, lease: &LeaseReading) -> bool {
+        matches!(lease.state(), LeaseState::Current)
+            && lease.stop == self.stop
+            && lease.now < self.valid_until
     }
 
     /// Uses the permit up, giving who may do what.

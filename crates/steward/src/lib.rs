@@ -79,6 +79,8 @@ pub struct Setup {
     /// The longest the server may spend on one statement. Longer than any wait for a lock, so
     /// that a write kept waiting is told apart from one that is lost.
     pub statement_timeout: Duration,
+    /// The longest a transaction may sit idle before the server ends the session.
+    pub idle_timeout: Duration,
     /// The longest a command may take once connected.
     pub command_timeout: Duration,
 }
@@ -92,6 +94,7 @@ impl Default for Setup {
             lock_timeout: Duration::from_secs(10),
             // The store waits up to 15 seconds for the approval queue.
             statement_timeout: Duration::from_secs(20),
+            idle_timeout: Duration::from_secs(3),
             command_timeout: Duration::from_secs(60),
         }
     }

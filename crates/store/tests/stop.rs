@@ -315,10 +315,6 @@ async fn the_rules_hold_with_triggers_skipped_by_replication(pool: PgPool) {
     stop::stop(&replica, None).await.unwrap();
 
     assert!(matches!(
-        stop::stop(&replica, None).await,
-        Err(StopError::AlreadyStopped)
-    ));
-    assert!(matches!(
         lease::check_in(&replica, DAY).await,
         Err(StoreError::Stopped)
     ));
@@ -344,66 +340,43 @@ const STRICT_INSERTS: [&str; 3] = [
 ];
 
 #[sqlx::test(migrations = false)]
-async fn a_second_stop_and_a_resume_of_nothing_are_refused(pool: PgPool) {
+async fn a_second_stop_is_recorded_and_is_the_one_to_resume(pool: PgPool) {
     let roles = roles(pool).await;
     assert!(matches!(
         stop::resume(&roles.steward, StopId(1), "nothing to end").await,
         Err(ResumeError::Superseded)
     ));
-    assert_refused_by(
-        raw(
-            &roles.steward,
-            "insert into geekofio.steward_resume (stop_id, reason) values (1, 'x')",
-        )
-        .await,
-        "steward_resume_latest_stop",
-    );
 
     let first = stop::stop(&roles.steward, Some("one")).await.unwrap();
-    let again = stop::stop(&roles.steward, Some("two")).await;
-    assert!(matches!(again, Err(StopError::AlreadyStopped)), "{again:?}");
-    assert_refused_by(
-        raw(
-            &roles.steward,
-            "insert into geekofio.steward_stop (note) values (null)",
-        )
-        .await,
-        "steward_stop_not_stopped",
+    let second = stop::stop(&roles.steward, Some("two")).await.unwrap();
+    assert!(second.0 > first.0);
+    assert_eq!(count(&roles.owner, "steward_stop").await, 2);
+    let recorded = latest(&roles.steward).await;
+    assert_eq!(
+        (recorded.id, recorded.note.as_deref()),
+        (second, Some("two"))
     );
-    assert_eq!(count(&roles.owner, "steward_stop").await, 1);
 
-    stop::resume(&roles.steward, first, "once").await.unwrap();
     assert!(matches!(
-        stop::resume(&roles.steward, first, "twice").await,
+        stop::resume(&roles.steward, first, "old").await,
+        Err(ResumeError::Superseded)
+    ));
+    assert_stopped(&lease::read(&roles.gateway).await);
+    stop::resume(&roles.steward, second, "once").await.unwrap();
+    assert!(matches!(
+        stop::resume(&roles.steward, second, "twice").await,
         Err(ResumeError::NotStopped)
     ));
     let insert = format!(
         "insert into geekofio.steward_resume (stop_id, reason) values ({}, 'twice')",
-        first.0
+        second.0
     );
     assert_refused_by(raw(&roles.steward, &insert).await, "steward_resume_pkey");
     assert_eq!(count(&roles.owner, "steward_resume").await, 1);
 
-    // Two rows in one statement are judged one after the other.
-    assert_refused_by(
-        raw(
-            &roles.steward,
-            "insert into geekofio.steward_stop (note) values (null), (null)",
-        )
-        .await,
-        "steward_stop_not_stopped",
-    );
-    let second = stop::stop(&roles.steward, None).await.unwrap();
-    assert!(second.0 > first.0);
-    assert_stopped(&lease::read(&roles.gateway).await);
-    let older = format!(
-        "insert into geekofio.steward_resume (stop_id, reason) values ({}, 'old')",
-        first.0
-    );
-    assert_refused_by(
-        raw(&roles.steward, &older).await,
-        "steward_resume_latest_stop",
-    );
+    // The first stop stays unresumed, and the latest one governs.
+    check_in(&roles.steward, DAY).await;
+    assert_eq!(decide(&lease::read(&roles.gateway).await), Decision::Allow);
     assert_refused_by(
         raw(
             &roles.steward,
@@ -612,18 +585,87 @@ async fn a_stop_behind_an_uncommitted_check_in_ends_that_lease(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn of_two_stops_at_once_one_is_recorded(pool: PgPool) {
+async fn a_resume_behind_an_uncommitted_stop_ends_nothing(pool: PgPool) {
     let roles = roles(pool).await;
     let other = session(&roles.owner, AS_STEWARD).await;
+    let first = stop::stop(&roles.steward, None).await.unwrap();
 
     let held = uncommitted(&roles.steward, RAW_STOP).await;
-    let second = after(&roles.owner, held, stop::stop(&other, None)).await;
+    let resumed = after(&roles.owner, held, stop::resume(&other, first, "reviewed")).await;
 
     assert!(
-        matches!(second, Err(StopError::AlreadyStopped)),
-        "{second:?}"
+        matches!(resumed, Err(ResumeError::Superseded)),
+        "{resumed:?}"
     );
-    assert_eq!(count(&roles.owner, "steward_stop").await, 1);
+    assert_stopped(&lease::read(&roles.gateway).await);
+    assert_eq!(count(&roles.owner, "steward_resume").await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_behind_an_uncommitted_resume_holds(pool: PgPool) {
+    let roles = roles(pool).await;
+    let other = session(&roles.owner, AS_STEWARD).await;
+    let first = stop::stop(&roles.steward, None).await.unwrap();
+
+    let resume = format!(
+        "insert into geekofio.steward_resume (stop_id, reason) values ({}, 'reviewed')",
+        first.0
+    );
+    let held = uncommitted(&roles.steward, &resume).await;
+    let second = after(&roles.owner, held, stop::stop(&other, None))
+        .await
+        .unwrap();
+
+    assert_stopped(&lease::read(&roles.gateway).await);
+    assert_eq!(latest(&other).await.id, second);
+}
+
+/// Stops while a session that has run `insert` sits idle, and returns what the session then
+/// makes of its commit.
+async fn stop_past_an_idle_writer(roles: &Roles, insert: &str) -> Result<(), sqlx::Error> {
+    let other = session(&roles.owner, AS_STEWARD).await;
+    let held = uncommitted(&roles.steward, insert).await;
+    stop::stop(&other, None).await.unwrap();
+    held.commit().await
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_writer_that_sits_idle_is_dropped_and_the_stop_gets_through(pool: PgPool) {
+    let roles = roles(pool).await;
+
+    let committed = stop_past_an_idle_writer(&roles, RAW_CHECK_IN).await;
+
+    committed.unwrap_err();
+    assert_eq!(count(&roles.owner, "steward_check_in").await, 0);
+    assert_stopped(&lease::read(&roles.gateway).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_ins_times_are_read_once_it_has_the_gate(pool: PgPool) {
+    let roles = roles(pool).await;
+    let mut held = uncommitted(&roles.owner, "lock table geekofio.steward_gate").await;
+
+    let (checked_in, released) = tokio::join!(lease::check_in(&roles.steward, DAY), async {
+        until_waiting(&roles.owner, 1).await;
+        let released: String = sqlx::query_scalar("select clock_timestamp()::text")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+        released
+    });
+    checked_in.unwrap();
+
+    let after: (bool, bool) = sqlx::query_as(
+        "select checked_in_at > $1::timestamptz,
+                expires_at > $1::timestamptz + interval '1 day'
+           from geekofio.steward_check_in",
+    )
+    .bind(released)
+    .fetch_one(&roles.owner)
+    .await
+    .unwrap();
+    assert_eq!(after, (true, true));
 }
 
 #[sqlx::test(migrations = false)]

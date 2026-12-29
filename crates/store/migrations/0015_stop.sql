@@ -4,7 +4,8 @@
 -- with no grant on it no other role can hold the lock.
 create table geekofio.steward_gate ();
 
--- The system is stopped while the latest stop, by id, has no resume.
+-- The system is stopped while the latest stop, by id, has no resume. A stop is always recorded,
+-- so that a resume of an earlier one, in flight beside it, cannot end it.
 create table geekofio.steward_stop (
     id pg_catalog.int8
         generated always as identity (increment by 1 cache 1 no cycle) primary key,
@@ -33,9 +34,15 @@ create table geekofio.steward_resume (
             '[\u0001-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\U0001d173-\U0001d17a\U000e0000-\U000e0fff]')
 );
 
+-- A check-in can wait for the gate, so its time is read behind it.
+alter table geekofio.steward_check_in
+    alter column checked_in_at set default pg_catalog.clock_timestamp();
+
 -- The latest stop a check-in was made after. A check-in from before a stop holds no lease.
 alter table geekofio.steward_check_in add column after_stop_id pg_catalog.int8;
 
+-- A role's settings apply at login and not on `set role`, so the gate sets how long its holder
+-- may sit idle. A client that stalls before its commit would otherwise hold up every stop.
 -- Lock order: the table being written, then `steward_gate`. It runs before the statement draws
 -- an id or reads the clock, and a stricter level would keep a snapshot from before the wait.
 create function geekofio.steward_take_turn() returns pg_catalog.trigger
@@ -51,26 +58,8 @@ begin
             message = 'the lease and the stop record are written at read committed';
     end if;
     lock table geekofio.steward_gate in exclusive mode;
+    perform pg_catalog.set_config('idle_in_transaction_session_timeout', '3s', true);
     return null;
-end
-$$;
-
-create function geekofio.steward_stop_allowed() returns pg_catalog.trigger
-    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
-as $$
-declare
-    latest pg_catalog.int8;
-begin
-    select s.id into latest from geekofio.steward_stop s order by s.id desc limit 1;
-    if latest is not null and not exists (
-        select from geekofio.steward_resume r where r.stop_id operator(pg_catalog.=) latest)
-    then
-        raise exception using
-            errcode = 'check_violation',
-            constraint = 'steward_stop_not_stopped',
-            message = 'the system is already stopped';
-    end if;
-    return new;
 end
 $$;
 
@@ -129,8 +118,6 @@ create trigger steward_take_turn before insert on geekofio.steward_resume
     for each statement execute function geekofio.steward_take_turn();
 create trigger steward_check_in_allowed before insert on geekofio.steward_check_in
     for each row execute function geekofio.steward_check_in_allowed();
-create trigger steward_stop_allowed before insert on geekofio.steward_stop
-    for each row execute function geekofio.steward_stop_allowed();
 create trigger steward_resume_allowed before insert on geekofio.steward_resume
     for each row execute function geekofio.steward_resume_allowed();
 create trigger steward_stop_is_final before update or delete or truncate on geekofio.steward_stop
@@ -144,7 +131,6 @@ alter table geekofio.steward_check_in enable always trigger steward_take_turn;
 alter table geekofio.steward_stop enable always trigger steward_take_turn;
 alter table geekofio.steward_resume enable always trigger steward_take_turn;
 alter table geekofio.steward_check_in enable always trigger steward_check_in_allowed;
-alter table geekofio.steward_stop enable always trigger steward_stop_allowed;
 alter table geekofio.steward_resume enable always trigger steward_resume_allowed;
 alter table geekofio.steward_stop enable always trigger steward_stop_is_final;
 alter table geekofio.steward_resume enable always trigger steward_resume_is_final;
@@ -171,7 +157,6 @@ alter table geekofio.audit_entry
 
 -- A role that could execute a definer trigger function could attach it to a table of its own.
 revoke all on function geekofio.steward_take_turn() from public;
-revoke all on function geekofio.steward_stop_allowed() from public;
 revoke all on function geekofio.steward_resume_allowed() from public;
 revoke all on function geekofio.steward_check_in_allowed() from public;
 revoke all on function geekofio.steward_record_is_final() from public;
@@ -203,7 +188,6 @@ begin
                 from pg_catalog.pg_proc p
                where p.oid operator(pg_catalog.=) any (array[
                          'geekofio.steward_take_turn()'::pg_catalog.regprocedure,
-                         'geekofio.steward_stop_allowed()'::pg_catalog.regprocedure,
                          'geekofio.steward_resume_allowed()'::pg_catalog.regprocedure,
                          'geekofio.steward_check_in_allowed()'::pg_catalog.regprocedure,
                          'geekofio.steward_record_is_final()'::pg_catalog.regprocedure

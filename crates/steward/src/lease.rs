@@ -126,6 +126,7 @@ mod tests {
         LeaseReading {
             now: at(now),
             expires_at: at(expires),
+            stop: None,
             error: None,
         }
     }

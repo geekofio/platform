@@ -194,8 +194,11 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
     let lead = expiry_of(&world, &agent_row("lead")).await;
     let chain = expiry_of(&world, &agent_row("boss")).await.min(lead);
     assert_eq!(permit.valid_until(), chain);
-    assert!(permit.good_at(chain - Duration::from_micros(1)));
-    assert!(!permit.good_at(chain));
+    let mut reading = lease::read(&world.books).await;
+    reading.now = chain - Duration::from_micros(1);
+    assert!(permit.good_at(&reading));
+    reading.now = chain;
+    assert!(!permit.good_at(&reading));
 
     // A subordinate that expires first bounds a call about it.
     let early = soon() - DAY / 4;

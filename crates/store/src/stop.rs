@@ -30,8 +30,6 @@ pub struct Resume {
 /// Why nothing was stopped. Only `Unknown` can have written the stop all the same.
 #[derive(Debug, thiserror::Error)]
 pub enum StopError {
-    #[error("the system is already stopped")]
-    AlreadyStopped,
     #[error("a note must not be blank")]
     NoteBlank,
     #[error("a note cannot be longer than 500 characters")]
@@ -88,7 +86,8 @@ const LATEST: &str = "
 /// SQLSTATE `character_not_in_repertoire`, which a NUL in a text raises.
 const UNSTORABLE_CHARACTER: &str = "22021";
 
-/// Stops the system. From the commit on, every lease reading refuses.
+/// Stops the system, or records another stop of a stopped one. From the commit on, every lease
+/// reading refuses.
 pub async fn stop(pool: &PgPool, note: Option<&str>) -> Result<StopId, StopError> {
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE)
         .await
@@ -155,7 +154,6 @@ fn stop_refusal(error: sqlx::Error) -> StopError {
         return StopError::Busy;
     }
     match refused_by(&error).as_deref() {
-        Some("steward_stop_not_stopped") => StopError::AlreadyStopped,
         Some("steward_stop_note_given") => StopError::NoteBlank,
         Some("steward_stop_note_length") => StopError::NoteTooLong,
         Some("steward_stop_note_printable" | UNSTORABLE_CHARACTER) => StopError::NoteUnprintable,

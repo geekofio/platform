@@ -68,6 +68,10 @@ pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Resul
             "statement_timeout",
             setup.statement_timeout.as_millis().to_string(),
         ),
+        (
+            "idle_in_transaction_session_timeout",
+            setup.idle_timeout.as_millis().to_string(),
+        ),
     ]);
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let (refused, mut refusals) = mpsc::unbounded_channel();

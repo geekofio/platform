@@ -107,12 +107,11 @@ async fn stop_records_a_stop_that_holds_until_it_is_resumed(pool: PgPool) {
     assert_eq!(decide(&reading), LAPSED);
 
     let out = done(&pool, &["stop", "--note", "again", "--yes"]).await;
-    assert!(out.contains("already in force"), "{out}");
-    assert!(out.contains("| odd spending\n"), "{out}");
-    assert!(!out.contains("| again"), "{out}");
+    assert!(out.contains("stop 2: in force since 2"), "{out}");
+    assert!(out.contains("| again\n"), "{out}");
     let out = done(&pool, &["status"]).await;
     assert!(
-        out.starts_with("lease: stopped by the steward\nstop 1: in force since 2"),
+        out.starts_with("lease: stopped by the steward\nstop 2: in force since 2"),
         "{out}"
     );
 }
@@ -220,6 +219,23 @@ async fn a_lease_that_cannot_be_read_does_not_hold_back_a_stop(pool: PgPool) {
     assert!(output.out.contains(unconfirmed), "{output:?}");
     assert!(!output.out.contains("The engine refuses"), "{output:?}");
     assert_ne!(rows(&pool).await, before);
+
+    // A stop of a stopped system is written, and is as far from confirmed.
+    let before = rows(&pool).await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(output.out.contains(unconfirmed), "{output:?}");
+    assert!(!output.out.contains("nothing new"), "{output:?}");
+    assert_ne!(rows(&pool).await, before);
+
+    // One that is turned down claims no write.
+    plant(&pool, "steward_stop", "raise exception 'broken';").await;
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, REFUSED, "{output:?}");
+    assert!(
+        !format!("{output:?}").contains("was written."),
+        "{output:?}"
+    );
 }
 
 #[sqlx::test(migrations = false)]

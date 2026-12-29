@@ -214,3 +214,54 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
     assert_eq!(world.count("geekofio.audit_entry").await, entries);
     agents::chain(&world.books, &uid("lead")).await.unwrap();
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
+    let world = World::new(pool).await;
+    let permit = permitted(world.call("lead", read_task()).await);
+    assert!(permit.good_at(&lease::read(&world.books).await));
+
+    halt(&world).await;
+    assert!(!permit.good_at(&lease::read(&world.books).await));
+    resume(&world).await;
+    assert!(!permit.good_at(&lease::read(&world.books).await));
+    lease::check_in(&world.steward, DAY).await.unwrap();
+
+    let reading = lease::read(&world.books).await;
+    assert!(reading.now < permit.valid_until());
+    assert!(!permit.good_at(&reading));
+    let fresh = permitted(ask(&world, read_task(), 3).await);
+    assert!(fresh.good_at(&lease::read(&world.books).await));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_that_is_over_before_the_recheck_still_permits_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+
+    let outcome = call_around(&world, read_task(), async {
+        halt(&world).await;
+        restart(&world).await;
+    })
+    .await;
+
+    assert_eq!(denied(outcome.unwrap()), stopped_midway());
+    // The stop, the resume, the call and the refusal that cancels it.
+    world.tally(4).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_while_a_held_call_is_logged_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+
+    let outcome = call_around(&world, publish(), halt(&world)).await;
+
+    assert_eq!(denied(outcome.unwrap()), stopped_midway());
+    world.tally(3).await;
+    assert_eq!(
+        last_outcomes(&world, 2).await,
+        ["needs_approval", "overtaken"]
+    );
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    world.finish().await;
+}
