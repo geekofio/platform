@@ -80,6 +80,9 @@ async fn spending_above_the_cap_leaves_nothing_and_says_by_how_much(pool: PgPool
     migrated_with_boss(&pool).await;
     set(&pool, "20").await;
     spend(&pool, 5_000_000).await;
+    set(&pool, "5").await;
+    let out = done(&pool, &["cap", "show"]).await;
+    assert!(out.ends_with("remaining: $0.00 (0 millionths)\n"), "{out}");
     set(&pool, "3").await;
 
     let out = done(&pool, &["cap", "show"]).await;
