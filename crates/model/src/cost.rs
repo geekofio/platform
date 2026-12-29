@@ -207,7 +207,20 @@ fn attempts(usage: &BetaUsage, answered: &str, reasons: &mut Reasons) -> Vec<Att
                 reasons.add(EstimateReason::UnknownIteration);
                 attempts.push(attempt!(it, None));
             }
-            _ => reasons.add(EstimateReason::UnknownIteration),
+            // A kind this version does not know still says what it used.
+            _ => {
+                reasons.add(EstimateReason::UnknownIteration);
+                attempts.push(Attempt {
+                    model: None,
+                    usage: reasons.usage(&Raw {
+                        input: item.input_tokens().unwrap_or(0),
+                        output: item.output_tokens().unwrap_or(0),
+                        cache_read: item.cache_read_input_tokens(),
+                        cache_write: item.cache_creation_input_tokens(),
+                        lifetimes: None,
+                    }),
+                });
+            }
         }
     }
     attempts
@@ -242,36 +255,44 @@ pub(crate) fn bound(floor: Floor, attempts: u64, ceiling: u64, tenths: u128) -> 
 }
 
 /// The multiple of list price that a surcharge the table cannot express may reach, in tenths.
-fn surcharge(usage: &BetaUsage, reasons: &mut Reasons) -> u128 {
-    let mut tenths = 10;
-    if usage
-        .speed
-        .as_ref()
-        .is_some_and(|s| *s != BetaSpeed::Standard)
-    {
-        reasons.add(EstimateReason::Surcharge);
-        tenths = 20;
-    }
-    let abroad = |geo: &str| !matches!(geo, "global" | "not_available" | "");
+fn surcharge(usage: &BetaUsage, asked_global: bool, reasons: &mut Reasons) -> u128 {
+    let abroad = match usage.inference_geo.as_deref() {
+        Some("global") => false,
+        // Silence is taken for what was asked.
+        None | Some("not_available" | "") => !asked_global,
+        Some(_) => true,
+    };
     let priority = usage
         .service_tier
         .as_ref()
         .is_some_and(|t| *t != BetaUsageServiceTier::Standard);
-    if usage.inference_geo.as_deref().is_some_and(abroad) || priority {
+    if abroad || priority {
         reasons.add(EstimateReason::Surcharge);
-        tenths = tenths * 11 / 10;
+        11
+    } else {
+        10
     }
-    tenths
+}
+
+/// What a reply is priced against.
+#[derive(Clone, Copy)]
+pub(crate) struct Tariff<'a> {
+    pub(crate) table: &'a [Model],
+    pub(crate) ceiling: u64,
+    /// Whether the request asked for global inference.
+    pub(crate) asked_global: bool,
+    /// What `bound` gives for the request. A reply that cannot be priced is never charged less.
+    pub(crate) bound: u64,
 }
 
 /// Prices a reply from the model the API says answered it. `None` means the figure overflows.
-pub(crate) fn price(
-    usage: &BetaUsage,
-    named: &str,
-    table: &[Model],
-    ceiling: u64,
-    floor: Floor,
-) -> Option<(Cost, Usage)> {
+pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Option<(Cost, Usage)> {
+    let Tariff {
+        table,
+        ceiling,
+        asked_global,
+        bound,
+    } = tariff;
     let answered = answering_model(usage, named);
     let mut reasons = Reasons::default();
     let top = reasons.usage(&Raw {
@@ -289,7 +310,15 @@ pub(crate) fn price(
     {
         reasons.add(EstimateReason::ServerTool);
     }
-    let tenths = surcharge(usage, &mut reasons);
+    let tenths = surcharge(usage, asked_global, &mut reasons);
+    // Fast mode is never asked for, so a reply that reports it cannot be priced at all.
+    let fast = usage
+        .speed
+        .as_ref()
+        .is_some_and(|s| *s != BetaSpeed::Standard);
+    if fast {
+        reasons.add(EstimateReason::Surcharge);
+    }
 
     let summed = attempts
         .iter()
@@ -316,22 +345,34 @@ pub(crate) fn price(
         by_attempt = by_attempt.checked_add(exact(attempt.model.as_deref(), &attempt.usage)?)?;
     }
 
+    // Whether an entry of the list cannot be priced: then neither it nor the totals can be taken
+    // to include the other.
+    let unlisted = attempts.iter().any(|attempt| {
+        attempt
+            .model
+            .as_deref()
+            .is_none_or(|id| !table.iter().any(|model| model.id == id))
+    });
+    let entry = unlisted || reasons.0.contains(&EstimateReason::UnknownIteration);
+    let unpriceable = entry || fast || reasons.0.contains(&EstimateReason::NegativeCount);
+
     let numerator = if reasons.0.is_empty() {
         by_top.max(by_attempt)
     } else {
-        let mut tokens = used.total()?;
-        if reasons.0.contains(&EstimateReason::NegativeCount) {
-            let least = u128::from(floor.request_bytes)
-                + u128::from(HIDDEN_PROMPT_TOKENS)
-                + u128::from(floor.max_output);
-            tokens = tokens.max(least);
-        }
+        let tokens = if entry {
+            top.total()?.checked_add(summed.total()?)?
+        } else {
+            used.total()?
+        };
         tokens
             .checked_mul(u128::from(ceiling))?
             .checked_mul(tenths)?
             .div_ceil(10)
     };
-    let micro_usd = u64::try_from(numerator.div_ceil(MILLION)).ok()?;
+    let mut micro_usd = u64::try_from(numerator.div_ceil(MILLION)).ok()?;
+    if unpriceable {
+        micro_usd = micro_usd.max(bound);
+    }
     let cost = Cost {
         micro_usd,
         upper_estimate: reasons.0,

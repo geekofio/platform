@@ -2,7 +2,7 @@ use std::fmt;
 
 use anthropic::types::beta::messages::{BetaContentBlock, BetaMessage, BetaStopReason};
 
-use crate::cost::{self, Floor};
+use crate::cost::{self, Tariff};
 use crate::{Config, Cost, ModelError, Usage};
 
 /// Why the model stopped. `Other` must be handled: it is never a finished answer.
@@ -92,17 +92,16 @@ pub(crate) fn read(
     message: BetaMessage,
     request_id: Option<String>,
     config: &Config,
-    floor: Floor,
+    bound: u64,
 ) -> Result<Reply, ModelError> {
-    let named = message.model.as_str();
-    let (cost, usage) = cost::price(
-        &message.usage,
-        named,
-        &config.models,
-        config.ceiling_price,
-        floor,
-    )
-    .ok_or(ModelError::CostOverflow)?;
+    let tariff = Tariff {
+        table: &config.models,
+        ceiling: config.ceiling_price,
+        asked_global: config.inference_geo == "global",
+        bound,
+    };
+    let (cost, usage) = cost::price(&message.usage, message.model.as_str(), tariff)
+        .ok_or(ModelError::CostOverflow)?;
     let Some(reason) = message.stop_reason.as_ref().map(stop_reason) else {
         return Err(ModelError::Unusable {
             cost,
@@ -133,7 +132,6 @@ mod tests {
 
     use super::{read, request_id};
     use crate::ModelError;
-    use crate::cost::Floor;
 
     #[test]
     fn a_cost_too_large_to_hold_is_an_error_of_its_own() {
@@ -151,11 +149,7 @@ mod tests {
             "usage": {"input_tokens": i64::MAX, "output_tokens": 0},
         }))
         .unwrap();
-        let floor = Floor {
-            request_bytes: 1,
-            max_output: 1,
-        };
-        let error = read(message, None, &config, floor).unwrap_err();
+        let error = read(message, None, &config, 1).unwrap_err();
         assert_eq!(error, ModelError::CostOverflow);
         assert!(error.may_have_been_billed());
     }

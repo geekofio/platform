@@ -124,7 +124,7 @@ impl Client {
     }
 
     // Everything that refuses a request, so that nothing is sent for one that fails it.
-    fn prepare(&self, request: &Request) -> Result<(MessageCreateParams, Floor), Refused> {
+    fn prepare(&self, request: &Request) -> Result<(MessageCreateParams, u64), Refused> {
         let config = &self.config;
         if !config.models.iter().any(|model| model.id == request.model) {
             return Err(Refused::UnknownModel);
@@ -143,7 +143,13 @@ impl Client {
             request_bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
             max_output: u64::from(request.max_tokens),
         };
-        Ok((params, floor))
+        let list =
+            config.inference_geo == "global" && config.service_tier == ServiceTier::StandardOnly;
+        // The API's default routing goes one model deep.
+        let attempts = if config.fallbacks { 2 } else { 1 };
+        let tenths = if list { 10 } else { 11 };
+        let bound = cost::bound(floor, attempts, config.ceiling_price, tenths);
+        Ok((params, bound))
     }
 
     /// A bound on what one `complete` of `request` is billed, in millionths of a US dollar. Record
@@ -164,19 +170,12 @@ impl Client {
     /// its tokens are taken to be no more than its bytes without the vendor saying so; a ceiling
     /// below the price of an unlisted fallback model; a change to the routing or the surcharges.
     pub fn cost_bound(&self, request: &Request) -> Result<u64, Refused> {
-        let (_, floor) = self.prepare(request)?;
-        let config = &self.config;
-        let list =
-            config.inference_geo == "global" && config.service_tier == ServiceTier::StandardOnly;
-        // The API's default routing goes one model deep.
-        let attempts = if config.fallbacks { 2 } else { 1 };
-        let tenths = if list { 10 } else { 11 };
-        Ok(cost::bound(floor, attempts, config.ceiling_price, tenths))
+        Ok(self.prepare(request)?.1)
     }
 
     /// Makes one model call. Dropping the future loses the account of a call already sent.
     pub async fn complete(&self, request: Request) -> Result<Reply, ModelError> {
-        let (params, floor) = self.prepare(&request)?;
+        let (params, bound) = self.prepare(&request)?;
         let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
 
         // The range bounds the retries, whatever is decided about each one.
@@ -185,7 +184,7 @@ impl Client {
             let error = match self.attempt(params.clone(), stream).await {
                 Ok((message, id)) => {
                     let id = request_id(id.as_deref());
-                    return reply::read(message, id, &self.config, floor);
+                    return reply::read(message, id, &self.config, bound);
                 }
                 Err(error) => error,
             };

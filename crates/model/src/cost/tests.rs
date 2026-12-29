@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::EstimateReason::{
     CacheLifetimeMissing, NegativeCount, ServerTool, Surcharge, UnknownIteration, UnknownModel,
 };
-use super::{Cost, EstimateReason, Floor, Usage, bound, price};
+use super::{Cost, EstimateReason, Floor, Tariff, Usage, bound, price};
 use crate::{LongPrompt, Model, Prices};
 
 fn prices(input: u64, output: u64, read: u64, five: u64, hour: u64) -> Prices {
@@ -45,9 +45,25 @@ fn floor() -> Floor {
     }
 }
 
-fn of(usage: Value, model: &str) -> (Cost, Usage) {
+fn tariff(table: &[Model], ceiling: u64, bound: u64) -> Tariff<'_> {
+    Tariff {
+        table,
+        ceiling,
+        asked_global: true,
+        bound,
+    }
+}
+
+fn priced(usage: Value, model: &str, asked_global: bool, bound: u64) -> (Cost, Usage) {
     let usage: BetaUsage = serde_json::from_value(usage).unwrap();
-    price(&usage, model, &table(), HIGHEST * 1_000_000, floor()).unwrap()
+    let table = table();
+    let mut tariff = tariff(&table, HIGHEST * 1_000_000, bound);
+    tariff.asked_global = asked_global;
+    price(&usage, model, tariff).unwrap()
+}
+
+fn of(usage: Value, model: &str) -> (Cost, Usage) {
+    priced(usage, model, true, 0)
 }
 
 fn exact(usage: Value, model: &str) -> u64 {
@@ -135,7 +151,7 @@ fn an_unknown_model_is_charged_the_highest_price_for_every_token() {
 }
 
 #[test]
-fn a_negative_count_is_charged_as_the_most_the_request_could_use() {
+fn a_negative_count_is_never_charged_less_than_the_bound() {
     for field in [
         "input_tokens",
         "output_tokens",
@@ -144,11 +160,60 @@ fn a_negative_count_is_charged_as_the_most_the_request_could_use() {
     ] {
         let mut usage = json!({"input_tokens": 1, "output_tokens": 1});
         usage[field] = json!(-1);
-        // 500 bytes, 1000 hidden tokens and 2000 of output.
-        assert_eq!(upper(usage, "large", &[NegativeCount]), 3_500 * HIGHEST);
+        let (cost, _) = priced(usage, "large", true, 1_000_000);
+        assert_eq!(cost.upper_estimate, [NegativeCount]);
+        assert_eq!(cost.micro_usd, 1_000_000);
     }
-    let large = json!({"input_tokens": 9_000, "output_tokens": -1});
-    assert_eq!(upper(large, "large", &[NegativeCount]), 9_000 * HIGHEST);
+    let large = json!({"input_tokens": 90_000, "output_tokens": -1});
+    let (cost, _) = priced(large, "large", true, 1_000_000);
+    assert_eq!(cost.micro_usd, 90_000 * HIGHEST);
+}
+
+#[test]
+fn what_cannot_be_priced_is_never_charged_less_than_the_bound() {
+    let bounded = |usage: Value| priced(usage, "large", true, 1_000_000).0.micro_usd;
+    let unknown = listed(1, 1, vec![json!({"type": "something_new"})]);
+    assert_eq!(bounded(unknown), 1_000_000);
+    let compaction = listed(1, 1, vec![entry("compaction", None, 1, 1)]);
+    assert_eq!(bounded(compaction), 1_000_000);
+    let unlisted = listed(1, 1, vec![entry("message", Some("other"), 1, 1)]);
+    assert_eq!(bounded(unlisted), 1_000_000);
+    let fast = json!({"input_tokens": 1, "output_tokens": 1, "speed": "fast"});
+    assert_eq!(bounded(fast), 1_000_000);
+    // An estimate for a reason that leaves the counts whole is not raised to it.
+    let other = json!({"input_tokens": 1, "output_tokens": 1});
+    let (cost, _) = priced(other, "other", true, 1_000_000);
+    assert_eq!(cost.micro_usd, 2 * HIGHEST);
+}
+
+#[test]
+fn an_entry_of_a_new_kind_is_counted_on_top_of_the_totals() {
+    let new = json!({"type": "something_new", "input_tokens": 1_000_000, "output_tokens": 3,
+                     "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7});
+    let usage = listed(10, 10, vec![entry("message", Some("large"), 10, 10), new]);
+    let (cost, counted) = of(usage, "large");
+    assert_eq!(
+        cost.upper_estimate,
+        [UnknownIteration, CacheLifetimeMissing, UnknownModel]
+    );
+    // The totals, then both entries.
+    assert_eq!(cost.micro_usd, (20 + 20 + 1_000_015) * HIGHEST);
+    assert_eq!((counted.input, counted.cache_read), (1_000_010, 5));
+}
+
+#[test]
+fn inference_outside_the_asked_geography_is_surcharged_unless_the_reply_says_global() {
+    for geo in [None, Some("not_available"), Some("us")] {
+        let mut usage = json!({"input_tokens": 100, "output_tokens": 0});
+        if let Some(geo) = geo {
+            usage["inference_geo"] = json!(geo);
+        }
+        let (cost, _) = priced(usage, "large", false, 0);
+        assert_eq!(cost.upper_estimate, [Surcharge], "{geo:?}");
+        assert_eq!(cost.micro_usd, 100 * HIGHEST * 11 / 10);
+    }
+    let global = json!({"input_tokens": 100, "output_tokens": 0, "inference_geo": "global"});
+    assert_eq!(priced(global, "large", false, 0).0.micro_usd, 400);
 }
 
 #[test]
@@ -195,10 +260,8 @@ fn a_rate_above_list_price_is_covered() {
         usage
     };
     let list = 100 * HIGHEST;
-    assert_eq!(
-        upper(with("speed", "fast"), "large", &[Surcharge]),
-        list * 2
-    );
+    // Fast mode gets no guessed multiplier: every token at the ceiling, and the bound beneath.
+    assert_eq!(upper(with("speed", "fast"), "large", &[Surcharge]), list);
     assert_eq!(
         upper(with("inference_geo", "us"), "large", &[Surcharge]),
         list * 11 / 10
@@ -276,7 +339,7 @@ fn an_entry_without_a_model_takes_the_answering_one_only_without_a_fallback() {
             entry("fallback_message", Some("large"), 10, 0),
         ],
     );
-    assert_eq!(upper(mixed, "large", &[UnknownModel]), 20 * HIGHEST);
+    assert_eq!(upper(mixed, "large", &[UnknownModel]), 30 * HIGHEST);
 }
 
 #[test]
@@ -289,18 +352,20 @@ fn an_unknown_model_in_the_list_is_an_upper_estimate() {
             entry("fallback_message", Some("large"), 1, 1),
         ],
     );
-    assert_eq!(upper(usage, "large", &[UnknownModel]), 102 * HIGHEST);
+    // The totals and both entries.
+    assert_eq!(upper(usage, "large", &[UnknownModel]), 104 * HIGHEST);
 }
 
 #[test]
 fn entries_this_crate_cannot_price_are_an_upper_estimate() {
     let compaction = listed(1, 1, vec![entry("compaction", None, 70, 7)]);
     let reasons = [UnknownIteration, UnknownModel];
-    assert_eq!(upper(compaction, "large", &reasons), 77 * HIGHEST);
+    assert_eq!(upper(compaction, "large", &reasons), 79 * HIGHEST);
     let advisor = listed(1, 1, vec![entry("advisor_message", Some("large"), 70, 7)]);
-    assert_eq!(upper(advisor, "large", &reasons), 77 * HIGHEST);
+    assert_eq!(upper(advisor, "large", &reasons), 79 * HIGHEST);
     let new = listed(1, 1, vec![json!({"type": "something_new"})]);
-    assert_eq!(upper(new, "large", &[UnknownIteration]), 2 * HIGHEST);
+    let reasons = [UnknownIteration, UnknownModel];
+    assert_eq!(upper(new, "large", &reasons), 2 * HIGHEST);
 }
 
 #[test]
@@ -313,7 +378,7 @@ fn a_cost_that_does_not_fit_is_an_error() {
     let most = i64::MAX;
     let over = |usage: Value, model: &str| {
         let usage: BetaUsage = serde_json::from_value(usage).unwrap();
-        price(&usage, model, &dear, u64::MAX, floor())
+        price(&usage, model, tariff(&dear, u64::MAX, 0))
     };
     let one = json!({"input_tokens": 1_000_000, "output_tokens": 1});
     assert_eq!(over(one, "dear"), None);
@@ -349,10 +414,10 @@ fn the_bound_counts_the_prompt_and_the_output_of_every_attempt() {
 }
 
 #[test]
-fn surcharges_multiply() {
+fn fast_inference_abroad_keeps_the_geography_surcharge() {
     let both = json!({"input_tokens": 100, "output_tokens": 0,
                       "speed": "fast", "inference_geo": "us"});
-    assert_eq!(upper(both, "large", &[Surcharge]), 100 * HIGHEST * 22 / 10);
+    assert_eq!(upper(both, "large", &[Surcharge]), 100 * HIGHEST * 11 / 10);
 }
 
 #[test]
