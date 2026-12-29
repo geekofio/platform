@@ -9,6 +9,7 @@ use common::charter::charter_file;
 use common::*;
 use geekofio_gateway::{DenyReason, Engine};
 use geekofio_service::{Call, Config, Gateway, MAX_ID_BYTES, Tier};
+use geekofio_store::audit::More;
 use geekofio_store::{agents, audit};
 use sqlx::PgPool;
 
@@ -34,10 +35,10 @@ async fn assert_flagged(world: &World, agent: &str, why: &str) {
 }
 
 async fn listed(world: &World) -> Vec<(Option<String>, String)> {
-    let found = audit::forbidden_since(&world.steward, UNIX_EPOCH)
+    let found = audit::forbidden_since(&world.steward, UNIX_EPOCH, None)
         .await
         .unwrap();
-    assert_eq!(found.more, 0);
+    assert_eq!(found.more, More::Exactly(0));
     let attempts = found.attempts.into_iter().rev();
     attempts
         .map(|attempt| (attempt.agent, attempt.action))
@@ -231,7 +232,7 @@ async fn policies_that_permit_a_forbidden_action_are_overruled(pool: PgPool) {
         allowed(world.call("worker", read_task()).await);
     }
     assert_eq!(world.count("geekofio.approval_request").await, 0);
-    let found = audit::forbidden_since(&world.steward, before)
+    let found = audit::forbidden_since(&world.steward, before, None)
         .await
         .unwrap();
     assert_eq!(found.attempts.len(), 24);

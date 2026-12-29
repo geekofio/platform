@@ -14,7 +14,11 @@ alter table geekofio.audit_entry
             'unclaimed', 'lease_unreadable', 'forbidden_action', 'forbidden_permitted'
         ]::pg_catalog.text[]));
 
--- The steward's list reads these rows and no others, however long the log is.
-create index audit_entry_forbidden on geekofio.audit_entry (time_micros, sequence)
+-- The steward's lists read these rows and no others, however long the log is. One index finds
+-- where a window opens, and the other pages from there.
+create index audit_entry_forbidden_time on geekofio.audit_entry (time_micros, sequence)
+    where reason operator(pg_catalog.=) any
+        (array['forbidden_action', 'forbidden_permitted']::pg_catalog.text[]);
+create index audit_entry_forbidden_sequence on geekofio.audit_entry (sequence)
     where reason operator(pg_catalog.=) any
         (array['forbidden_action', 'forbidden_permitted']::pg_catalog.text[]);
