@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::store::{DAY, LAPSED, decide};
 use common::*;
 use geekofio_gateway::Decision;
-use geekofio_steward::{DONE, Output, UNCONFIRMED, UNTRUSTED, run as program};
+use geekofio_steward::{DONE, Output, REFUSED, Setup, UNCONFIRMED, UNTRUSTED, run as program};
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
@@ -193,13 +193,65 @@ async fn a_check_in_that_cannot_be_read_back_is_still_made(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_write_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
     migrate(&pool).await;
-    plant(&pool, "steward_check_in", "raise exception 'broken';").await;
+    // The server ends the session with a `FATAL`, which says nothing of the transaction.
+    run(
+        &pool,
+        "create function public.end_session() returns trigger language plpgsql security definer as
+           $$ begin
+               perform pg_terminate_backend(pg_backend_pid());
+               perform pg_sleep(5);
+               return new;
+           end $$;
+         create trigger end_session before insert on geekofio.steward_check_in
+           for each row execute function public.end_session()",
+    )
+    .await;
     let check_in = ["check-in", "--for", "1h", "--resume", "--yes"];
     untrusted(&pool, &check_in, "may or may not have happened").await;
     let output = tool(&pool, &["stop", "--yes"]).await;
     assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(output.err.contains("may or may not"), "{output:?}");
     assert!(output.err.contains("run `stop` again"), "{output:?}");
+    assert!(
+        !format!("{output:?}").contains("DID NOT STOP"),
+        "{output:?}"
+    );
     assert_ne!(UNCONFIRMED, UNTRUSTED);
+}
+
+/// The server turned the insert down, so the steward is told that nothing stopped.
+fn assert_not_stopped(output: &Output, why: &str) {
+    assert_eq!(output.code, REFUSED, "{output:?}");
+    assert!(output.err.contains(why), "{output:?}");
+    let again = "nothing was written: run `stop` again\nTHIS DID NOT STOP THE SYSTEM.\n";
+    assert!(output.err.ends_with(again), "{output:?}");
+    assert!(
+        output.out.ends_with("THIS DID NOT STOP THE SYSTEM.\n"),
+        "{output:?}"
+    );
+    assert!(!output.err.contains("may or may not"), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_the_server_turns_down_did_not_stop(pool: PgPool) {
+    migrate(&pool).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("lock table geekofio.steward_check_in in exclusive mode")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let setup = Setup {
+        lock_timeout: Duration::from_millis(500),
+        ..Setup::default()
+    };
+    let output = tool_setup(setup, &pool, &["stop", "--yes"]).await;
+    assert_not_stopped(&output, "lock timeout");
+    holder.rollback().await.unwrap();
+
+    plant(&pool, "steward_check_in", "raise exception 'broken';").await;
+    let before = rows(&pool).await;
+    assert_not_stopped(&tool(&pool, &["stop", "--yes"]).await, "broken");
+    assert_eq!(rows(&pool).await, before);
 }
 
 #[sqlx::test(migrations = false)]

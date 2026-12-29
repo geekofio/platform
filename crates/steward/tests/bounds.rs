@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::store::approval::{AS_GATEWAY, file, publish};
 use common::*;
-use geekofio_steward::{DONE, Setup, UNCONFIRMED, UNTRUSTED, run, run_into, run_with};
+use geekofio_steward::{DONE, REFUSED, Setup, UNCONFIRMED, UNTRUSTED, run, run_into, run_with};
 use geekofio_store::ledger;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -47,9 +47,13 @@ async fn the_server_gives_up_on_a_statement(pool: PgPool) {
     let began = Instant::now();
     let output = tool_setup(bounded(SOON, NEVER), &pool, &["stop", "--yes"]).await;
     assert!(began.elapsed() < Duration::from_secs(10));
-    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    // The server says it gave the statement up, so nothing was written.
+    assert_eq!(output.code, REFUSED, "{output:?}");
     assert!(output.err.contains("statement timeout"), "{output:?}");
-    assert!(output.err.contains("run `stop` again"), "{output:?}");
+    assert!(
+        output.err.contains("nothing was written: run `stop` again"),
+        "{output:?}"
+    );
 }
 
 #[sqlx::test(migrations = false)]

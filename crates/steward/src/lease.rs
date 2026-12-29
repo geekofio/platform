@@ -6,7 +6,7 @@ use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
-use crate::failure::{Failure, confirmed, unsure, unsure_stop};
+use crate::failure::{Failure, confirmed, failed_stop, unsure};
 use crate::report::Report;
 use crate::text::{say, span, utc};
 
@@ -133,7 +133,7 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
     confirmed(yes)?;
     out.stopping = true;
     out.sending();
-    lease::check_in(pool, AT_ONCE).await.map_err(unsure_stop)?;
+    lease::check_in(pool, AT_ONCE).await.map_err(failed_stop)?;
     out.written();
     let after = lease::read(pool).await;
     // The stop's own row should be there to read.

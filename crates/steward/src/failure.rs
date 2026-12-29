@@ -2,6 +2,7 @@
 
 use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
+use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
 use crate::text::escape;
 use crate::{REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
@@ -96,6 +97,31 @@ pub(crate) fn unsure(failure: impl Into<Failure>) -> Failure {
     }
 }
 
+/// Whether the failure of a write shows that it did not happen. An `ERROR` from the server
+/// rolls its transaction back, and a pool that gives no connection has sent nothing. A `FATAL`
+/// can follow a commit.
+fn wrote_nothing(error: &StoreError) -> bool {
+    match error {
+        StoreError::Database(sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed) => true,
+        StoreError::Database(error) => error
+            .as_database_error()
+            .and_then(|server| server.try_downcast_ref::<PgDatabaseError>())
+            .is_some_and(|server| matches!(server.severity(), PgSeverity::Error)),
+        _ => false,
+    }
+}
+
+/// Why a `stop` was not written, or may not have been.
+pub(crate) fn failed_stop(error: StoreError) -> Failure {
+    let certain = wrote_nothing(&error);
+    match Failure::from(error) {
+        Failure::Database(why) | Failure::Refused(why) if certain => {
+            Failure::Refused(format!("{why}\nnothing was written: run `stop` again"))
+        }
+        failure => unsure_stop(failure),
+    }
+}
+
 /// [`unsure`] for `stop`, which is always safe to run again.
 pub(crate) fn unsure_stop(failure: impl Into<Failure>) -> Failure {
     match failure.into() {
@@ -125,6 +151,22 @@ mod tests {
             UNCONFIRMED
         );
         assert_eq!(unsure_stop(LedgerError::WouldOverdraw).report().0, REFUSED);
+    }
+
+    #[test]
+    fn a_stop_is_known_unwritten_only_where_nothing_can_have_committed() {
+        let lost = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let report = |error: sqlx::Error| failed_stop(error.into()).report();
+        let (code, why) = report(sqlx::Error::PoolTimedOut);
+        assert_eq!(code, REFUSED);
+        assert!(
+            why.contains("nothing was written: run `stop` again"),
+            "{why}"
+        );
+        assert_eq!(report(sqlx::Error::PoolClosed).0, REFUSED);
+        let (code, why) = report(sqlx::Error::Io(lost()));
+        assert_eq!(code, UNCONFIRMED);
+        assert!(why.contains("may or may not"), "{why}");
     }
 
     #[test]
