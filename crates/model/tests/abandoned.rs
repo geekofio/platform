@@ -2,37 +2,42 @@
 
 mod common;
 
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use common::*;
-use geekofio_model::{Abandoned, Client, Config, ModelError, StopReason};
+use geekofio_model::{Abandoned, Client, ModelError, Recorded, StopReason};
 
 const MODEL: &str = "claude-haiku-5-5";
 const LEAVES_AFTER: Duration = Duration::from_millis(300);
 const ANSWERS_AFTER: Duration = Duration::from_millis(800);
 
-fn watched(server: &Server, config: Config) -> (Client, Receiver<Abandoned>) {
-    let (told, abandoned) = channel();
-    let client =
-        Client::with_insecure_test_server(config, Tokens::default(), &server.url, move |call| {
-            told.send(call).unwrap();
-        })
-        .unwrap();
-    (client, abandoned)
+/// Who was charged, and for what.
+type Charge = (&'static str, Abandoned);
+
+/// The callback of one agent's call: it charges that agent.
+fn charge_to(
+    agent: &'static str,
+    ledger: &Sender<Charge>,
+) -> impl FnOnce(Abandoned) -> Recorded + Send + 'static {
+    let ledger = ledger.clone();
+    move |call| {
+        ledger.send((agent, call)).unwrap();
+        Recorded::durably()
+    }
 }
 
 /// Starts a call and drops it while the server is still working on it.
-async fn leave(client: &Client, server: &Server) {
-    let left = tokio::time::timeout(LEAVES_AFTER, client.complete(request(MODEL))).await;
+async fn leave(client: &Client, agent: &'static str, ledger: &Sender<Charge>) {
+    let call = client.complete(request(MODEL), charge_to(agent, ledger));
+    let left = tokio::time::timeout(LEAVES_AFTER, call).await;
     assert!(left.is_err(), "the server answered too soon");
-    assert_eq!(server.messages().len(), 1);
 }
 
-async fn told(abandoned: &Receiver<Abandoned>) -> Abandoned {
+async fn charged(ledger: &Receiver<Charge>) -> Charge {
     for _ in 0..100 {
-        if let Ok(call) = abandoned.try_recv() {
-            return call;
+        if let Ok(charge) = ledger.try_recv() {
+            return charge;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -43,24 +48,40 @@ async fn told(abandoned: &Receiver<Abandoned>) -> Abandoned {
 async fn a_reply_nobody_waits_for_is_still_priced() {
     let server = Server::start().await;
     server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).after(ANSWERS_AFTER));
-    let (client, abandoned) = watched(&server, config());
-    leave(&client, &server).await;
-    let call = told(&abandoned).await;
-    assert_eq!(call.model, MODEL);
+    let client = client(&server);
+    let (ledger, charges) = channel();
+    leave(&client, "one", &ledger).await;
+    let (agent, call) = charged(&charges).await;
+    assert_eq!((agent, call.model.as_str()), ("one", MODEL));
     assert_eq!(call.charge_micro_usd, 2);
     assert_eq!(call.outcome.unwrap().stop_reason, StopReason::EndTurn);
 }
 
 #[tokio::test]
+async fn of_two_agents_sharing_a_client_the_one_that_left_is_charged() {
+    let server = Server::start().await;
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).after(ANSWERS_AFTER));
+    let client = client(&server);
+    let (ledger, charges) = channel();
+    leave(&client, "left", &ledger).await;
+    client
+        .complete(request(MODEL), charge_to("stayed", &ledger))
+        .await
+        .unwrap();
+    let (agent, call) = charged(&charges).await;
+    assert_eq!((agent, call.charge_micro_usd), ("left", 2));
+    assert!(charges.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[tokio::test]
 async fn a_lost_reply_nobody_waits_for_is_charged_the_bound() {
     let server = Server::start().await;
-    let mut hang_up = Answer::hang_up().after(ANSWERS_AFTER);
-    hang_up.stall = false;
-    server.answer(hang_up);
-    let (client, abandoned) = watched(&server, config());
+    server.answer(Answer::hang_up().after(ANSWERS_AFTER));
+    let client = client(&server);
     let bound = client.cost_bound(&request(MODEL)).unwrap();
-    leave(&client, &server).await;
-    let call = told(&abandoned).await;
+    let (ledger, charges) = channel();
+    leave(&client, "one", &ledger).await;
+    let (_, call) = charged(&charges).await;
     assert_eq!(call.charge_micro_usd, bound);
     assert_eq!(
         call.outcome.unwrap_err(),
@@ -78,22 +99,30 @@ async fn an_abandoned_call_is_not_retried_and_costs_nothing_when_turned_down() {
     );
     let mut config = config();
     config.max_retries = 3;
-    let (client, abandoned) = watched(&server, config);
-    leave(&client, &server).await;
-    let call = told(&abandoned).await;
+    let client = with(&server, config, Tokens::default());
+    let (ledger, charges) = channel();
+    leave(&client, "one", &ledger).await;
+    let (_, call) = charged(&charges).await;
     assert_eq!(call.charge_micro_usd, 0);
     assert_eq!(server.messages().len(), 1);
 }
 
 #[tokio::test]
-async fn a_caller_that_waits_is_the_only_one_told() {
+async fn a_caller_that_waits_is_not_charged_through_the_callback() {
     let server = Server::start().await;
-    let (client, abandoned) = watched(&server, config());
-    client.complete(request(MODEL)).await.unwrap();
+    let client = client(&server);
+    let (ledger, charges) = channel();
+    client
+        .complete(request(MODEL), charge_to("one", &ledger))
+        .await
+        .unwrap();
     server.answer(Answer::error(500));
-    client.complete(request(MODEL)).await.unwrap_err();
+    client
+        .complete(request(MODEL), charge_to("one", &ledger))
+        .await
+        .unwrap_err();
     drop(client);
-    assert!(abandoned.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(charges.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
 #[test]
@@ -101,12 +130,14 @@ fn a_runtime_that_shuts_down_mid_call_still_charges_the_bound() {
     let server_runtime = tokio::runtime::Runtime::new().unwrap();
     let server = server_runtime.block_on(Server::start());
     server.answer(Answer::stall());
-    let (client, abandoned) = watched(&server, config());
+    let client = client(&server);
     let bound = client.cost_bound(&request(MODEL)).unwrap();
+    let (ledger, charges) = channel();
     let caller = tokio::runtime::Runtime::new().unwrap();
-    caller.block_on(leave(&client, &server));
-    assert!(abandoned.try_recv().is_err());
+    caller.block_on(leave(&client, "one", &ledger));
+    assert_eq!(server.messages().len(), 1);
+    assert!(charges.try_recv().is_err());
     drop(caller);
-    let call = abandoned.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (_, call) = charges.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(call.charge_micro_usd, bound);
 }

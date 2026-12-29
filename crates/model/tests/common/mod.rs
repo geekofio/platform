@@ -6,14 +6,14 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use geekofio_model::{
     Client, Config, Effort, IdentityError, IdentitySource, IdentityToken, LongPrompt, Message,
-    Model, Prices, Request, ServiceTier, UserBlock,
+    Model, ModelError, Prices, Recorded, Reply, Request, ServiceTier, UserBlock,
 };
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
@@ -333,7 +333,28 @@ pub fn client(server: &Server) -> Client {
 }
 
 pub fn with(server: &Server, config: Config, tokens: Tokens) -> Client {
-    Client::with_insecure_test_server(config, tokens, &server.url, drop).unwrap()
+    Client::with_insecure_test_server(config, tokens, &server.url).unwrap()
+}
+
+/// A call whose caller stays for the result.
+pub trait Ask {
+    async fn ask(&self, request: Request) -> Result<Reply, ModelError>;
+}
+
+impl Ask for Client {
+    /// Also checks that the callback for an abandoned call is not the way the result arrives.
+    async fn ask(&self, request: Request) -> Result<Reply, ModelError> {
+        let called = Arc::new(AtomicBool::new(false));
+        let seen = called.clone();
+        let result = self
+            .complete(request, move |_| {
+                seen.store(true, Ordering::SeqCst);
+                Recorded::durably()
+            })
+            .await;
+        assert!(!called.load(Ordering::SeqCst), "reported as abandoned");
+        result
+    }
 }
 
 pub fn request(model: &str) -> Request {

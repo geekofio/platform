@@ -18,7 +18,7 @@ async fn the_request_carries_what_was_asked_and_nothing_else() {
         description: "Looks".into(),
         input_schema: json!({"type": "object", "properties": {"q": {"type": "string"}}}),
     }];
-    let reply = client(&server).complete(asked).await.unwrap();
+    let reply = client(&server).ask(asked).await.unwrap();
     assert_eq!(reply.stop_reason, StopReason::EndTurn);
     assert_eq!(reply.content.len(), 1);
     assert_eq!(reply.model, "claude-haiku-5-5");
@@ -72,7 +72,7 @@ async fn the_configured_geography_and_tier_are_sent() {
     config.inference_geo = "us".into();
     config.service_tier = ServiceTier::Auto;
     with(&server, config, Tokens::default())
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     let sent = &server.messages()[0].body;
@@ -87,7 +87,7 @@ async fn an_unknown_answering_model_is_priced_at_the_ceiling() {
     let mut config = config();
     config.ceiling_price = 30_000_000;
     let reply = with(&server, config, Tokens::default())
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     assert_eq!(reply.cost.micro_usd, 12 * 30);
@@ -111,7 +111,7 @@ async fn the_bound_on_a_call_counts_each_attempt_and_any_surcharge() {
         let client = with(&server, config, Tokens::default());
         let asked = request("claude-haiku-5-5");
         let bound = client.cost_bound(&asked).unwrap();
-        client.complete(asked).await.unwrap();
+        client.ask(asked).await.unwrap();
         let sent = server.messages().last().unwrap().body.clone();
         let bytes = serde_json::to_vec(&sent).unwrap().len() as u64;
         // 1,000 hidden prompt tokens and a `max_tokens` of 1,000. A second attempt reads the
@@ -137,7 +137,7 @@ async fn a_conversation_that_does_not_end_with_the_user_is_refused() {
     asked.messages.push(Message::Assistant(vec![said]));
     for messages in [asked.messages.clone(), Vec::new()] {
         asked.messages = messages;
-        let error = client.complete(asked.clone()).await.unwrap_err();
+        let error = client.ask(asked.clone()).await.unwrap_err();
         assert_eq!(error, Refused::LastMessage.into());
     }
     assert_eq!(server.requests(), 0);
@@ -156,7 +156,7 @@ async fn an_earlier_reply_may_not_carry_what_the_api_would_expand() {
         let block: BetaContentBlock = serde_json::from_value(block).unwrap();
         asked.messages.push(Message::Assistant(vec![block]));
         asked.messages.push(last);
-        let error = client.complete(asked).await.unwrap_err();
+        let error = client.ask(asked).await.unwrap_err();
         assert_eq!(error, Refused::Content.into());
     }
     assert_eq!(server.requests(), 0);
@@ -176,7 +176,7 @@ async fn every_effort_is_sent_by_name() {
     for (index, (effort, name)) in efforts.into_iter().enumerate() {
         let mut asked = request("claude-haiku-5-5");
         asked.effort = effort;
-        client.complete(asked).await.unwrap();
+        client.ask(asked).await.unwrap();
         assert_eq!(
             server.messages()[index].body["output_config"]["effort"],
             name
@@ -190,7 +190,7 @@ async fn without_fallbacks_neither_the_field_nor_the_beta_is_sent() {
     let mut config = config();
     config.fallbacks = false;
     with(&server, config, Tokens::default())
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     let sent = &server.messages()[0];
@@ -203,7 +203,7 @@ async fn without_fallbacks_neither_the_field_nor_the_beta_is_sent() {
 async fn the_exchange_sends_the_configured_ids_and_the_token() {
     let server = Server::start().await;
     client(&server)
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     let exchange = &server.exchanges()[0];
@@ -225,19 +225,19 @@ async fn the_exchange_sends_the_configured_ids_and_the_token() {
 async fn refusals_before_sending_reach_no_server() {
     let server = Server::start().await;
     let client = client(&server);
-    let unknown = client.complete(request("claude-haiku-4-5")).await;
+    let unknown = client.ask(request("claude-haiku-4-5")).await;
     assert_eq!(unknown.unwrap_err(), Refused::UnknownModel.into());
 
     let mut asked = request("claude-haiku-5-5");
     for max_tokens in [0, 64_001] {
         asked.max_tokens = max_tokens;
-        let error = client.complete(asked.clone()).await.unwrap_err();
+        let error = client.ask(asked.clone()).await.unwrap_err();
         assert_eq!(error, Refused::MaxTokens.into());
     }
 
     asked.max_tokens = 10;
     asked.messages = vec![Message::User(vec![UserBlock::Text("x".repeat(100_000))])];
-    let error = client.complete(asked.clone()).await.unwrap_err();
+    let error = client.ask(asked.clone()).await.unwrap_err();
     assert_eq!(error, Refused::TooLarge.into());
 
     let mut deep = json!({});
@@ -252,7 +252,7 @@ async fn refusals_before_sending_reach_no_server() {
             description: String::new(),
             input_schema: schema,
         }];
-        let error = client.complete(asked).await.unwrap_err();
+        let error = client.ask(asked).await.unwrap_err();
         assert_eq!(error, Refused::ToolSchema.into());
     }
     assert_eq!(server.requests(), 0);
@@ -260,13 +260,13 @@ async fn refusals_before_sending_reach_no_server() {
     // The same requests within the limits go through.
     let mut asked = request("claude-haiku-5-5");
     asked.max_tokens = 64_000;
-    let streamed = client.complete(asked).await;
+    let streamed = client.ask(asked).await;
     assert!(
         streamed.is_err(),
         "the stand-in answered a stream with JSON"
     );
     assert_eq!(server.messages().len(), 1);
-    assert!(client.complete(request("claude-haiku-5-5")).await.is_ok());
+    assert!(client.ask(request("claude-haiku-5-5")).await.is_ok());
 }
 
 #[tokio::test]
@@ -283,9 +283,9 @@ async fn a_schema_at_the_depth_limit_is_taken() {
         description: String::new(),
         input_schema: json!({"type": "object", "x": deep}),
     }];
-    client(&server).complete(asked.clone()).await.unwrap();
+    client(&server).ask(asked.clone()).await.unwrap();
     asked.tools[0].input_schema["x"] = json!([asked.tools[0].input_schema["x"].clone()]);
-    let error = client(&server).complete(asked).await.unwrap_err();
+    let error = client(&server).ask(asked).await.unwrap_err();
     assert_eq!(error, Refused::ToolSchema.into());
 }
 
@@ -293,7 +293,7 @@ async fn a_schema_at_the_depth_limit_is_taken() {
 async fn a_request_of_exactly_the_limit_is_sent() {
     let server = Server::start().await;
     let client1 = client(&server);
-    client1.complete(request("claude-haiku-5-5")).await.unwrap();
+    client1.ask(request("claude-haiku-5-5")).await.unwrap();
     let size = serde_json::to_vec(&server.messages()[0].body)
         .unwrap()
         .len();
@@ -301,7 +301,7 @@ async fn a_request_of_exactly_the_limit_is_sent() {
         let mut config = config();
         config.max_request_bytes = limit;
         let result = with(&server, config, Tokens::default())
-            .complete(request("claude-haiku-5-5"))
+            .ask(request("claude-haiku-5-5"))
             .await;
         assert_eq!(result.is_ok(), sent, "{limit}");
     }
@@ -319,7 +319,7 @@ async fn a_tool_loop_sends_back_what_the_model_said() {
     server.answer(Answer::ok(&said));
     let client = client(&server);
     let mut asked = request("claude-haiku-5-5");
-    let reply = client.complete(asked.clone()).await.unwrap();
+    let reply = client.ask(asked.clone()).await.unwrap();
     assert_eq!(reply.stop_reason, StopReason::ToolUse);
     assert!(!format!("{reply:?}").contains("toolu_1"));
     asked.messages.push(Message::Assistant(reply.content));
@@ -330,7 +330,7 @@ async fn a_tool_loop_sends_back_what_the_model_said() {
             content: "found".into(),
             is_error: true,
         }]));
-    client.complete(asked).await.unwrap();
+    client.ask(asked).await.unwrap();
     let sent = &server.messages()[1].body["messages"];
     assert_eq!(sent[1]["role"], "assistant");
     assert_eq!(sent[1]["content"], said["content"]);
@@ -348,7 +348,7 @@ async fn a_refusal_is_a_reply_with_no_content() {
     said["stop_details"] = json!({"type": "refusal", "category": "cyber", "explanation": "no"});
     server.answer(Answer::ok(&said).header("request-id", "req_9"));
     let reply = client(&server)
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     let shown = format!("{reply:?}");
@@ -384,7 +384,7 @@ async fn each_stop_reason_is_told_apart() {
         let mut said = reply("claude-haiku-5-5", usage(1, 1));
         said["stop_reason"] = json!(wire);
         server.answer(Answer::ok(&said));
-        let reply = client.complete(request("claude-haiku-5-5")).await.unwrap();
+        let reply = client.ask(request("claude-haiku-5-5")).await.unwrap();
         assert_eq!(reply.stop_reason, expected);
         assert_eq!(reply.content.len(), 1);
     }
@@ -397,7 +397,7 @@ async fn a_reply_without_a_stop_reason_is_unusable_and_priced() {
     said["stop_reason"] = Value::Null;
     server.answer(Answer::ok(&said));
     let error = client(&server)
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap_err();
     assert!(error.may_have_been_billed());
@@ -441,7 +441,7 @@ async fn a_fallback_is_priced_attempt_by_attempt_and_its_cut_off_calls_are_dropp
     ]);
     server.answer(Answer::ok(&said));
     let reply = client(&server)
-        .complete(request("claude-opus-5-6"))
+        .ask(request("claude-opus-5-6"))
         .await
         .unwrap();
     assert_eq!(reply.model, "claude-sonnet-5-6");
@@ -472,10 +472,7 @@ async fn a_tool_call_with_a_reserved_key_is_not_handed_out() {
             json!([{"type": "tool_use", "id": "toolu_1", "name": "look", "input": input}]);
         said["stop_reason"] = json!("tool_use");
         server.answer(Answer::ok(&said));
-        let error = client
-            .complete(request("claude-haiku-5-5"))
-            .await
-            .unwrap_err();
+        let error = client.ask(request("claude-haiku-5-5")).await.unwrap_err();
         assert!(error.may_have_been_billed());
         let ModelError::UnsafeToolInput { cost, .. } = error else {
             panic!("{input}: {error:?}");
@@ -488,7 +485,7 @@ async fn a_tool_call_with_a_reserved_key_is_not_handed_out() {
         let last = asked.messages[0].clone();
         asked.messages.push(Message::Assistant(vec![call]));
         asked.messages.push(last);
-        let refused = client.complete(asked).await.unwrap_err();
+        let refused = client.ask(asked).await.unwrap_err();
         assert_eq!(refused, Refused::Content.into(), "{input}");
     }
 }
@@ -504,7 +501,7 @@ async fn a_lone_number_key_reaches_the_caller_only_as_a_number() {
     said["stop_reason"] = json!("tool_use");
     server.answer(Answer::ok(&said));
     let reply = client(&server)
-        .complete(request("claude-haiku-5-5"))
+        .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
     let BetaContentBlock::ToolUse(call) = &reply.content[0] else {
@@ -551,7 +548,7 @@ async fn a_streamed_tool_call_with_a_reserved_key_is_not_handed_out() {
     ]));
     let mut asked = request("claude-haiku-5-5");
     asked.max_tokens = 30_000;
-    let error = client(&server).complete(asked).await.unwrap_err();
+    let error = client(&server).ask(asked).await.unwrap_err();
     assert!(
         matches!(error, ModelError::UnsafeToolInput { .. }),
         "{error:?}"

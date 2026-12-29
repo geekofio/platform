@@ -12,13 +12,13 @@ use http::{StatusCode, Uri};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
-use crate::account::{InFlight, Report};
+use crate::account::InFlight;
 use crate::cost::{self, Floor};
 use crate::reply::{self, request_id};
 use crate::transport::{ApiTransport, ExchangeWait, SENT, overloaded};
 use crate::{
-    Abandoned, Config, ConfigError, IdentityError, IdentitySource, ModelError, Refused, Reply,
-    Request, ServiceTier,
+    Abandoned, Config, ConfigError, IdentityError, IdentitySource, ModelError, Recorded, Refused,
+    Reply, Request, ServiceTier,
 };
 
 const ORIGIN: &str = "https://api.anthropic.com";
@@ -37,7 +37,6 @@ struct Inner {
     api: anthropic::Client,
     config: Config,
     exchange_wait: ExchangeWait,
-    report: Report,
 }
 
 /// Which identity tokens have been used, without keeping them.
@@ -86,14 +85,8 @@ fn federation<S: IdentitySource>(config: &Config, source: S) -> WorkloadIdentity
 }
 
 impl Client {
-    /// `abandoned` is told of every call whose caller stopped waiting for it, with what to
-    /// charge. It runs on whichever thread drops the result, so it must not block.
-    pub fn new(
-        config: Config,
-        source: impl IdentitySource,
-        abandoned: impl Fn(Abandoned) + Send + Sync + 'static,
-    ) -> Result<Self, ConfigError> {
-        Self::at(config, source, Arc::new(abandoned), ORIGIN)
+    pub fn new(config: Config, source: impl IdentitySource) -> Result<Self, ConfigError> {
+        Self::at(config, source, ORIGIN)
     }
 
     /// For tests only: talks to a server on this machine instead of the API.
@@ -102,7 +95,6 @@ impl Client {
         config: Config,
         source: impl IdentitySource,
         url: &str,
-        abandoned: impl Fn(Abandoned) + Send + Sync + 'static,
     ) -> Result<Self, ConfigError> {
         let loopback = url.parse::<Uri>().is_ok_and(|uri| {
             matches!(uri.scheme_str(), Some("http" | "https"))
@@ -113,16 +105,11 @@ impl Client {
         if !loopback {
             return Err(ConfigError::NotLoopback);
         }
-        Self::at(config, source, Arc::new(abandoned), url)
+        Self::at(config, source, url)
     }
 
     // Built without `from_env`, so no ANTHROPIC_* variable or profile file is read.
-    fn at(
-        config: Config,
-        source: impl IdentitySource,
-        report: Report,
-        url: &str,
-    ) -> Result<Self, ConfigError> {
+    fn at(config: Config, source: impl IdentitySource, url: &str) -> Result<Self, ConfigError> {
         config.check()?;
         let roots = geekofio_fetch::roots(&config.root_certificates)?;
         let origin: Uri = url.parse().map_err(|_| ConfigError::Build)?;
@@ -144,7 +131,6 @@ impl Client {
             api,
             config,
             exchange_wait,
-            report,
         };
         Ok(Self {
             inner: Arc::new(inner),
@@ -206,17 +192,49 @@ impl Client {
     }
 
     /// Makes one model call, on a task of its own, so that a caller that stops waiting does not
-    /// stop the account of it: the result then goes to the callback the client was built with.
-    /// A call already on its way is still sent, and is not retried. If the runtime shuts down
-    /// first, the callback gets the bound for a call that was sent.
-    pub async fn complete(&self, request: Request) -> Result<Reply, ModelError> {
+    /// stop the account of it. A call already on its way is still sent, and is not retried.
+    ///
+    /// `on_abandoned` is called only if this future is dropped before it has returned the result.
+    /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
+    /// call, so it can hold whoever is to be charged. If the runtime shuts down mid-call, it gets
+    /// the bound for a call that was sent.
+    ///
+    /// The callback says it has stored the charge by returning [`Recorded`]:
+    ///
+    /// ```
+    /// use geekofio_model::{Client, Recorded, Request};
+    ///
+    /// async fn call(client: Client, request: Request) {
+    ///     let store = |_micro_usd| {};
+    ///     let _ = client
+    ///         .complete(request, move |abandoned| {
+    ///             store(abandoned.charge_micro_usd);
+    ///             Recorded::durably()
+    ///         })
+    ///         .await;
+    /// }
+    /// ```
+    ///
+    /// A function that merely discards it does not compile:
+    ///
+    /// ```compile_fail
+    /// use geekofio_model::{Client, Request};
+    ///
+    /// async fn call(client: Client, request: Request) {
+    ///     let _ = client.complete(request, drop).await;
+    /// }
+    /// ```
+    pub async fn complete(
+        &self,
+        request: Request,
+        on_abandoned: impl FnOnce(Abandoned) -> Recorded + Send + 'static,
+    ) -> Result<Reply, ModelError> {
         let (params, bound) = self.inner.prepare(&request)?;
         let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
         let inner = self.inner.clone();
-        let report = inner.report.clone();
-        let (flight, result) = InFlight::new(report, request.model, bound);
+        let (mut flight, result) = InFlight::new(Box::new(on_abandoned), request.model, bound);
         tokio::spawn(async move {
-            let outcome = inner.call(params, stream, bound, &flight).await;
+            let outcome = inner.call(params, stream, bound, &mut flight).await;
             flight.finish(outcome);
         });
         // The task answers even when it is cancelled, so neither arm is expected to fail.
@@ -231,7 +249,7 @@ impl Inner {
         params: MessageCreateParams,
         stream: bool,
         bound: u64,
-        flight: &InFlight,
+        flight: &mut InFlight,
     ) -> Result<Reply, ModelError> {
         // The range bounds the retries, whatever is decided about each one.
         let mut retries = 0..self.config.max_retries;

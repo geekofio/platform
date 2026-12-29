@@ -44,7 +44,7 @@ async fn streamed(answer: Answer) -> (Server, Result<geekofio_model::Reply, Mode
     server.answer(answer);
     let mut asked = request(MODEL);
     asked.max_tokens = 21_334;
-    let result = client(&server).complete(asked).await;
+    let result = client(&server).ask(asked).await;
     (server, result)
 }
 
@@ -83,7 +83,7 @@ async fn the_largest_unstreamed_reply_is_not_streamed() {
     let server = Server::start().await;
     let mut asked = request(MODEL);
     asked.max_tokens = 21_333;
-    client(&server).complete(asked).await.unwrap();
+    client(&server).ask(asked).await.unwrap();
     assert!(server.messages()[0].body.get("stream").is_none());
 }
 

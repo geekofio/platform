@@ -7,7 +7,21 @@ use tokio::sync::oneshot;
 
 use crate::{ModelError, Reply};
 
-/// A call whose caller stopped waiting before taking its result.
+/// What a callback returns to say it has stored what a call cost.
+///
+/// It exists so that a callback that does nothing with the charge has to say in so many words that
+/// it did.
+#[must_use]
+pub struct Recorded(());
+
+impl Recorded {
+    pub fn durably() -> Self {
+        Self(())
+    }
+}
+
+/// A call whose caller stopped waiting before taking its result. The callback that receives it is
+/// the only record of that spend: ignoring it loses money.
 #[derive(Debug)]
 pub struct Abandoned {
     pub model: String,
@@ -17,7 +31,7 @@ pub struct Abandoned {
     pub outcome: Result<Reply, ModelError>,
 }
 
-pub(crate) type Report = Arc<dyn Fn(Abandoned) + Send + Sync>;
+pub(crate) type OnAbandoned = Box<dyn FnOnce(Abandoned) -> Recorded + Send>;
 
 pub(crate) fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
     match outcome {
@@ -32,7 +46,7 @@ pub(crate) fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
 
 /// A result on its way to the caller. Dropped before the caller takes it, it is reported.
 pub(crate) struct Owed {
-    report: Report,
+    on_abandoned: Option<OnAbandoned>,
     model: String,
     bound: u64,
     outcome: Option<Result<Reply, ModelError>>,
@@ -46,8 +60,9 @@ impl Owed {
 
 impl Drop for Owed {
     fn drop(&mut self) {
-        if let Some(outcome) = self.outcome.take() {
-            (self.report)(Abandoned {
+        if let (Some(outcome), Some(on_abandoned)) = (self.outcome.take(), self.on_abandoned.take())
+        {
+            let Recorded(()) = on_abandoned(Abandoned {
                 model: std::mem::take(&mut self.model),
                 charge_micro_usd: charge(&outcome, self.bound),
                 outcome,
@@ -65,13 +80,13 @@ pub(crate) struct InFlight {
 
 impl InFlight {
     pub(crate) fn new(
-        report: Report,
+        on_abandoned: OnAbandoned,
         model: String,
         bound: u64,
     ) -> (Self, oneshot::Receiver<Owed>) {
         let (sender, receiver) = oneshot::channel();
         let owed = Owed {
-            report,
+            on_abandoned: Some(on_abandoned),
             model,
             bound,
             outcome: None,

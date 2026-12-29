@@ -23,7 +23,7 @@ fn assert_clean(error: &ModelError) {
 }
 
 async fn fails(server: &Server) -> ModelError {
-    let error = client(server).complete(request(MODEL)).await.unwrap_err();
+    let error = client(server).ask(request(MODEL)).await.unwrap_err();
     assert_clean(&error);
     error
 }
@@ -199,7 +199,7 @@ async fn a_reply_longer_than_the_limit_is_cut_off() {
         let mut config = config();
         config.max_reply_bytes = limit.max(100);
         let result = with(&server, config, Tokens::default())
-            .complete(request(MODEL))
+            .ask(request(MODEL))
             .await;
         assert_eq!(result.is_ok(), whole, "{limit}: {result:?}");
     }
@@ -223,10 +223,10 @@ async fn a_refused_exchange_is_tried_again_only_with_a_new_identity_token() {
         ..Tokens::default()
     };
     let client = with(&server, config(), tokens.clone());
-    let error = client.complete(request(MODEL)).await.unwrap_err();
+    let error = client.ask(request(MODEL)).await.unwrap_err();
     assert_eq!(error, ModelError::ExchangeRefused { request_id: id() });
     assert_eq!(server.exchanges().len(), 1);
-    let error = client.complete(request(MODEL)).await.unwrap_err();
+    let error = client.ask(request(MODEL)).await.unwrap_err();
     assert!(
         matches!(&error, ModelError::Identity(e) if e.code() == "Reused"),
         "{error:?}"
@@ -259,7 +259,7 @@ async fn a_failing_identity_source_sends_nothing() {
         ..Tokens::default()
     };
     let error = with(&server, config(), tokens)
-        .complete(request(MODEL))
+        .ask(request(MODEL))
         .await
         .unwrap_err();
     assert_clean(&error);
@@ -278,7 +278,7 @@ async fn timeouts_say_whether_the_call_was_sent() {
     let server = Server::start().await;
     server.answer(Answer::ok(&json!({})).after(Duration::from_secs(2)));
     let error = with(&server, config.clone(), Tokens::default())
-        .complete(request(MODEL))
+        .ask(request(MODEL))
         .await
         .unwrap_err();
     assert_eq!(error, ModelError::TimedOutMayHaveBilled);
@@ -287,7 +287,7 @@ async fn timeouts_say_whether_the_call_was_sent() {
     let server = Server::start().await;
     server.answer_exchange(Answer::ok(&json!({})).after(Duration::from_secs(2)));
     let error = with(&server, config, Tokens::default())
-        .complete(request(MODEL))
+        .ask(request(MODEL))
         .await
         .unwrap_err();
     assert_eq!(error, ModelError::TimedOut);
@@ -311,9 +311,9 @@ async fn a_server_that_is_not_there_fails_the_exchange() {
         format!("http://{}", listener.local_addr().unwrap())
     };
     let client =
-        geekofio_model::Client::with_insecure_test_server(config(), Tokens::default(), &gone, drop)
+        geekofio_model::Client::with_insecure_test_server(config(), Tokens::default(), &gone)
             .unwrap();
-    let error = client.complete(request(MODEL)).await.unwrap_err();
+    let error = client.ask(request(MODEL)).await.unwrap_err();
     // The exchange is the first thing that cannot connect.
     assert_eq!(
         error,
@@ -362,7 +362,7 @@ async fn failures_known_not_to_be_billed_are_retried() {
         let mut config = config();
         config.max_retries = 2;
         let reply = with(&server, config.clone(), Tokens::default())
-            .complete(request(MODEL))
+            .ask(request(MODEL))
             .await;
         assert!(reply.is_ok(), "{reply:?}");
         assert_eq!(server.messages().len(), 3);
@@ -373,7 +373,7 @@ async fn failures_known_not_to_be_billed_are_retried() {
         }
         config.max_retries = 1;
         let result = with(&server, config, Tokens::default())
-            .complete(request(MODEL))
+            .ask(request(MODEL))
             .await;
         assert!(result.is_err());
         assert_eq!(server.messages().len(), 2);
@@ -394,7 +394,7 @@ async fn a_call_that_may_have_been_billed_is_never_retried() {
         let mut config = config();
         config.max_retries = 3;
         let result = with(&server, config, Tokens::default())
-            .complete(request(MODEL))
+            .ask(request(MODEL))
             .await;
         assert!(result.is_err());
         assert_eq!(server.messages().len(), 1);
@@ -408,7 +408,7 @@ async fn a_wait_longer_than_the_timeout_is_not_waited() {
     let mut config = config();
     config.max_retries = 3;
     let error = with(&server, config, Tokens::default())
-        .complete(request(MODEL))
+        .ask(request(MODEL))
         .await
         .unwrap_err();
     assert!(matches!(error, ModelError::RateLimited { .. }), "{error:?}");
@@ -421,10 +421,10 @@ async fn an_api_that_stops_listening_is_unreachable_and_retried() {
     let mut config = config();
     config.max_retries = 1;
     let client = with(&server, config, Tokens::default());
-    client.complete(request(MODEL)).await.unwrap();
+    client.ask(request(MODEL)).await.unwrap();
     server.stop().await;
     let started = std::time::Instant::now();
-    let error = client.complete(request(MODEL)).await.unwrap_err();
+    let error = client.ask(request(MODEL)).await.unwrap_err();
     assert_eq!(error, ModelError::Unreachable);
     assert!(!error.may_have_been_billed());
     // One backoff of half a second.
@@ -448,14 +448,14 @@ async fn a_call_turned_down_and_then_timed_out_was_not_billed() {
             })));
             server.answer_exchange(Answer::ok(&json!({})).after(Duration::from_secs(2)));
             let error = with(&server, config, Tokens::default())
-                .complete(request(MODEL))
+                .ask(request(MODEL))
                 .await
                 .unwrap_err();
             assert_eq!(error, ModelError::TimedOut);
         } else {
             // The retry is sent and hangs, so that one may have been billed.
             let error = with(&server, config, Tokens::default())
-                .complete(request(MODEL))
+                .ask(request(MODEL))
                 .await
                 .unwrap_err();
             assert_eq!(error, ModelError::TimedOutMayHaveBilled);
@@ -473,8 +473,8 @@ async fn an_access_token_near_its_end_is_replaced_with_a_new_identity_token() {
     }
     let tokens = Tokens::default();
     let client = with(&server, config(), tokens.clone());
-    client.complete(request(MODEL)).await.unwrap();
-    client.complete(request(MODEL)).await.unwrap();
+    client.ask(request(MODEL)).await.unwrap();
+    client.ask(request(MODEL)).await.unwrap();
     assert_eq!(tokens.calls.load(Ordering::SeqCst), 2);
     let assertions: Vec<_> = server
         .exchanges()
@@ -487,8 +487,8 @@ async fn an_access_token_near_its_end_is_replaced_with_a_new_identity_token() {
 #[tokio::test]
 async fn nothing_is_refused_that_is_within_the_limits() {
     let server = Server::start().await;
-    assert!(client(&server).complete(request(MODEL)).await.is_ok());
-    let error = client(&server).complete(request("x")).await.unwrap_err();
+    assert!(client(&server).ask(request(MODEL)).await.is_ok());
+    let error = client(&server).ask(request("x")).await.unwrap_err();
     assert_eq!(error, ModelError::Refused(Refused::UnknownModel));
 }
 
@@ -499,7 +499,7 @@ async fn a_reply_that_stops_after_its_headers_may_have_been_billed() {
     let mut config = config();
     config.request_timeout = Duration::from_millis(300);
     let error = with(&server, config, Tokens::default())
-        .complete(request(MODEL))
+        .ask(request(MODEL))
         .await
         .unwrap_err();
     assert_eq!(error, ModelError::TimedOutMayHaveBilled);

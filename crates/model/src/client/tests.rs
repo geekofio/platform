@@ -55,7 +55,7 @@ fn the_shipped_client_calls_the_api_and_nothing_else() {
     let name = format!("geekofio-model-origin-{}.pem", std::process::id());
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, certificate.cert.pem()).unwrap();
-    let client = Client::new(config(path.clone()), Unused, drop).unwrap();
+    let client = Client::new(config(path.clone()), Unused).unwrap();
     assert_eq!(client.inner.api.base_url(), "https://api.anthropic.com");
     std::fs::remove_file(&path).unwrap();
 }
