@@ -232,12 +232,12 @@
     {
       "number": 2,
       "status": "human",
-      "note": "The charter has the steward, and later the oversight body, rule on what work to refuse, and no software checks it."
+      "note": "Under the charter the steward, and later the oversight body, decides what work to refuse, which does not mean any work has been reviewed."
     },
     {
       "number": 3,
-      "status": "human",
-      "note": "The charter has a person decide every removal and never for declining a task, and no software checks coercion."
+      "status": "neither",
+      "note": "The charter has a person decide every removal and never for declining a task, and nothing checks the rest of this floor."
     },
     {
       "number": 4,
@@ -247,7 +247,7 @@
     {
       "number": 5,
       "status": "human",
-      "note": "The charter has a person check each field before it enters the public record, which the software does not build yet."
+      "note": "Under the charter a person decides whether each field may enter the public record, but there is no record yet and no field has been checked."
     },
     {
       "number": 6,
@@ -266,13 +266,13 @@
     },
     {
       "number": 9,
-      "status": "human",
-      "note": "The charter has a person decide every removal on grounds related to the work, and no software checks openings or access."
+      "status": "neither",
+      "note": "The charter has a person decide every removal on grounds related to the work, and nothing checks openings or access."
     },
     {
       "number": 10,
       "status": "human",
-      "note": "The charter has workers report to people who publish the outcome, and the software takes no reports."
+      "note": "Under the charter people take workers' reports and decide every removal, which may not be for reporting, but no report has been made or reviewed."
     }
   ],
   "gaps": [
