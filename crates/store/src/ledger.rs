@@ -101,8 +101,10 @@ const RECORD: &str = "
        and ($5::pg_catalog.text is null or t.agent_uid operator(pg_catalog.=) $5)
 ";
 
+// Open reservations count as spent, here and in `SPENDING`.
 const BALANCE: &str = "
-    select a.balance_micros from geekofio.ledger_account a
+    select a.balance_micros operator(pg_catalog.-) a.reserved_micros
+      from geekofio.ledger_account a
      where a.kind operator(pg_catalog.=) $1
        and ($2::pg_catalog.text is null or a.agent_uid operator(pg_catalog.=) $2)
 ";
@@ -115,8 +117,15 @@ const SET_CAP: &str = "
 const SPENDING: &str = "
     select s.cap_micros,
            (pg_catalog.extract('epoch', m.start) operator(pg_catalog.*) 1000000)::pg_catalog.int8,
-           case when s.month operator(pg_catalog.<) m.start then 0::pg_catalog.int8
-                when s.month operator(pg_catalog.=) m.start then s.total_micros end
+           case when s.month operator(pg_catalog.<) m.start then s.reserved_micros
+                when s.month operator(pg_catalog.=) m.start then
+                    case when (s.total_micros::pg_catalog.numeric
+                                  operator(pg_catalog.+) s.reserved_micros::pg_catalog.numeric)
+                              operator(pg_catalog.>) 9223372036854775807::pg_catalog.numeric
+                         then 9223372036854775807::pg_catalog.int8
+                         else (s.total_micros::pg_catalog.numeric
+                                  operator(pg_catalog.+) s.reserved_micros::pg_catalog.numeric
+                              )::pg_catalog.int8 end end
       from geekofio.spending_total s,
            (select pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC') as start) m
 ";
@@ -126,6 +135,7 @@ const SPENDING: &str = "
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spending {
     pub cap_micros: i64,
+    /// Recorded costs of the month and every open reservation, whenever it was made.
     pub spent_micros: i64,
     /// The first instant of the month, by the database's clock.
     pub month: SystemTime,
@@ -206,7 +216,9 @@ pub async fn record_simulated_pay(
     .await
 }
 
-/// What an account holds, in millionths of a US dollar. The funding source is zero or negative.
+/// What an account has free to spend, in millionths of a US dollar: what it holds less its
+/// open reservations. The funding source is zero or negative, and so is an agent's after a
+/// settlement above what it held.
 pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerError> {
     let (kind, uid) = account.key();
     sqlx::query_scalar(BALANCE)

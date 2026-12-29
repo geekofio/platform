@@ -14,6 +14,7 @@ use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
 use geekofio_store::approval::Claim;
+use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::{agents, ledger, stop};
 use sqlx::PgPool;
 
@@ -55,12 +56,16 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.approval_use
       for each row execute function public.note();
     create trigger note after insert on geekofio.audit_entry
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.model_reservation
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.model_settlement
       for each row execute function public.note()
 ";
 
 /// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 21] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 24] {
     check_in(pool, DAY).await;
     ledger::fund(pool, "root", micros(100), "month")
         .await
@@ -96,6 +101,15 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 21] {
     stop::resume(pool, id, "drill").await.unwrap();
     // Logs the stop and the resume ahead of its own entry.
     append(pool).await;
+    let held = reservation::reserve(pool, "a", Token([7; 16]), micros(2))
+        .await
+        .unwrap();
+    let charge = Charge {
+        micro_usd: 1,
+        model: None,
+        tokens: None,
+    };
+    reservation::settle(pool, held, &charge).await.unwrap();
     [
         "steward_check_in",
         "ledger_transaction",
@@ -118,6 +132,10 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 21] {
         "audit_entry",
         "audit_entry",
         "audit_entry",
+        "model_reservation",
+        // The cost is written while the settlement's insert is still running its triggers.
+        "ledger_transaction",
+        "model_settlement",
     ]
 }
 
