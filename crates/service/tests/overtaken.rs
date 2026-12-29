@@ -322,22 +322,28 @@ async fn an_agent_retired_while_a_claim_waits_stops_the_permit(pool: PgPool) {
     world.finish().await;
 }
 
-#[sqlx::test(migrations = false)]
-async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgPool) {
-    let world = World::new(pool).await;
-    let id = approved(&world, "worker", publish()).await;
+/// Claims an approved request and stops the lease between the claim's two entries.
+async fn stopped_between_entries(world: &World, agent: &str, call: Call) -> Outcome {
+    let id = approved(world, agent, call.clone()).await;
     let row = world.hold(row_of(id)).await;
-    let worker = uid("worker");
-    let (outcome, ()) = tokio::join!(world.gateway.claim(&worker, publish(), id), async {
+    let agent = uid(agent);
+    let (outcome, ()) = tokio::join!(world.gateway.claim(&agent, call, id), async {
         world.until_waiting(1, "approval_use").await;
         // Taken between the claim's two entries.
         let log = world.hold_log().await;
         row.commit().await.unwrap();
         world.until_waiting(1, LOG).await;
-        stop(&world).await;
+        stop(world).await;
         log.commit().await.unwrap();
     });
-    assert_eq!(denied(outcome.unwrap()), lapsed());
+    outcome.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let outcome = stopped_between_entries(&world, "worker", publish()).await;
+    assert_eq!(denied(outcome), lapsed());
     world.tally(3).await;
     assert_eq!(
         last_outcomes(&world, 3).await,
@@ -348,6 +354,17 @@ async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgP
         panic!("{log:?}");
     };
     assert!(cancels(last, claimed), "{last:?}");
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_create_overtaken_while_its_claim_is_logged_never_starts(pool: PgPool) {
+    let world = World::new(pool).await;
+    let call = create("new", THRESHOLD + 1);
+    let outcome = stopped_between_entries(&world, "lead", call).await;
+    assert_eq!(denied(outcome), lapsed());
+    world.tally(3).await;
+    assert_never_starts(&world, "new").await;
     world.finish().await;
 }
 
@@ -371,6 +388,26 @@ async fn a_claim_that_cannot_be_logged_spends_the_approval_and_permits_nothing(p
     world.tally(1).await;
     assert_eq!(world.count("geekofio.approval_use").await, 1);
     assert_never_starts(&world, "new").await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_claim_result_that_cannot_be_logged_is_an_error(pool: PgPool) {
+    let world = World::new(pool).await;
+    let id = held(world.call("worker", publish()).await);
+    world
+        .sql(
+            "alter table geekofio.audit_entry
+                add constraint no_denial check (outcome <> 'deny') not valid",
+        )
+        .await;
+    let error = world
+        .gateway
+        .claim(&uid("worker"), publish(), id)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ServiceError::Log(_)), "{error:?}");
+    world.tally(1).await;
     world.finish().await;
 }
 
