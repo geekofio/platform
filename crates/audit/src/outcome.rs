@@ -4,15 +4,28 @@ use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPT
 
 use crate::AuditError;
 
-/// What the engine decided, as the log records it.
+/// What the log records: the engine's decision, or what became of a permitted action.
+///
+/// An entry that completes an earlier one names it in its context, as `completesSequence` and
+/// `completesHash`. One that names none stands alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Allow,
     NeedsApproval,
-    Deny { reason: ReasonCode, detail: String },
+    Deny {
+        reason: ReasonCode,
+        detail: String,
+    },
+    /// The action was carried out.
+    Done,
+    /// The action was not carried out, or for `effect_unknown` may not have been.
+    Failed {
+        reason: ReasonCode,
+        detail: String,
+    },
 }
 
-/// One code for each of the gateway's deny reasons.
+/// Why an action was denied or failed. There is one for each of the gateway's deny reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasonCode {
     LeaseLapsed,
@@ -46,6 +59,10 @@ pub enum ReasonCode {
     ForbiddenAction,
     ForbiddenPermitted,
     Stopped,
+    NoExecutor,
+    ForeignSubordinate,
+    EffectFailed,
+    EffectUnknown,
 }
 
 impl ReasonCode {
@@ -83,6 +100,10 @@ impl ReasonCode {
             Self::ForbiddenAction => "forbidden_action",
             Self::ForbiddenPermitted => "forbidden_permitted",
             Self::Stopped => "stopped",
+            Self::NoExecutor => "no_executor",
+            Self::ForeignSubordinate => "foreign_subordinate",
+            Self::EffectFailed => "effect_failed",
+            Self::EffectUnknown => "effect_unknown",
         }
     }
 }
@@ -124,6 +145,10 @@ impl FromStr for ReasonCode {
             "forbidden_action" => Ok(Self::ForbiddenAction),
             "forbidden_permitted" => Ok(Self::ForbiddenPermitted),
             "stopped" => Ok(Self::Stopped),
+            "no_executor" => Ok(Self::NoExecutor),
+            "foreign_subordinate" => Ok(Self::ForeignSubordinate),
+            "effect_failed" => Ok(Self::EffectFailed),
+            "effect_unknown" => Ok(Self::EffectUnknown),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),

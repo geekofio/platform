@@ -43,4 +43,8 @@ pub const ALL: &[ReasonCode] = listed!(
     ForbiddenAction,
     ForbiddenPermitted,
     Stopped,
+    NoExecutor,
+    ForeignSubordinate,
+    EffectFailed,
+    EffectUnknown,
 );

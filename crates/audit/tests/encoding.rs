@@ -85,6 +85,46 @@ fn known_answers() {
     );
 }
 
+fn failed(reason: ReasonCode) -> Outcome {
+    Outcome::Failed {
+        reason,
+        detail: r#"Agent::"root""#.to_owned(),
+    }
+}
+
+#[test]
+fn what_became_of_an_action_has_known_answers() {
+    assert_eq!(
+        hex(plain(Outcome::Done).computed_hash()),
+        "7087c74849628f3df2ae157ef8b738a7b81fd68ba2d9b4c8439c5b1e1ff9ae65"
+    );
+    assert_eq!(
+        hex(plain(failed(ReasonCode::EffectFailed)).computed_hash()),
+        "4e779dff248b090c16478d197cbffc24d60d68a0bf9577a958c633c4b541796f"
+    );
+    let mut naming = plain(Outcome::Done);
+    naming.context = named([
+        ("completesSequence", ContextValue::Long(7)),
+        ("completesHash", string(&"ab".repeat(32))),
+    ]);
+    assert_eq!(
+        hex(naming.computed_hash()),
+        "8d904ee0620613b50acf0e255f2f84c18714805cc483831c155aa76fc96085f9"
+    );
+}
+
+#[test]
+fn a_failure_is_not_a_denial_with_the_same_words() {
+    let denied = plain(Outcome::Deny {
+        reason: ReasonCode::EffectFailed,
+        detail: r#"Agent::"root""#.to_owned(),
+    });
+    assert_ne!(
+        plain(failed(ReasonCode::EffectFailed)).computed_hash(),
+        denied.computed_hash()
+    );
+}
+
 #[test]
 fn the_stored_hash_is_not_hashed() {
     let mut entry = plain(Outcome::Allow);
