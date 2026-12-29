@@ -4,12 +4,11 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
 
 use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal};
-use geekofio_store::{StoreError, agents, ledger};
+use geekofio_store::StoreError;
 use sqlx::PgPool;
 
 /// Replaces the built-in clock with one that gives `THEN` from the second reading it gives
@@ -46,20 +45,6 @@ fn at_expiry() -> String {
         "(select a.expires_at from geekofio.agent a where a.uid = '{}')",
         uid("brief")
     )
-}
-
-/// An agent that expires in half an hour, with money.
-async fn brief(pool: &PgPool) {
-    let soon = SystemTime::now() + Duration::from_secs(1800);
-    let (boss, brief) = (uid("boss"), uid("brief"));
-    agents::propose_subordinate(pool, &boss, &brief, soon)
-        .await
-        .unwrap();
-    agents::activate(pool, &brief).await.unwrap();
-    let (from, to) = (boss.to_string(), brief.to_string());
-    ledger::delegate(pool, &from, &to, micros(PLENTY), "")
-        .await
-        .unwrap();
 }
 
 async fn assert_expired(pool: &PgPool, billing: &Billing) {

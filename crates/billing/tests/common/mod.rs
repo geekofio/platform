@@ -155,6 +155,20 @@ pub async fn reservations(owner: &PgPool) -> i64 {
         .unwrap()
 }
 
+/// An agent under `boss` that expires in half an hour, with money.
+pub async fn brief(pool: &PgPool) {
+    let soon = SystemTime::now() + Duration::from_secs(1800);
+    let (boss, brief) = (uid("boss"), uid("brief"));
+    agents::propose_subordinate(pool, &boss, &brief, soon)
+        .await
+        .unwrap();
+    agents::activate(pool, &brief).await.unwrap();
+    let (from, to) = (boss.to_string(), brief.to_string());
+    ledger::delegate(pool, &from, &to, micros(PLENTY), "")
+        .await
+        .unwrap();
+}
+
 /// Returns once `ready` says so.
 pub async fn until(mut ready: impl AsyncFnMut() -> bool) {
     for _ in 0..600 {

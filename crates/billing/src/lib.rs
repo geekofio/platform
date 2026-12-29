@@ -105,7 +105,7 @@ impl Billing {
     /// committed as the future is dropped, or whose answer is lost on the way back, is left
     /// open for a call that was never sent, and counts as spent. The lease is not read after
     /// the call: the money is spent either way. It is read again, with the agent and the ledger,
-    /// before each retry the model client makes.
+    /// before each request the model client makes after its first.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
         let stop = current(&self.pool, agent).await?;
