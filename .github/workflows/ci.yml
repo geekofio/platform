@@ -135,107 +135,80 @@ jobs:
     if: github.event_name == 'push'
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.job-minutes }}
+    timeout-minutes: 45
+    # A running job is never cancelled; a newer push replaces only a waiting advisory one.
+    concurrency:
+      group: mutants-main-${{ matrix.name }}-${{ matrix.advisory && 'advisory' || github.run_id }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         include:
           - name: gateway-audit
             select: --package geekofio-gateway --package geekofio-audit
             shard: 0/1
             advisory: false
-            minutes: 20
-            job-minutes: 25
           - name: service
             select: --package geekofio-service
             shard: 0/1
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-0
             select: --package geekofio-store
             shard: 0/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-1
             select: --package geekofio-store
             shard: 1/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-2
             select: --package geekofio-store
             shard: 2/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-3
             select: --package geekofio-store
             shard: 3/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-4
             select: --package geekofio-store
             shard: 4/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-5
             select: --package geekofio-store
             shard: 5/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-6
             select: --package geekofio-store
             shard: 6/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: store-7
             select: --package geekofio-store
             shard: 7/8
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: steward-0
             select: --package geekofio-steward
             shard: 0/3
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: steward-1
             select: --package geekofio-steward
             shard: 1/3
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: steward-2
             select: --package geekofio-steward
             shard: 2/3
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: fetch-0
             select: --package geekofio-fetch
             shard: 0/2
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: fetch-1
             select: --package geekofio-fetch
             shard: 1/2
             advisory: true
-            minutes: 40
-            job-minutes: 45
           - name: rest
-            select: --workspace --exclude crates/audit/** --exclude crates/fetch/** --exclude crates/gateway/** --exclude crates/service/** --exclude crates/steward/** --exclude crates/store/**
+            select: --workspace --exclude crates/audit/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
             shard: 0/1
             advisory: true
-            minutes: 40
-            job-minutes: 45
     services:
       postgres:
         image: postgres:19
@@ -265,7 +238,7 @@ jobs:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
       # The step's limit is under the job's, so that an overrun still reports what it tested.
       - id: mutants
-        timeout-minutes: ${{ matrix.minutes }}
+        timeout-minutes: 40
         env:
           NAME: ${{ matrix.name }}
           SELECT: ${{ matrix.select }}
@@ -322,6 +295,7 @@ jobs:
           name: mutants-${{ matrix.name }}
           path: mutants.out
           if-no-files-found: ignore
+          overwrite: true
 
   deny:
     runs-on: ubuntu-latest
