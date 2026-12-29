@@ -213,8 +213,11 @@ pub async fn chain(executor: impl PgExecutor<'_>, agent: &EntityUid) -> Result<C
 }
 
 /// A proposed subordinate, under agents that may act.
-pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Proposal, StoreError> {
-    read(pool, agent, true).await.map(Proposal)
+pub async fn proposal(
+    executor: impl PgExecutor<'_>,
+    agent: &EntityUid,
+) -> Result<Proposal, StoreError> {
+    read(executor, agent, true).await.map(Proposal)
 }
 
 /// The uids from the root down to `agent`, whatever state they are in, for the log of a
