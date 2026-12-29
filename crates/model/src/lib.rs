@@ -20,6 +20,7 @@ compile_error!("insecure-test-hooks must not be built into a release");
 
 mod config;
 mod cost;
+mod transport;
 
 pub use config::{Config, ConfigError, LongPrompt, Model, Prices, ServiceTier};
 pub use cost::{Cost, EstimateReason, Usage};
