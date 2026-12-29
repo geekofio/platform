@@ -5,6 +5,7 @@ members = [
     "crates/fetch",
     "crates/fetch/default-policy",
     "crates/gateway",
+    "crates/model",
     "crates/service",
     "crates/steward",
     "crates/store",
