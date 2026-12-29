@@ -54,7 +54,7 @@ impl Gateway {
         let registered = logged.registered.as_ref();
         match &logged.decision {
             Decision::Allow => match self
-                .recheck(agent, &call, &logged, None, registered)
+                .recheck(agent, &call, &logged, None, Some(&logged.entry), registered)
                 .await?
             {
                 Ok(until) => Ok(Outcome::Permitted(Permit::new(
@@ -121,7 +121,7 @@ impl Gateway {
         };
         let request = id.0;
         let decision = Decision::Deny(DenyReason::Unclaimed { request, why });
-        let appended = self.append(&logged, Some(id), &decision).await;
+        let appended = self.append(&logged, Some(id), None, &decision).await;
         if matches!(
             answered,
             Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired)
@@ -144,10 +144,13 @@ impl Gateway {
         logged: &Logged,
         held: Option<&EntityUid>,
     ) -> Result<Outcome, ServiceError> {
-        if let Err(reason) = self.recheck(agent, &call, logged, Some(id), held).await? {
+        let checked = self
+            .recheck(agent, &call, logged, Some(id), None, held)
+            .await?;
+        if let Err(reason) = checked {
             return Ok(refused(reason));
         }
-        let entry = match self.append(logged, Some(id), &Decision::Allow).await {
+        let entry = match self.append(logged, Some(id), None, &Decision::Allow).await {
             Ok(entry) => entry,
             Err(error) => {
                 // The log's error is the one to report.
@@ -156,7 +159,10 @@ impl Gateway {
             }
         };
         // That write can wait for the log, so everything is read once more.
-        match self.recheck(agent, &call, logged, Some(id), held).await? {
+        match self
+            .recheck(agent, &call, logged, Some(id), Some(&entry), held)
+            .await?
+        {
             Ok(until) => {
                 let permit = Permit::new(agent.clone(), call, &entry, until);
                 Ok(Outcome::Permitted(permit))

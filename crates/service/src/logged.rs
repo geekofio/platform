@@ -1,11 +1,14 @@
 //! A decision in the log, and the entries that follow it.
+//!
+//! Reading the log: an `allow` entry stands for a permit unless a later `overtaken` entry
+//! names its sequence and hash, in `cancelsSequence` and `cancelsHash`.
 
 use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid, RestrictedExpression};
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::approval::{Proposal, RequestId};
-use geekofio_store::audit;
 use geekofio_store::lease::LeaseReading;
+use geekofio_store::{StoreError, audit};
 use sqlx::PgPool;
 
 use crate::request::to_context;
@@ -101,17 +104,43 @@ pub(crate) fn approval_named(id: RequestId) -> (String, RestrictedExpression) {
     ("approvalRequest".to_owned(), id)
 }
 
+/// The context keys that say which entry an `overtaken` one cancels.
+fn cancelled(entry: &Entry) -> Result<Pairs, ServiceError> {
+    let sequence = entry.sequence;
+    let number = i64::try_from(sequence)
+        .map_err(|_| ServiceError::Log(StoreError::Unstorable { sequence }))?;
+    let hash = entry
+        .hash
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(vec![
+        (
+            "cancelsSequence".to_owned(),
+            RestrictedExpression::new_long(number),
+        ),
+        (
+            "cancelsHash".to_owned(),
+            RestrictedExpression::new_string(hash),
+        ),
+    ])
+}
+
 impl Gateway {
-    /// Writes another entry about the same request, naming the approval it claims if it
-    /// claims one.
+    /// Writes another entry about the same request, naming the approval it claims and the
+    /// `allow` entry it cancels, if any. The keys are the gateway's: no call supplies one.
     pub(crate) async fn append(
         &self,
         logged: &Logged,
         claim: Option<RequestId>,
+        cancels: Option<&Entry>,
         decision: &Decision,
     ) -> Result<Entry, ServiceError> {
         let mut record = logged.record.clone();
         record.extend(claim.map(approval_named));
+        if let Some(entry) = cancels {
+            record.extend(cancelled(entry)?);
+        }
         logged.subject.append(&self.pool, &record, decision).await
     }
 }

@@ -339,6 +339,14 @@ impl World {
     }
 }
 
+/// Whether the entry names `cancelled` as the one it cancels.
+pub fn cancels(row: &Row, cancelled: &Row) -> bool {
+    let hash: String = cancelled.hash.iter().map(|b| format!("{b:02x}")).collect();
+    let sequence = format!(r#"["cancelsSequence","long",{}]"#, cancelled.sequence);
+    let hash = format!(r#"["cancelsHash","string","{hash}"]"#);
+    row.context.contains(&sequence) && row.context.contains(&hash)
+}
+
 pub fn permitted(outcome: Outcome) -> Permit {
     match outcome {
         Outcome::Permitted(permit) => permit,

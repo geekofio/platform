@@ -98,6 +98,24 @@ async fn a_lease_that_lapses_while_the_log_is_held_permits_nothing(pool: PgPool)
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_overtaken_entry_names_the_allow_it_cancels(pool: PgPool) {
+    let world = World::new(pool).await;
+    // Two calls the log cannot otherwise tell apart, and only the second is overtaken.
+    allowed(world.call("lead", read_task()).await);
+    let outcome = call_around(&world, "lead", read_task(), stop(&world)).await;
+    assert_eq!(denied(outcome.unwrap()), lapsed());
+    world.tally(2).await;
+    let log = world.log().await;
+    let [first, second, last] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert_eq!(first.context, second.context);
+    assert!(cancels(last, second), "{last:?}");
+    assert!(!cancels(last, first));
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn an_agent_retired_while_the_log_is_held_stops_the_permit(pool: PgPool) {
     let world = World::new(pool).await;
     // The subordinate the call is about.
@@ -280,7 +298,9 @@ async fn a_claim_that_waits_past_the_lease_permits_nothing(pool: PgPool) {
         ["needs_approval", "overtaken"]
     );
     let named = format!(r#"["approvalRequest","long",{}]"#, id.0);
-    assert!(world.last().await.context.contains(&named));
+    let last = world.last().await.context;
+    assert!(last.contains(&named));
+    assert!(!last.contains("cancels"), "{last}");
     // The approval is spent, so the proposal goes with it.
     assert_eq!(world.count("geekofio.approval_use").await, 1);
     assert_never_starts(&world, "new").await;
@@ -323,6 +343,11 @@ async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgP
         last_outcomes(&world, 3).await,
         ["needs_approval", "allow", "overtaken"]
     );
+    let log = world.log().await;
+    let [.., claimed, last] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert!(cancels(last, claimed), "{last:?}");
     world.finish().await;
 }
 

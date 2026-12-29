@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::approval::RequestId;
@@ -11,14 +12,16 @@ use crate::logged::Logged;
 use crate::{Call, Gateway, ServiceError};
 
 impl Gateway {
-    /// Until when a permit for `call` holds. If it holds no longer, that is logged, the
-    /// `doomed` subordinate is retired and the reason comes back.
+    /// Until when a permit for `call` holds. If it holds no longer, that is logged, naming
+    /// the `allow` entry it cancels, the `doomed` subordinate is retired and the reason
+    /// comes back.
     pub(crate) async fn recheck(
         &self,
         agent: &EntityUid,
         call: &Call,
         logged: &Logged,
         claim: Option<RequestId>,
+        allowed: Option<&Entry>,
         doomed: Option<&EntityUid>,
     ) -> Result<Result<SystemTime, DenyReason>, ServiceError> {
         let message = match self.current(agent, call, &logged.resource).await {
@@ -27,7 +30,7 @@ impl Gateway {
         };
         let reason = DenyReason::Overtaken { message };
         let decision = Decision::Deny(reason.clone());
-        if let Err(error) = self.append(logged, claim, &decision).await {
+        if let Err(error) = self.append(logged, claim, allowed, &decision).await {
             // The log's error is the one to report.
             let _ = self.withdraw(doomed).await;
             return Err(error);
