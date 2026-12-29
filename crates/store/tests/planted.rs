@@ -340,13 +340,21 @@ async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
     let digest = filed.iter().find(|one| one.id == id).unwrap().digest;
     approval::decide(steward, id, true, &digest).await.unwrap();
 
-    let mut open = transaction(gateway).await.unwrap();
-    agents::proposal(&mut *open, &under).await.unwrap();
-    agents::activate_in(&mut open, &under).await.unwrap();
-    ledger::delegate_in(&mut open, &top_text, &under_text, micros(10), "")
+    let gone = uid("gone");
+    agents::propose_subordinate(gateway, &top, &gone, expires)
         .await
         .unwrap();
-    ledger::record_cost_in(&mut open, &under_text, micros(1), "")
+
+    let mut open = transaction(gateway).await.unwrap();
+    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    agents::proposal(&mut *open, &under).await.unwrap();
+    agents::activate_in(&mut open, &under).await.unwrap();
+    agents::retire_in(&mut open, &gone).await.unwrap();
+    ledger::record_cost_in(&mut open, &top_text, micros(1), "")
+        .await
+        .unwrap();
+    ledger::delegate_in(&mut open, &top_text, &under_text, micros(10), "")
         .await
         .unwrap();
     ledger::record_simulated_pay_in(&mut open, &under_text, micros(1), "")
@@ -355,12 +363,9 @@ async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
     ledger::give_back_in(&mut open, &under_text, &top_text, micros(8), "")
         .await
         .unwrap();
-    agents::retire_in(&mut open, &under).await.unwrap();
     approval::request_in(&mut open, &action.proposal(), DAY)
         .await
         .unwrap();
-    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
     let case = common::audit::case::Case::new(&["a"]);
     let request = common::audit::request(&case);
     audit::append_in(&mut open, &request, &Outcome::Done)

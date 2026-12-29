@@ -102,6 +102,14 @@ fn what_became_of_an_action_has_known_answers() {
         hex(plain(failed(ReasonCode::EffectFailed)).computed_hash()),
         "4e779dff248b090c16478d197cbffc24d60d68a0bf9577a958c633c4b541796f"
     );
+    let bare = plain(Outcome::Failed {
+        reason: ReasonCode::EffectFailed,
+        detail: String::new(),
+    });
+    assert_eq!(
+        hex(bare.computed_hash()),
+        "528e6e90331a80c99eb2a9879fc9e2d5e0a92ec8a4e26e5004fec5eb65d35915"
+    );
     let mut naming = plain(Outcome::Done);
     naming.context = named([
         ("completesSequence", ContextValue::Long(7)),

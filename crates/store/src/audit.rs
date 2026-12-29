@@ -97,8 +97,8 @@ pub async fn append(
 
 /// [`append`] inside `transaction`, for any outcome. The entry is in the log once that commits.
 ///
-/// The log's lock is held until then and everything that logs waits for it, so make this the
-/// last write.
+/// The log's lock is held until then and everything that logs waits for it, so nothing but
+/// `commit` should follow this.
 #[must_use = "an action must not go ahead unless it is in the log"]
 pub async fn append_in(
     transaction: &mut Transaction,

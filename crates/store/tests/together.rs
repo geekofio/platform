@@ -5,58 +5,24 @@ mod agent;
 #[path = "common/ledger.rs"]
 mod books;
 mod common;
+#[path = "common/transaction.rs"]
+mod shared;
 
 use std::time::Duration;
 
-use agent::{org, text, tomorrow, uid};
+use agent::{text, uid};
 use books::{Books, micros};
 use common::approval::{Action, answer, claim, file, publish};
 use common::audit::case::Case;
 use common::audit::{append, assert_sound, count, request};
 use common::{DAY, code};
-use geekofio_audit::{ContextValue, Entry, Outcome, ReasonCode};
+use geekofio_audit::{ContextValue, Outcome, ReasonCode};
 use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
 use geekofio_store::approval::{self, Claim, MAX_WAIT, RequestId};
-use geekofio_store::ledger::{self, Account, LedgerError};
-use geekofio_store::{StoreError, Transaction, agents, audit, stop, transaction};
+use geekofio_store::ledger::{self, LedgerError};
+use geekofio_store::{StoreError, Transaction, agents, audit, stop};
+use shared::{active, begin, done_in, funded, held, propose};
 use sqlx::{Connection, PgConnection, PgPool};
-
-/// `org`, with a cap set and money at the top.
-async fn funded(pool: PgPool) -> Books {
-    let books = org(pool).await;
-    ledger::set_cap(&books.steward, micros(100)).await.unwrap();
-    ledger::fund(&books.steward, &text("boss"), micros(100), "")
-        .await
-        .unwrap();
-    books
-}
-
-async fn propose(books: &Books, name: &str) {
-    let expires = tomorrow() - Duration::from_secs(60);
-    agents::propose_subordinate(&books.gateway, &uid("boss"), &uid(name), expires)
-        .await
-        .unwrap();
-}
-
-async fn begin(pool: &PgPool) -> Transaction {
-    transaction(pool).await.unwrap()
-}
-
-async fn done_in(open: &mut Transaction) -> Result<Entry, StoreError> {
-    let case = Case::new(&["a"]);
-    audit::append_in(open, &request(&case), &Outcome::Done).await
-}
-
-async fn held(books: &Books, name: &str) -> i64 {
-    let name = text(name);
-    ledger::balance(&books.owner, Account::Agent(&name))
-        .await
-        .unwrap()
-}
-
-async fn active(books: &Books, name: &str) -> bool {
-    agents::chain(&books.owner, &uid(name)).await.is_ok()
-}
 
 /// Proposal, activation, budget and entry: what one carried-out action writes.
 async fn create(books: &Books, name: &str) -> Transaction {
@@ -171,10 +137,10 @@ async fn each_kind_of_write_takes_part(pool: PgPool) {
     let mut open = begin(&books.gateway).await;
     let (boss, new) = (text("boss"), text("new"));
     agents::retire_in(&mut open, &uid("new")).await.unwrap();
-    ledger::give_back_in(&mut open, &new, &boss, micros(4), "")
+    ledger::record_cost_in(&mut open, &new, micros(2), "")
         .await
         .unwrap();
-    ledger::record_cost_in(&mut open, &new, micros(2), "")
+    ledger::give_back_in(&mut open, &new, &boss, micros(4), "")
         .await
         .unwrap();
     ledger::record_simulated_pay_in(&mut open, &new, micros(1), "")

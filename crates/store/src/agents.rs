@@ -216,6 +216,10 @@ pub async fn activate_in(
 }
 
 /// [`retire`] inside `transaction`.
+///
+/// To return the agent's money too, retire first and then
+/// [`give_back_in`](crate::ledger::give_back_in). The other order can deadlock with an
+/// activation and delegation.
 pub async fn retire_in(transaction: &mut Transaction, agent: &EntityUid) -> Result<(), StoreError> {
     write_in(transaction, RETIRE, agent).await
 }

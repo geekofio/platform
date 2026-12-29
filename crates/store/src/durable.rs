@@ -43,29 +43,45 @@ macro_rules! durable {
     };
 }
 
+// Every writer of the log waits while one of these holds its lock. What one holds is a handful of
+// statements, so this is room for one full wait of `PATIENCE`, to end in `Busy`, and as long again.
+const WHOLE: Duration = Duration::from_secs(10);
+
+const WHOLE_BOUND: &str = "select pg_catalog.set_config('transaction_timeout', $1, true)";
+
 /// Several writes that commit together or not at all, made by the store's `*_in` functions and
-/// by any statement run on the connection it derefs to. Only [`transaction`] makes one, so each
-/// commits as durably as a single write, at read committed, with a bounded wait for each lock.
+/// by any statement run on the connection it derefs to.
 ///
-/// Every wait for a lock is made with other locks held, so write in this order: the agent
-/// registry, then the ledger's costs, then its other money, then the audit log.
+/// [`transaction`] begins it at read committed, set to commit durably, to wait five seconds at
+/// most for a lock, and to be ended by the server after three seconds idle or ten in all. The
+/// `*_in` functions keep those settings. A caller's own statement on the connection can change
+/// them, or send its own `commit` or `rollback`, and nothing here guards against that.
+///
+/// Every wait for a lock is made with other locks held, so write in this order: the approval
+/// being claimed, then the agent registry, then the ledger's costs, then its other money, then
+/// the audit log.
 pub struct Transaction {
     inner: sqlx::Transaction<'static, Postgres>,
     spoiled: bool,
 }
 
-/// Begins a [`Transaction`]. The server ends a session that leaves it idle.
+/// Begins a [`Transaction`].
 pub async fn transaction(pool: &PgPool) -> Result<Transaction, StoreError> {
+    let mut inner = begin_bounded(pool, PATIENCE).await?;
+    sqlx::query(WHOLE_BOUND)
+        .bind(format!("{}ms", WHOLE.as_millis()))
+        .execute(&mut *inner)
+        .await?;
     Ok(Transaction {
-        inner: begin_bounded(pool, PATIENCE).await?,
+        inner,
         spoiled: false,
     })
 }
 
 impl Transaction {
-    /// Commits, unless one of the writes failed, was refused or was abandoned part way. An
-    /// error means nothing may be acted on. A connection lost during the commit can leave the
-    /// writes made all the same.
+    /// Commits, unless a write made by an `*_in` function failed, was refused or was abandoned
+    /// part way, or a statement has left the transaction failed. An error means nothing may be
+    /// acted on. A connection lost during the commit can leave the writes made all the same.
     pub async fn commit(mut self) -> Result<(), StoreError> {
         if self.spoiled {
             return Err(StoreError::Spoiled);

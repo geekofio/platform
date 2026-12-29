@@ -161,7 +161,13 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
     answer(pool, id, true).await;
 
     let mut open = transaction(pool).await.unwrap();
+    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
     agents::activate_in(&mut open, &held).await.unwrap();
+    agents::retire_in(&mut open, &held).await.unwrap();
+    ledger::record_cost_in(&mut open, "a", micros(1), "model")
+        .await
+        .unwrap();
     ledger::fund_in(&mut open, "root", micros(1), "more")
         .await
         .unwrap();
@@ -171,18 +177,12 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
     ledger::give_back_in(&mut open, "a", "root", micros(1), "unused")
         .await
         .unwrap();
-    ledger::record_cost_in(&mut open, "a", micros(1), "model")
-        .await
-        .unwrap();
     ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay")
         .await
         .unwrap();
-    agents::retire_in(&mut open, &held).await.unwrap();
     approval::request_in(&mut open, &action.proposal(), DAY)
         .await
         .unwrap();
-    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
-    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
     let case = common::audit::case::Case::new(&["a"]);
     let request = common::audit::request(&case);
     audit::append_in(&mut open, &request, &Outcome::Done)
@@ -194,15 +194,15 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
         "agent",
         "approval_request",
         "approval_decision",
-        "agent_activation",
-        "ledger_transaction",
-        "ledger_transaction",
-        "ledger_transaction",
-        "ledger_transaction",
-        "ledger_transaction",
-        "agent_retirement",
-        "approval_request",
         "approval_use",
+        "agent_activation",
+        "agent_retirement",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "approval_request",
         "audit_entry",
     ]
 }
