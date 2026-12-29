@@ -323,6 +323,7 @@ pub fn config() -> Config {
         models: table(),
         fallbacks: true,
         ceiling_price: 20_000_000,
+        fast_mode_factor: 2,
         inference_geo: "global".into(),
         service_tier: ServiceTier::StandardOnly,
     }

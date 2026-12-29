@@ -39,6 +39,7 @@ pub(crate) fn config(root_certificates: PathBuf) -> Config {
         }],
         fallbacks: true,
         ceiling_price: 1,
+        fast_mode_factor: 2,
         inference_geo: "global".into(),
         service_tier: ServiceTier::StandardOnly,
     }

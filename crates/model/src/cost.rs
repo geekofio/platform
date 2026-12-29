@@ -273,6 +273,7 @@ pub(crate) struct Tariff<'a> {
     pub(crate) ceiling: u64,
     /// Whether the request asked for global inference.
     pub(crate) asked_global: bool,
+    pub(crate) fast_factor: u64,
     /// What `bound` gives for the request. A reply that cannot be priced is never charged less.
     pub(crate) bound: u64,
 }
@@ -283,6 +284,7 @@ pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Optio
         table,
         ceiling,
         asked_global,
+        fast_factor,
         bound,
     } = tariff;
     let answered = answering_model(usage, named);
@@ -303,7 +305,7 @@ pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Optio
         reasons.add(EstimateReason::ServerTool);
     }
     let tenths = surcharge(usage, asked_global, &mut reasons);
-    // Fast mode is never asked for, so a reply that reports it cannot be priced at all.
+    // Fast mode is never asked for, so no table price is known to hold for a reply that reports it.
     let fast = usage
         .speed
         .as_ref()
@@ -359,6 +361,7 @@ pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Optio
         tokens
             .checked_mul(u128::from(ceiling))?
             .checked_mul(tenths)?
+            .checked_mul(u128::from(if fast { fast_factor } else { 1 }))?
             .div_ceil(10)
     };
     let mut micro_usd = u64::try_from(numerator.div_ceil(MILLION)).ok()?;

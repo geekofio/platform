@@ -118,6 +118,7 @@ pub(crate) fn read(
         table: &config.models,
         ceiling: config.ceiling_price,
         asked_global: config.inference_geo == "global",
+        fast_factor: config.fast_mode_factor,
         bound,
     };
     let (cost, usage) = cost::price(&message.usage, message.model.as_str(), tariff)

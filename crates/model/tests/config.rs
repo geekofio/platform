@@ -29,6 +29,7 @@ fn a_new_configuration_has_fallbacks_on() {
     let made = geekofio_model::Config::new("o", "f", "s", "w", "r", "/b.pem", table(), 7);
     assert!(made.fallbacks);
     assert_eq!(made.ceiling_price, 7);
+    assert_eq!(made.fast_mode_factor, 2);
     assert_eq!(made.inference_geo, "global");
     assert_eq!(made.service_tier, ServiceTier::StandardOnly);
     assert_eq!(
@@ -64,6 +65,10 @@ async fn the_ceiling_covers_every_price_in_the_table() {
         });
     });
     assert!(matches!(long, ConfigError::Ceiling), "{long}");
+    for factor in [0, 1] {
+        let slow = refused(|c| c.fast_mode_factor = factor);
+        assert!(matches!(slow, ConfigError::FastMode), "{slow}");
+    }
     let geo = refused(|c| c.inference_geo.clear());
     assert!(matches!(geo, ConfigError::Shape("inference_geo")), "{geo}");
 }

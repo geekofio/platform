@@ -50,6 +50,7 @@ fn tariff(table: &[Model], ceiling: u64, bound: u64) -> Tariff<'_> {
         table,
         ceiling,
         asked_global: true,
+        fast_factor: 3,
         bound,
     }
 }
@@ -281,8 +282,11 @@ fn a_rate_above_list_price_is_covered() {
         usage
     };
     let list = 100 * HIGHEST;
-    // Fast mode gets no guessed multiplier: every token at the ceiling, and the bound beneath.
-    assert_eq!(upper(with("speed", "fast"), "large", &[Surcharge]), list);
+    // The factor is on top of the ceiling, so the dearest model answering fast is covered.
+    assert_eq!(
+        upper(with("speed", "fast"), "large", &[Surcharge]),
+        list * 3
+    );
     assert_eq!(
         upper(with("inference_geo", "us"), "large", &[Surcharge]),
         list * 11 / 10
@@ -435,10 +439,10 @@ fn the_bound_counts_the_prompt_and_the_output_of_every_attempt() {
 }
 
 #[test]
-fn fast_inference_abroad_keeps_the_geography_surcharge() {
+fn the_fast_factor_and_the_geography_surcharge_multiply() {
     let both = json!({"input_tokens": 100, "output_tokens": 0,
                       "speed": "fast", "inference_geo": "us"});
-    assert_eq!(upper(both, "large", &[Surcharge]), 100 * HIGHEST * 11 / 10);
+    assert_eq!(upper(both, "large", &[Surcharge]), 100 * HIGHEST * 33 / 10);
 }
 
 #[test]

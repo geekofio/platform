@@ -31,6 +31,9 @@ pub struct Config {
     /// model that is not in it. Set it to the dearest price of any model a fallback can reach: the
     /// crate can only check that it covers the table.
     pub ceiling_price: u64,
+    /// How many times its price a fast-mode token may cost, at least 2. Fast mode is never asked
+    /// for, so this only prices a reply that reports it anyway.
+    pub fast_mode_factor: u64,
     /// Where inference may run. The table holds `global` prices, so a reply from anywhere else is
     /// an upper estimate. A workspace that does not allow the value refuses the call with a 400.
     pub inference_geo: String,
@@ -96,6 +99,8 @@ pub enum ConfigError {
     ZeroPrice,
     #[error("the ceiling price is below a price in the table")]
     Ceiling,
+    #[error("the fast-mode factor is below 2")]
+    FastMode,
     #[error("the test server must be an http or https URL on a loopback address")]
     NotLoopback,
     #[error("root certificates: {0}")]
@@ -163,6 +168,7 @@ impl Config {
             models,
             fallbacks: true,
             ceiling_price,
+            fast_mode_factor: 2,
             inference_geo: "global".to_owned(),
             service_tier: ServiceTier::StandardOnly,
         }
@@ -194,6 +200,9 @@ impl Config {
         ];
         if let Some((name, _)) = zeros.iter().find(|(_, zero)| *zero) {
             return Err(ConfigError::Zero(name));
+        }
+        if self.fast_mode_factor < 2 {
+            return Err(ConfigError::FastMode);
         }
         if self.models.is_empty() {
             return Err(ConfigError::NoModels);
