@@ -42,6 +42,10 @@ pub enum StoreError {
     AgentUid(String),
     #[error("the steward has never checked in")]
     NoCheckIn,
+    #[error("the system is stopped by the steward")]
+    Stopped,
+    #[error("another writer held the lease for too long")]
+    LeaseBusy,
     #[error("the period does not fit the database's clock")]
     Period,
     #[error("a stored time is outside the range this clock can hold")]

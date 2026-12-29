@@ -23,6 +23,7 @@ mod error;
 pub mod lease;
 pub mod ledger;
 mod migration;
+pub mod stop;
 mod time;
 
 pub use error::StoreError;

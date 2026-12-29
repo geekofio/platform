@@ -4,9 +4,9 @@
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
 use geekofio_store::approval::RequestId;
-use geekofio_store::lease::LeaseReading;
+use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::ledger::{self, Account};
-use geekofio_store::{StoreError, agents, lease};
+use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
 use crate::Call;
@@ -150,9 +150,12 @@ impl Records<'_> {
 /// Why a lease that is not current refuses. A database fault must not read in the log as
 /// the steward letting the lease run out.
 pub(crate) fn lapsed(lease: &LeaseReading) -> DenyReason {
-    match &lease.error {
-        None | Some(StoreError::NoCheckIn) => DenyReason::LeaseLapsed,
-        Some(error) => {
+    match lease.state() {
+        LeaseState::Current | LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
+            DenyReason::LeaseLapsed
+        }
+        LeaseState::Stopped => DenyReason::Stopped,
+        LeaseState::Unreadable(error) => {
             let message = error.to_string();
             DenyReason::LeaseUnreadable { message }
         }

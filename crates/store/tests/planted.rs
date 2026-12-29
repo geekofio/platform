@@ -23,6 +23,7 @@ use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account};
+use geekofio_store::stop;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const SHADOWED: &str = "set search_path = public, pg_catalog";
@@ -164,6 +165,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_approvals(&gateway, &steward).await;
     use_registry_and_ledger(&pool, &gateway, &steward).await;
     use_audit_log(&gateway, &auditor).await;
+    use_stop(&gateway, &steward, &auditor).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -284,6 +286,20 @@ async fn a_planted_name_that_is_used_is_seen(pool: PgPool) {
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {
     check_in(steward, DAY).await;
     assert_eq!(decide(&lease::read(gateway).await), Decision::Allow);
+}
+
+/// With the stop's and the resume's entries going into the log that `use_audit_log` began.
+async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    let id = stop::stop(steward, Some("drill")).await.unwrap();
+    let refused = lease::check_in(steward, DAY).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(decide(&lease::read(gateway).await), common::LAPSED);
+    stop::resume(steward, id, "done").await.unwrap();
+    check_in(steward, DAY).await;
+    assert_eq!(decide(&lease::read(gateway).await), Decision::Allow);
+    assert!(stop::latest(auditor).await.unwrap().is_some());
+    append(gateway).await;
+    assert_eq!(assert_sound(auditor).await.count, 5);
 }
 
 async fn use_approvals(gateway: &PgPool, steward: &PgPool) {

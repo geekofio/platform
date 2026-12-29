@@ -42,4 +42,5 @@ pub const ALL: &[ReasonCode] = listed!(
     LeaseUnreadable,
     ForbiddenAction,
     ForbiddenPermitted,
+    Stopped,
 );

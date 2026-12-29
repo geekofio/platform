@@ -24,6 +24,7 @@ mod parse;
 mod report;
 mod requests;
 mod status;
+mod stop;
 mod target;
 mod text;
 
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::error::ErrorKind;
+use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
 use cli::{AgentsCommand, AuditCommand, Cli, Command};
@@ -77,6 +79,8 @@ pub struct Setup {
     /// The longest the server may spend on one statement. Longer than any wait for a lock, so
     /// that a write kept waiting is told apart from one that is lost.
     pub statement_timeout: Duration,
+    /// The longest a transaction may sit idle before the server ends the session.
+    pub idle_timeout: Duration,
     /// The longest a command may take once connected.
     pub command_timeout: Duration,
 }
@@ -90,6 +94,7 @@ impl Default for Setup {
             lock_timeout: Duration::from_secs(10),
             // The store waits up to 15 seconds for the approval queue.
             statement_timeout: Duration::from_secs(20),
+            idle_timeout: Duration::from_secs(3),
             command_timeout: Duration::from_secs(60),
         }
     }
@@ -168,7 +173,7 @@ pub async fn run_into(
 fn overdue(report: &mut Report<'_>) -> Result<(), Failure> {
     let why = "the database did not answer in time";
     match report.progress {
-        Progress::Written if report.stopping => Err(lease::unconfirmed(report, why)),
+        Progress::Written if report.stopping => Err(stop::unconfirmed(report, why)),
         Progress::Sending if report.stopping => {
             Err(failure::unsure_stop(Failure::Database(why.to_owned())))
         }
@@ -220,7 +225,10 @@ async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Resu
             let allowed = lease::Allowed { resume, shorten };
             lease::check_in(pool, period, allowed, yes, out).await
         }
-        Command::Stop { yes } => lease::stop(pool, yes, out).await,
+        Command::Stop { note, yes } => stop::stop(pool, note.as_deref(), yes, out).await,
+        Command::Resume { id, reason, yes } => {
+            stop::resume(pool, StopId(id), &reason, yes, out).await
+        }
         Command::Pending => requests::list(pool, out).await,
         Command::Show { id, full } => requests::show(pool, id, full, out).await,
         Command::Approve(decision) => requests::decide(pool, &decision, true, out).await,

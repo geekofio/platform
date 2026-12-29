@@ -230,7 +230,7 @@ async fn it_reads_and_writes_the_database_in_its_environment(pool: PgPool) {
     assert!(out.contains("audit log: 0 entries"), "{out}");
     let (code, out, err) = binary(url, &["stop"]);
     assert_eq!(code, 1, "{out}{err}");
-    assert!(out.contains("stop: lapse the lease now"), "{out}");
+    assert!(out.contains("stop: stop the system now"), "{out}");
     assert!(err.contains("add --yes"), "{err}");
     let (code, out, _) = binary(url, &["stop", "--yes"]);
     assert_eq!(code, 0, "{out}");
@@ -306,7 +306,8 @@ fn nothing_comes_from_libpqs_variables_or_its_password_file() {
         assert_eq!(value("application_name"), Some("geekofio-steward"));
         // The tool's own, and nothing from `PGOPTIONS`, which stops a run.
         let options = value("options");
-        let own = "-c lock_timeout=10000 -c statement_timeout=20000";
+        let own = "-c lock_timeout=10000 -c statement_timeout=20000 \
+                   -c idle_in_transaction_session_timeout=3000";
         assert_eq!(options, Some(own), "{words:?}");
     }
     std::fs::remove_dir_all(&home).unwrap();

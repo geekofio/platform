@@ -2,7 +2,7 @@
 
 use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
-use sqlx::postgres::{PgDatabaseError, PgSeverity};
+use geekofio_store::stop::{ResumeError, StopError};
 
 use crate::text::escape;
 use crate::{REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
@@ -52,7 +52,8 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Database(error) => error.into(),
-            StoreError::ApprovalBusy | StoreError::AgentBusy => busy(),
+            StoreError::ApprovalBusy | StoreError::AgentBusy | StoreError::LeaseBusy => busy(),
+            StoreError::Stopped => stopped(),
             error @ (StoreError::Audit(_) | StoreError::Row { .. } | StoreError::Time) => {
                 Self::Database(escape(&error.to_string()))
             }
@@ -69,6 +70,14 @@ impl From<LedgerError> for Failure {
             error => Self::Refused(error.to_string()),
         }
     }
+}
+
+pub(crate) fn stopped() -> Failure {
+    Failure::Refused(
+        "nothing was written: the system is stopped. Review why, then `resume` before a \
+         check-in."
+            .to_owned(),
+    )
 }
 
 /// For a write that gave up waiting for a lock and was rolled back. A read says its own.
@@ -97,29 +106,30 @@ pub(crate) fn unsure(failure: impl Into<Failure>) -> Failure {
     }
 }
 
-/// Whether the failure of a write shows that it did not happen. An `ERROR` from the server
-/// rolls its transaction back, and a pool that gives no connection has sent nothing. A `FATAL`
-/// can follow a commit.
-fn wrote_nothing(error: &StoreError) -> bool {
+/// Why a `stop` was not written, or may not have been. Only a failed commit leaves that open.
+pub(crate) fn failed_stop(error: StopError) -> Failure {
+    let why = match error {
+        StopError::Unknown(error) => return unsure_stop(lost(&error)),
+        StopError::Database(error) => Failure::from(error).report().1.trim_end().to_owned(),
+        StopError::Busy => "the database is busy".to_owned(),
+        error => error.to_string(),
+    };
+    Failure::Refused(format!("{why}\nnothing was written: run `stop` again"))
+}
+
+/// Why a `resume` was not written, or may not have been.
+pub(crate) fn failed_resume(error: ResumeError) -> Failure {
     match error {
-        StoreError::Database(sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed) => true,
-        StoreError::Database(error) => error
-            .as_database_error()
-            .and_then(|server| server.try_downcast_ref::<PgDatabaseError>())
-            .is_some_and(|server| matches!(server.severity(), PgSeverity::Error)),
-        _ => false,
+        ResumeError::Unknown(error) => unsure(lost(&error)),
+        ResumeError::Database(error) => error.into(),
+        ResumeError::Busy => busy(),
+        error => Failure::Refused(format!("nothing was written: {error}")),
     }
 }
 
-/// Why a `stop` was not written, or may not have been.
-pub(crate) fn failed_stop(error: StoreError) -> Failure {
-    let certain = wrote_nothing(&error);
-    match Failure::from(error) {
-        Failure::Database(why) | Failure::Refused(why) if certain => {
-            Failure::Refused(format!("{why}\nnothing was written: run `stop` again"))
-        }
-        failure => unsure_stop(failure),
-    }
+/// A commit that failed, whatever the server called it.
+fn lost(error: &sqlx::Error) -> Failure {
+    Failure::Database(format!("the commit failed: {}", escape(&error.to_string())))
 }
 
 /// [`unsure`] for `stop`, which is always safe to run again.
@@ -154,21 +164,35 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_is_known_unwritten_only_where_nothing_can_have_committed() {
-        let lost = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        let report = |error: sqlx::Error| failed_stop(error.into()).report();
-        let (code, why) = report(sqlx::Error::PoolTimedOut);
-        assert_eq!(code, REFUSED);
-        assert!(
-            why.contains("nothing was written: run `stop` again"),
-            "{why}"
-        );
-        assert_eq!(report(sqlx::Error::PoolClosed).0, REFUSED);
-        let (code, why) = report(sqlx::Error::Io(lost()));
+    fn only_a_failed_commit_leaves_a_stop_or_a_resume_unsure() {
+        let lost = || sqlx::Error::PoolTimedOut;
+        let (code, why) = failed_stop(StopError::Unknown(lost())).report();
         assert_eq!(code, UNCONFIRMED);
         assert!(why.contains("may or may not"), "{why}");
-        // Nothing but what is shown to be unwritten counts as it.
-        assert_eq!(failed_stop(StoreError::Time).report().0, UNCONFIRMED);
+        for error in [
+            StopError::Database(lost()),
+            StopError::Busy,
+            StopError::NoteBlank,
+        ] {
+            let (code, why) = failed_stop(error).report();
+            assert_eq!(code, REFUSED);
+            assert!(
+                why.contains("nothing was written: run `stop` again"),
+                "{why}"
+            );
+        }
+        let (code, why) = failed_resume(ResumeError::Unknown(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(why.contains("may or may not"), "{why}");
+        assert_eq!(
+            failed_resume(ResumeError::Database(lost())).report().0,
+            UNTRUSTED
+        );
+        for error in [ResumeError::Busy, ResumeError::ReasonMissing] {
+            let (code, why) = failed_resume(error).report();
+            assert_eq!(code, REFUSED);
+            assert!(why.contains("nothing was written"), "{why}");
+        }
     }
 
     #[test]

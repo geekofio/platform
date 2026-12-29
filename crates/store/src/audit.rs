@@ -2,6 +2,7 @@
 
 mod forbidden;
 mod row;
+mod steward;
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -76,7 +77,8 @@ struct LastRow {
     count: i64,
 }
 
-/// Writes the decision as the log's next entry, stamped by the database's clock or, if that
+/// Writes the decision as the log's next entry, after one for each stop and resume that has
+/// none yet, stamped by the database's clock or, if that
 /// is behind, with the time of the entry before it. A clock that ran ahead leaves its time on
 /// later entries until real time catches up, so `sequence`, not time, is the order.
 ///
@@ -108,22 +110,20 @@ async fn write(
         .fetch_one(&mut *transaction)
         .await?;
     let now = u64::try_from(now).map_err(|_| StoreError::Time)?;
-    let previous = last(&mut transaction).await?;
+    let mut previous = last(&mut transaction).await?;
     let now = previous
         .as_ref()
         .map_or(now, |previous| now.max(previous.time_micros));
     let now = UNIX_EPOCH
         .checked_add(Duration::from_micros(now))
         .ok_or(StoreError::Time)?;
-    let entry = Entry::record(previous.as_ref(), now, request, decision)?;
-
-    // A row that does not read back as the entry rolls back.
-    let stored = insert(&mut transaction, &entry).await?;
-    if stored != entry {
-        return Err(StoreError::NotStored {
-            sequence: entry.sequence,
-        });
+    for act in steward::unlogged(&mut transaction).await? {
+        let entry = act.entry(previous.as_ref(), now)?;
+        store(&mut transaction, &entry).await?;
+        previous = Some(entry);
     }
+    let entry = Entry::record(previous.as_ref(), now, request, decision)?;
+    store(&mut transaction, &entry).await?;
     transaction.commit().await?;
     Ok(entry)
 }
@@ -204,6 +204,16 @@ fn intact(entry: Entry) -> Result<Entry, StoreError> {
         .into());
     }
     Ok(entry)
+}
+
+/// A row that does not read back as the entry rolls back.
+async fn store(transaction: &mut PgConnection, entry: &Entry) -> Result<(), StoreError> {
+    if insert(transaction, entry).await? != *entry {
+        return Err(StoreError::NotStored {
+            sequence: entry.sequence,
+        });
+    }
+    Ok(())
 }
 
 async fn insert(transaction: &mut PgConnection, entry: &Entry) -> Result<Entry, StoreError> {

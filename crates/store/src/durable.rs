@@ -11,11 +11,17 @@ const BEGIN: &str = "begin isolation level read committed";
 // One state of the database for every statement, and nothing can be written in it.
 const BEGIN_SNAPSHOT: &str = "begin isolation level repeatable read read only";
 
-const LOCK_TIMEOUT: &str = "select pg_catalog.set_config('lock_timeout', $1, true)";
+const BOUNDS: &str = "
+    select pg_catalog.set_config('lock_timeout', $1, true),
+           pg_catalog.set_config('idle_in_transaction_session_timeout', $2, true)
+";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 /// How long a bounded write waits for a lock, unless it has a reason to wait longer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+// Shorter than `PATIENCE`, so that a write kept waiting by an abandoned one gets through.
+const IDLE: Duration = Duration::from_secs(3);
 
 // Below `on`, a crash or a failover can lose a write that was reported as made. `remote_apply`
 // stays, since it waits for more than `on` does. The value is set even when it does not
@@ -42,14 +48,16 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres
     Ok(transaction)
 }
 
-/// [`begin`], where no single wait for a lock lasts longer than `patience`.
+/// [`begin`], where no single wait for a lock lasts longer than `patience`, and the server ends
+/// a session that leaves the transaction idle.
 pub(crate) async fn begin_bounded(
     pool: &PgPool,
     patience: Duration,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut transaction = begin(pool).await?;
-    sqlx::query(LOCK_TIMEOUT)
+    sqlx::query(BOUNDS)
         .bind(format!("{}ms", patience.as_millis()))
+        .bind(format!("{}ms", IDLE.as_millis()))
         .execute(&mut *transaction)
         .await?;
     Ok(transaction)
@@ -75,6 +83,21 @@ pub(crate) async fn session(connection: &mut PgConnection) -> Result<(), sqlx::E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn an_abandoned_bounded_write_is_dropped(pool: PgPool) {
+        let mut transaction = begin_bounded(&pool, PATIENCE).await.unwrap();
+
+        let bounds: (String, String) = sqlx::query_as(
+            "select pg_catalog.current_setting('lock_timeout'),
+                    pg_catalog.current_setting('idle_in_transaction_session_timeout')",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+
+        assert_eq!(bounds, ("5s".to_owned(), "3s".to_owned()));
+    }
 
     #[sqlx::test(migrations = false)]
     async fn a_snapshot_cannot_write(pool: PgPool) {
