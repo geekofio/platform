@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
+use syn::{Attribute, Ident, Item};
 
 const SAFEGUARDS: [&str; 6] = [
     "lease-and-stop",
@@ -51,35 +52,65 @@ fn text(value: &Value) -> Result<&str, String> {
         .ok_or_else(|| format!("not a sentence: {value}"))
 }
 
-/// Whether `source` holds a function `name` that `cargo test` runs.
-fn runs(source: &str, name: &str) -> bool {
-    let (mut test, mut ignored) = (false, false);
-    for line in source.lines().map(str::trim) {
-        if line == "#[test]"
-            || line.starts_with("#[tokio::test")
-            || line.starts_with("#[sqlx::test")
-        {
-            test = true;
-        } else if line.starts_with("#[ignore") {
-            ignored = true;
-        } else if !line.starts_with("#[") && !line.starts_with("//") {
-            let rest = line.strip_prefix("async ").unwrap_or(line);
-            let found = rest
-                .strip_prefix("fn ")
-                .and_then(|rest| rest.split_once('('));
-            if test && !ignored && found.is_some_and(|(found, _)| found == name) {
-                return true;
-            }
-            (test, ignored) = (false, false);
+/// A `.rs` file under `crates/`, named from the repository root with no `.` or `..`.
+fn inside_crates(path: &str) -> bool {
+    path.starts_with("crates/")
+        && path.ends_with(".rs")
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Whether these attributes can keep what carries them out of a test run. `cfg(test)` cannot.
+fn conditional(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        let path = attribute.path();
+        path.is_ident("cfg_attr")
+            || path.is_ident("cfg")
+                && !attribute
+                    .parse_args::<Ident>()
+                    .is_ok_and(|only| only == "test")
+    })
+}
+
+fn is_test(attribute: &Attribute) -> bool {
+    let segments = attribute.path().segments.iter();
+    let path: Vec<String> = segments.map(|segment| segment.ident.to_string()).collect();
+    matches!(
+        path.join("::").as_str(),
+        "test" | "tokio::test" | "sqlx::test"
+    )
+}
+
+fn among(items: &[Item], name: &str) -> bool {
+    items.iter().any(|item| match item {
+        Item::Fn(function) => {
+            let attributes = &function.attrs;
+            function.sig.ident == name
+                && attributes.iter().any(is_test)
+                && !attributes.iter().any(|one| one.path().is_ident("ignore"))
+                && !conditional(attributes)
         }
-    }
-    false
+        Item::Mod(module) => {
+            !conditional(&module.attrs)
+                && module
+                    .content
+                    .as_ref()
+                    .is_some_and(|(_, items)| among(items, name))
+        }
+        _ => false,
+    })
+}
+
+/// Whether `source` holds a function `name` that `cargo test` runs. A file that does not
+/// parse holds none.
+fn runs(source: &str, name: &str) -> bool {
+    syn::parse_file(source).is_ok_and(|file| !conditional(&file.attrs) && among(&file.items, name))
 }
 
 fn evidence(value: &Value) -> Checked {
     let cited = text(value)?;
     let found = cited.split_once("::").is_some_and(|(path, name)| {
-        fs::read_to_string(root().join(path)).is_ok_and(|source| runs(&source, name))
+        inside_crates(path)
+            && fs::read_to_string(root().join(path)).is_ok_and(|source| runs(&source, name))
     });
     require(found, || format!("no such test: {cited}"))
 }
@@ -194,11 +225,52 @@ fn a_status_that_claims_more_than_it_shows_is_refused() {
 
 #[test]
 fn only_a_test_that_runs_is_evidence() {
-    let source = "#[sqlx::test(migrations = false)]\nasync fn real(pool: PgPool) {}\n\
-                  #[test]\n#[ignore]\nfn skipped() {}\n\
-                  // #[test]\nfn commented() {}\n";
-    assert!(runs(source, "real"));
-    for name in ["rea", "skipped", "commented"] {
-        assert!(!runs(source, name), "{name}");
+    for source in [
+        "#[test]\nfn cited() {}",
+        "#[sqlx::test(migrations = false)]\nasync fn cited(pool: PgPool) {}",
+        "#[tokio::test]\n/// Said.\nasync fn cited() {}",
+        "#![cfg(test)]\n#[cfg(test)]\nmod tests { #[test]\n fn cited() {} }",
+    ] {
+        assert!(runs(source, "cited"), "{source}");
+    }
+    for source in [
+        "#[test]\nfn cite() {}",
+        "fn cited() {}",
+        "#[test]\n#[ignore]\nfn cited() {}",
+        "// #[test]\nfn cited() {}",
+        "/*\n#[test]\nfn cited() {}\n*/",
+        "const TEXT: &str = r#\"\n#[test]\nfn cited() {}\n\"#;",
+        "#[cfg(any())]\n#[test]\nfn cited() {}",
+        "#[test]\n#[cfg(feature = \"off\")]\nfn cited() {}",
+        "#[cfg_attr(unix, ignore)]\n#[test]\nfn cited() {}",
+        "#[cfg(not(test))]\nmod tests { #[test]\n fn cited() {} }",
+        "#![cfg(unix)]\n#[test]\nfn cited() {}",
+        "fn outer() { #[test]\n fn cited() {} }",
+        "#[test]\nfn cited() {}\nfn broken( {}",
+    ] {
+        assert!(!runs(source, "cited"), "{source}");
+    }
+}
+
+#[test]
+fn evidence_is_a_rust_file_under_crates() {
+    assert!(inside_crates("crates/gateway/tests/status.rs"));
+    for path in [
+        "/crates/gateway/tests/status.rs",
+        "crates/../crates/gateway/tests/status.rs",
+        "crates/./gateway/tests/status.rs",
+        "crates//gateway/tests/status.rs",
+        "conformance/status.rs",
+        "crates/gateway/Cargo.toml",
+    ] {
+        assert!(!inside_crates(path), "{path}");
+    }
+    let this = "crates/gateway/tests/status.rs::evidence_is_a_rust_file_under_crates";
+    evidence(&json!(this)).unwrap();
+    for cited in [
+        format!("{}/{this}", root().display()),
+        format!("crates/../{this}"),
+    ] {
+        assert!(evidence(&json!(cited)).is_err(), "{cited}");
     }
 }
