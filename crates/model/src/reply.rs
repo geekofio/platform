@@ -34,10 +34,7 @@ fn stop_reason(reason: &BetaStopReason) -> StopReason {
 }
 
 pub struct Reply {
-    /// After a fallback, only the last handover marker and what follows it: everything an earlier
-    /// model wrote is dropped, so the text can begin in the middle of a sentence. Empty after a
-    /// refusal, markers included: whatever was written before one is not an answer.
-    pub content: Vec<BetaContentBlock>,
+    pub(crate) content: Vec<BetaContentBlock>,
     pub stop_reason: StopReason,
     /// The model that answered, which after a fallback is not the one asked for.
     pub model: String,
@@ -51,6 +48,15 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// What the model wrote. It cannot be changed here, because `reported_output` belongs to it.
+    ///
+    /// After a fallback, only the last handover marker and what follows it: everything an earlier
+    /// model wrote is dropped, so the text can begin in the middle of a sentence. Empty after a
+    /// refusal, markers included: whatever was written before one is not an answer.
+    pub fn content(&self) -> &[BetaContentBlock] {
+        &self.content
+    }
+
     /// The count to send back with this content, and to keep with it in a durable record, not
     /// `usage.output`. None when the token counts are not known well enough.
     ///

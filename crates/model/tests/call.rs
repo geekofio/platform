@@ -20,7 +20,7 @@ async fn the_request_carries_what_was_asked_and_nothing_else() {
     }];
     let reply = client(&server).ask(asked).await.unwrap();
     assert_eq!(reply.stop_reason, StopReason::EndTurn);
-    assert_eq!(reply.content.len(), 1);
+    assert_eq!(reply.content().len(), 1);
     assert_eq!(reply.model, "claude-haiku-5-5");
 
     let sent = &server.messages()[0];
@@ -492,7 +492,7 @@ async fn a_refusal_is_a_reply_with_no_content() {
         "{shown}"
     );
     assert_eq!(reply.stop_reason, StopReason::Refusal);
-    assert!(reply.content.is_empty());
+    assert!(reply.content().is_empty());
     assert_eq!(reply.cost.micro_usd, 2);
     assert_eq!(reply.request_id.as_deref(), Some("req_9"));
 }
@@ -521,7 +521,7 @@ async fn each_stop_reason_is_told_apart() {
         server.answer(Answer::ok(&said));
         let reply = client.ask(request("claude-haiku-5-5")).await.unwrap();
         assert_eq!(reply.stop_reason, expected);
-        assert_eq!(reply.content.len(), 1);
+        assert_eq!(reply.content().len(), 1);
     }
 }
 
@@ -585,7 +585,7 @@ async fn a_fallback_is_priced_attempt_by_attempt_and_its_cut_off_calls_are_dropp
     assert!(!reply.cost.is_upper_estimate());
     assert_eq!(reply.usage.input, 900);
     assert_eq!(reply.usage.output, 300);
-    let kinds: Vec<&str> = reply.content.iter().map(|block| block.kind()).collect();
+    let kinds: Vec<&str> = reply.content().iter().map(|block| block.kind()).collect();
     assert_eq!(kinds, ["fallback", "tool_use"]);
 }
 
@@ -671,7 +671,7 @@ async fn a_lone_number_key_reaches_the_caller_only_as_a_number() {
         .ask(request("claude-haiku-5-5"))
         .await
         .unwrap();
-    let BetaContentBlock::ToolUse(call) = &reply.content[0] else {
+    let BetaContentBlock::ToolUse(call) = &reply.content()[0] else {
         panic!("{reply:?}");
     };
     assert_eq!(call.input, json!({"a": [0, 1]}));
