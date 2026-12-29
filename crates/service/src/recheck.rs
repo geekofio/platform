@@ -51,15 +51,21 @@ impl Gateway {
     ) -> Result<(SystemTime, Option<StopId>), String> {
         let resource = &logged.resource;
         let why = |error: StoreError| error.to_string();
-        let chain = agents::chain(&self.pool, agent).await.map_err(why)?;
+        // One connection for every read, so that no wait for the pool comes between them.
+        let mut connection = self.pool.acquire().await.map_err(|e| why(e.into()))?;
+        let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
         let mut until = chain.valid_until();
         let subordinate = match call {
             Call::CreateSubordinate { .. } => {
-                let proposal = agents::proposal(&self.pool, resource).await.map_err(why)?;
+                let proposal = agents::proposal(&mut *connection, resource)
+                    .await
+                    .map_err(why)?;
                 Some(proposal.valid_until())
             }
             Call::FundSubordinate { .. } | Call::RetireSubordinate { .. } => {
-                let chain = agents::chain(&self.pool, resource).await.map_err(why)?;
+                let chain = agents::chain(&mut *connection, resource)
+                    .await
+                    .map_err(why)?;
                 Some(chain.valid_until())
             }
             _ => None,
@@ -68,7 +74,7 @@ impl Gateway {
             until = until.min(subordinate);
         }
         // The lease is read last, so that its clock also judges the expiries read above.
-        let lease = lease::read(&self.pool).await;
+        let lease = lease::read(&mut *connection).await;
         match lease.state() {
             LeaseState::Current => {}
             LeaseState::Lapsed => return Err("the lease has lapsed".to_owned()),
