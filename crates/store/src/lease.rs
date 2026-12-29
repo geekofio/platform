@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 use crate::stop::StopId;
 use crate::time::{from_micros, interval};
@@ -119,9 +119,9 @@ const READ: &str = "
 
 /// Reads the current lease. A stop in force, or anything short of a readable check-in and stop
 /// record, gives a reading the engine refuses.
-pub async fn read(pool: &PgPool) -> LeaseReading {
+pub async fn read(executor: impl PgExecutor<'_>) -> LeaseReading {
     type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>);
-    let row = sqlx::query_as::<_, Columns>(READ).fetch_one(pool).await;
+    let row = sqlx::query_as::<_, Columns>(READ).fetch_one(executor).await;
     let (now, stop, stopped, checked_in, since_the_stop, expires_at) = match row {
         Ok(row) => row,
         Err(error) => return LeaseReading::refusing(SystemTime::now(), error.into()),
