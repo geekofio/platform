@@ -412,6 +412,26 @@ async fn a_claim_result_that_cannot_be_logged_is_an_error(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_lost_entry_is_reported_ahead_of_a_failed_retirement(pool: PgPool) {
+    let world = World::new(pool).await;
+    let call = create("new", THRESHOLD + 1);
+    let id = held(world.call("lead", call.clone()).await);
+    world.answer(id, false).await;
+    world
+        .sql(
+            "alter table geekofio.audit_entry
+                add constraint no_denial check (outcome <> 'deny') not valid;
+             revoke insert on geekofio.agent_retirement from geekofio_gateway",
+        )
+        .await;
+    let claimed = world.gateway.claim(&uid("lead"), call, id).await;
+    let error = claimed.unwrap_err();
+    assert!(matches!(error, ServiceError::Log(_)), "{error:?}");
+    world.tally(1).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn two_claims_of_one_approval_give_one_permit(pool: PgPool) {
     let world = World::new(pool).await;
     let id = approved(&world, "worker", publish()).await;

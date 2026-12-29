@@ -122,13 +122,20 @@ impl Gateway {
         let request = id.0;
         let decision = Decision::Deny(DenyReason::Unclaimed { request, why });
         let appended = self.append(&logged, Some(id), None, &decision).await;
-        if matches!(
+        let ended = matches!(
             answered,
             Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired)
-        ) {
+        );
+        if let Err(error) = appended {
+            if ended {
+                // The log's error is the one to report.
+                let _ = self.withdraw(held).await;
+            }
+            return Err(error);
+        }
+        if ended {
             self.withdraw(held).await?;
         }
-        appended?;
         match answered {
             Ok(refusal) => Ok(Outcome::Refused(Refusal::Approval(refusal))),
             Err(error) => Err(ServiceError::Approval(error)),
