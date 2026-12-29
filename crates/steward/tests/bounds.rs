@@ -100,8 +100,10 @@ async fn a_stop_that_is_never_confirmed_is_not_taken_for_done(pool: PgPool) {
     let setup = bounded(NEVER, SOON);
     let output = tool_setup(setup, &pool, &["stop", "--yes"]).await;
     assert_eq!(output.code, UNCONFIRMED, "{output:?}");
-    assert!(output.err.contains("run `stop` again"), "{output:?}");
+    assert!(output.err.contains("not confirmed stopped"), "{output:?}");
     assert!(output.err.contains("did not answer"), "{output:?}");
+    assert!(!output.err.contains("may or may not"), "{output:?}");
+    assert!(output.out.contains("the stop was written."), "{output:?}");
 }
 
 /// What has been flushed to the screen, apart from what only sits in a buffer.

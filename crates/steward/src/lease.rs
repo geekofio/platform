@@ -111,6 +111,17 @@ pub(crate) async fn check_in(
     Ok(())
 }
 
+/// A stop that was written, with the lease not read back since.
+pub(crate) fn unconfirmed(out: &mut Report<'_>, why: &str) -> Failure {
+    say!(
+        out,
+        "the stop was written. The lease could not be confirmed: run `status`."
+    );
+    Failure::Unconfirmed(format!(
+        "not confirmed stopped: {why}\nRunning `stop` again is harmless."
+    ))
+}
+
 pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Result<(), Failure> {
     // Nothing is read ahead of the write, so that nothing can hold the stop back.
     say!(out, "stop: lapse the lease now");
@@ -139,17 +150,7 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
                  already allowed or approved is not called back."
             );
         }
-        Err(failure) => {
-            say!(
-                out,
-                "the stop was written. The lease could not be confirmed: run `status`."
-            );
-            let (_, why) = failure.report();
-            return Err(Failure::Unconfirmed(format!(
-                "not confirmed stopped: {}\nRunning `stop` again is harmless.",
-                why.trim_end()
-            )));
-        }
+        Err(failure) => return Err(unconfirmed(out, failure.report().1.trim_end())),
     }
     Ok(())
 }

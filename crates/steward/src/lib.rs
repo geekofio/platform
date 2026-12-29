@@ -149,7 +149,8 @@ pub async fn run_into(
 fn overdue(report: &mut Report<'_>) -> Result<(), Failure> {
     let why = "the database did not answer in time";
     match report.progress {
-        Progress::Sending | Progress::Written if report.stopping => {
+        Progress::Written if report.stopping => Err(lease::unconfirmed(report, why)),
+        Progress::Sending if report.stopping => {
             Err(failure::unsure_stop(Failure::Database(why.to_owned())))
         }
         Progress::Reading => Err(Failure::Database(format!("{why}: nothing was written"))),
