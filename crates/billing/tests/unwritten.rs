@@ -59,6 +59,23 @@ async fn a_charge_within_its_reservation_is_tried_until_written(pool: PgPool) {
     billing.ask(&uid("boss"), ask_for()).await.unwrap();
 }
 
+/// The reservation covers a release that is not written, so it stops nothing.
+#[sqlx::test(migrations = false)]
+async fn a_release_that_is_not_written_owes_nothing(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    server.answer(Answer::error(400));
+    stop_writes(&pool).await;
+    billing.ask(&uid("worker"), ask_for()).await.unwrap_err();
+    tokio::time::sleep(PAST_THREE_TRIES).await;
+
+    assert_eq!(billing.unwritten(), Unwritten::default());
+    billing.ask(&uid("boss"), ask_for()).await.unwrap();
+
+    assert_eq!(server.messages().len(), 2);
+    allow_writes(&pool).await;
+    until(async || open(&pool).await == 0).await;
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_charge_above_its_reservation_is_written_once_the_ledger_takes_it(pool: PgPool) {
     let (server, billing) = started(&pool).await;

@@ -123,11 +123,11 @@ pub(crate) struct Writer {
 impl Writer {
     /// Waits up to `limit` for the thread to end, and says what is unwritten if it does not.
     pub(crate) async fn join(self, limit: Duration) -> Result<(), Unwritten> {
-        let finished = tokio::time::timeout(limit, self.finished).await;
-        if matches!(finished, Ok(Ok(()))) && self.thread.join().is_ok() {
-            Ok(())
-        } else {
-            Err(*self.tally.read())
+        let unwritten = || *self.tally.read();
+        // Joined only once it has said it is done, since a join has no limit of its own.
+        match tokio::time::timeout(limit, self.finished).await {
+            Ok(Ok(())) => self.thread.join().map_err(|_| unwritten()),
+            _ => Err(unwritten()),
         }
     }
 }
@@ -404,10 +404,11 @@ mod tests {
         let settler = dead();
         let started = Instant::now();
 
-        settler.settle_blocking(ReservationId(1), 10, charge(25));
-        settler.settle_blocking(ReservationId(2), 10, charge(4));
         // A release owes nothing.
         settler.settle_blocking(ReservationId(3), 10, charge(0));
+        assert_eq!(settler.unwritten(), Unwritten::default());
+        settler.settle_blocking(ReservationId(1), 10, charge(25));
+        settler.settle_blocking(ReservationId(2), 10, charge(4));
 
         let unwritten = Unwritten {
             calls: 2,
