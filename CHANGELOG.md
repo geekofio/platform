@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0](https://github.com/geekofio/platform/compare/v0.1.0...v0.2.0) (2026-12-29)
+
+
+### Features
+
+* **anchor:** keep the audit log's head outside the database ([#27](https://github.com/geekofio/platform/issues/27)) ([b1f6229](https://github.com/geekofio/platform/commit/b1f622908b3631c7db66984c71a3b73c23df58b5))
+* **gateway:** refuse deep contexts and extension values ([#28](https://github.com/geekofio/platform/issues/28)) ([31a06c3](https://github.com/geekofio/platform/commit/31a06c34272c96822658c6f5f382a0d159641c93))
+* **service:** decide, log and hold every agent call ([#33](https://github.com/geekofio/platform/issues/33)) ([32de2a8](https://github.com/geekofio/platform/commit/32de2a82ef21d51dfd477f7d640d09e412a6ae06))
+* **store:** enforce the monthly spending cap ([#29](https://github.com/geekofio/platform/issues/29)) ([4da18d4](https://github.com/geekofio/platform/commit/4da18d466255025e26d74d18980a1ec344cbaf6d))
+
 ## 0.1.0 (2026-12-28)
 
 
