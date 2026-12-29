@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use agent::{tomorrow, uid};
-use books::{cents, register};
+use books::{micros, register};
 use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
@@ -58,22 +58,20 @@ const WATCH: &str = "
 /// are registered already.
 async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
     check_in(pool, DAY).await;
-    ledger::open_account(pool, "root").await.unwrap();
-    ledger::open_account(pool, "a").await.unwrap();
-    ledger::fund(pool, "root", cents(100), "month")
+    ledger::fund(pool, "root", micros(100), "month")
         .await
         .unwrap();
-    ledger::set_cap(pool, cents(100)).await.unwrap();
-    ledger::delegate(pool, "root", "a", cents(10), "task")
+    ledger::set_cap(pool, micros(100)).await.unwrap();
+    ledger::delegate(pool, "root", "a", micros(10), "task")
         .await
         .unwrap();
-    ledger::give_back(pool, "a", "root", cents(1), "unused")
+    ledger::give_back(pool, "a", "root", micros(1), "unused")
         .await
         .unwrap();
-    ledger::record_cost(pool, "a", cents(2), "model")
+    ledger::record_cost(pool, "a", micros(2), "model")
         .await
         .unwrap();
-    ledger::record_simulated_pay(pool, "a", cents(3), "pay")
+    ledger::record_simulated_pay(pool, "a", micros(3), "pay")
         .await
         .unwrap();
     let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());
@@ -93,15 +91,15 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
     append(pool).await;
     [
         "steward_check_in",
-        "ledger_account",
-        "ledger_account",
         "ledger_transaction",
         "spending_cap",
         "ledger_transaction",
         "ledger_transaction",
         "ledger_transaction",
         "ledger_transaction",
+        "ledger_account",
         "agent",
+        "ledger_account",
         "agent",
         "agent_activation",
         "agent_retirement",

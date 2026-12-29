@@ -26,7 +26,8 @@ pub enum Tier {
 }
 
 /// One variant for each action in the charter's schema. A text field is the identifier of
-/// the resource, and for a subordinate action the id of the subordinate.
+/// the resource, and for a subordinate action the id of the subordinate. Amounts of money are
+/// in millionths of a US dollar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     ReadPublicPage {
@@ -81,11 +82,11 @@ pub enum Call {
     CreateSubordinate {
         agent: String,
         expires_at: SystemTime,
-        budget_cents: i64,
+        budget_micros: i64,
     },
     FundSubordinate {
         agent: String,
-        amount_cents: i64,
+        amount_micros: i64,
     },
     RetireSubordinate {
         agent: String,
@@ -212,16 +213,16 @@ impl Call {
             Self::ProposeAmendment { layer, .. } => vec![long("layer", *layer)],
             Self::CreateSubordinate {
                 expires_at,
-                budget_cents,
+                budget_micros,
                 ..
             } => {
-                let mut parameters = vec![long("budgetCents", *budget_cents)];
+                let mut parameters = vec![long("budgetMicros", *budget_micros)];
                 parameters
                     .extend(micros(*expires_at).map(|micros| long("expiresAtMicros", micros)));
                 parameters
             }
-            Self::FundSubordinate { amount_cents, .. } => {
-                vec![long("amountCents", *amount_cents)]
+            Self::FundSubordinate { amount_micros, .. } => {
+                vec![long("amountMicros", *amount_micros)]
             }
             _ => Vec::new(),
         }

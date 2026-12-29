@@ -10,7 +10,6 @@ use agent::*;
 use books::*;
 use common::{migrate, session};
 use geekofio_store::agents;
-use geekofio_store::ledger;
 use sqlx::PgPool;
 
 const SHADOW: &str = "
@@ -40,8 +39,6 @@ async fn assert_registry_works(books: &Books, gateway: &PgPool, steward: &PgPool
     assert!(agents::chain(gateway, &lead).await.is_err());
     agents::proposal(gateway, &lead).await.unwrap();
     agents::activate(gateway, &lead).await.unwrap();
-    ledger::open_account(gateway, &text("boss")).await.unwrap();
-    ledger::open_account(gateway, &text("lead")).await.unwrap();
     let chain = agents::chain(gateway, &lead).await.unwrap();
     assert_eq!(chain.uids(), [boss.clone(), lead.clone()]);
     agents::retire(gateway, &boss).await.unwrap();
@@ -85,10 +82,20 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_authorise",
         "agent_is_final",
         "agent_ledger_account",
+        "agent_open_account",
         "agent_retirement_allowed",
         "agent_serialise",
     ]
-    .map(|name| (name.to_owned(), false, path.clone(), true, 0));
+    // Only the one that writes an account runs as the migrator.
+    .map(|name| {
+        (
+            name.to_owned(),
+            name == "agent_open_account",
+            path.clone(),
+            true,
+            0,
+        )
+    });
     assert_eq!(functions, expected);
 
     let triggers: Vec<(String, String, String)> = sqlx::query_as(

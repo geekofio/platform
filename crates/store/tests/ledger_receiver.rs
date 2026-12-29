@@ -1,0 +1,528 @@
+//! Money reaches only an agent that may act, and every agent has an account to take it.
+
+#[path = "common/agents.rs"]
+mod agent;
+#[path = "common/ledger.rs"]
+mod books;
+mod common;
+
+use std::time::Duration;
+
+use agent::*;
+use books::*;
+use common::session;
+use geekofio_store::agents;
+use geekofio_store::ledger::{self, LedgerError};
+use geekofio_store::{StoreError, ledger::Micros};
+use sqlx::{AssertSqlSafe, PgPool};
+
+const MAY_ACT: &str = "ledger_receiver_may_act";
+const RESTRICT_VIOLATION: &str = "23001";
+const UNSUPPORTED: &str = "0A000";
+
+fn assert_inactive<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
+    assert!(matches!(result, Err(LedgerError::Inactive)), "{result:?}");
+}
+
+async fn fund(books: &Books, to: &str) -> Result<(), LedgerError> {
+    ledger::fund(&books.steward, &text(to), micros(10), "").await
+}
+
+async fn delegate(books: &Books, from: &str, to: &str, amount: Micros) -> Result<(), LedgerError> {
+    ledger::delegate(&books.gateway, &text(from), &text(to), amount, "").await
+}
+
+async fn holds(books: &Books, name: &str) -> i64 {
+    held(&books.owner, &text(name)).await
+}
+
+/// `org`, with 100 at each root, and under `boss` 60 passed to `lead` and 30 on to `worker`.
+async fn moneyed(pool: PgPool) -> Books {
+    let books = org(pool).await;
+    ledger::set_cap(&books.steward, micros(i64::MAX))
+        .await
+        .unwrap();
+    for root in ["boss", "other"] {
+        ledger::fund(&books.steward, &text(root), micros(100), "")
+            .await
+            .unwrap();
+    }
+    delegate(&books, "boss", "lead", micros(60)).await.unwrap();
+    delegate(&books, "lead", "worker", micros(30))
+        .await
+        .unwrap();
+    books
+}
+
+/// Every agent with no account under its registered parent's.
+async fn unaccounted(owner: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "select g.uid from geekofio.agent g
+           left join geekofio.agent p on p.id = g.parent_id
+           left join geekofio.ledger_account a on a.agent_uid = g.uid
+           left join geekofio.ledger_account above on above.agent_uid = p.uid
+          where a.id is null or a.parent_id is distinct from above.id
+          order by g.id",
+    )
+    .fetch_all(owner)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_new_root_can_be_funded_at_once(pool: PgPool) {
+    let books = empty(pool).await;
+
+    agents::create_root(&books.steward, &uid("boss"), true, tomorrow())
+        .await
+        .unwrap();
+    fund(&books, "boss").await.unwrap();
+
+    assert_eq!(holds(&books, "boss").await, 10);
+    assert_eq!(unaccounted(&books.owner).await, [""; 0]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_second_create_is_refused_and_changes_nothing(pool: PgPool) {
+    let books = empty(pool).await;
+    let boss = uid("boss");
+    let create = async || agents::create_root(&books.steward, &boss, false, tomorrow()).await;
+    create().await.unwrap();
+    fund(&books, "boss").await.unwrap();
+
+    let again = create().await;
+
+    assert!(matches!(again, Err(StoreError::AgentTaken(_))), "{again:?}");
+    let accounts: i64 = sqlx::query_scalar(
+        "select count(*) from geekofio.ledger_account where agent_uid is not null",
+    )
+    .fetch_one(&books.owner)
+    .await
+    .unwrap();
+    assert_eq!(accounts, 1);
+    assert_eq!(holds(&books, "boss").await, 10);
+}
+
+#[sqlx::test(migrations = false)]
+async fn no_role_can_leave_an_agent_without_an_account(pool: PgPool) {
+    let books = org(pool).await;
+    let skips = [
+        "alter table geekofio.agent disable trigger agent_open_account",
+        "drop trigger agent_open_account on geekofio.agent",
+        "set session_replication_role = replica",
+        "delete from geekofio.ledger_account",
+        "truncate geekofio.ledger_account cascade",
+        "update geekofio.ledger_account set agent_uid = null",
+        "insert into geekofio.ledger_account (agent_uid) values ('x')",
+    ];
+    for role in [&books.gateway, &books.steward] {
+        for sql in skips {
+            denied(role, sql).await;
+        }
+    }
+    for sql in [skips[3], skips[4]] {
+        refused(&books.owner, sql, RESTRICT_VIOLATION, None).await;
+    }
+
+    // A replica session skips ordinary triggers, and not this one.
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
+    ok(&replica, root("third", false, "now() + interval '1 hour'")).await;
+    ok(&replica, child("fourth", "third")).await;
+    assert_eq!(unaccounted(&books.owner).await, [""; 0]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_that_may_not_act_is_given_nothing(pool: PgPool) {
+    let books = moneyed(pool).await;
+    // Proposed and not yet activated.
+    ok(&books.gateway, child("pending", "lead")).await;
+    assert_inactive(delegate(&books, "lead", "pending", micros(1)).await);
+    ok(&books.gateway, activation("pending")).await;
+    delegate(&books, "lead", "pending", micros(1))
+        .await
+        .unwrap();
+
+    ok(&books.gateway, retirement("lead")).await;
+    // Retired itself, and below a retired one.
+    assert_inactive(delegate(&books, "boss", "lead", micros(1)).await);
+    assert_inactive(delegate(&books, "lead", "worker", micros(1)).await);
+    ok(&books.gateway, retirement("other")).await;
+    assert_inactive(fund(&books, "other").await);
+    assert_inactive(delegate(&books, "other", "stranger", micros(1)).await);
+
+    fund(&books, "boss").await.unwrap();
+    delegate(&books, "boss", "peer", micros(1)).await.unwrap();
+    assert_eq!(holds(&books, "lead").await, 29);
+    assert_eq!(holds(&books, "worker").await, 30);
+    assert_eq!(holds(&books, "other").await, 100);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_expired_agent_is_given_nothing(pool: PgPool) {
+    let books = moneyed(pool).await;
+
+    expire(&books.owner, "other").await;
+    assert_inactive(fund(&books, "other").await);
+    // Only the parent is past, which the registry's own rules never leave.
+    expire(&books.owner, "lead").await;
+    assert_inactive(delegate(&books, "lead", "worker", micros(1)).await);
+    assert_inactive(delegate(&books, "boss", "lead", micros(1)).await);
+
+    fund(&books, "boss").await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_line_that_is_broken_gives_nothing(pool: PgPool) {
+    let books = moneyed(pool).await;
+    delegate(&books, "boss", "peer", micros(1)).await.unwrap();
+    // An ancestor that was never activated.
+    tamper(
+        &books.owner,
+        &format!(
+            "delete from geekofio.agent_activation where agent_id = {}",
+            agent_id("lead")
+        ),
+    )
+    .await;
+    assert_inactive(delegate(&books, "lead", "worker", micros(1)).await);
+
+    // A line that never reaches a root, then an account with no agent at all.
+    let orphan = format!(
+        "update geekofio.agent set parent_id = 0 where id = {}",
+        agent_id("peer")
+    );
+    tamper(&books.owner, &orphan).await;
+    assert_inactive(delegate(&books, "boss", "peer", micros(1)).await);
+    let gone = format!("delete from geekofio.agent where uid = '{}'", text("other"));
+    tamper(&books.owner, &gone).await;
+    assert_inactive(fund(&books, "other").await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn money_still_comes_back_and_costs_are_still_recorded(pool: PgPool) {
+    let books = moneyed(pool).await;
+    ok(&books.gateway, retirement("lead")).await;
+    let gateway = &books.gateway;
+    let (boss, lead, worker) = (text("boss"), text("lead"), text("worker"));
+
+    ledger::record_cost(gateway, &worker, micros(5), "incurred")
+        .await
+        .unwrap();
+    ledger::record_simulated_pay(gateway, &worker, micros(5), "")
+        .await
+        .unwrap();
+    // Into a retired agent, which is the only way up for what is below it.
+    ledger::give_back(gateway, &worker, &lead, micros(20), "")
+        .await
+        .unwrap();
+    ledger::give_back(gateway, &lead, &boss, micros(50), "")
+        .await
+        .unwrap();
+
+    assert_eq!(holds(&books, "boss").await, 90);
+    assert_eq!(spent(&books).await, 5);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn raw_inserts_and_replica_sessions_are_asked_too(pool: PgPool) {
+    let books = moneyed(pool).await;
+    ok(&books.gateway, retirement("lead")).await;
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
+    let give = |kind: &str, from: &str, to: &str| insert(kind, from, to, "1");
+    let fund = |to: &str| give("fund", "funding", &text(to));
+    let down = give("delegate", &text("boss"), &text("lead"));
+
+    ok(&books.gateway, retirement("other")).await;
+    for owner in [&books.owner, &replica] {
+        refused(owner, down.clone(), CHECK_VIOLATION, Some(MAY_ACT)).await;
+        refused(owner, fund("other"), CHECK_VIOLATION, Some(MAY_ACT)).await;
+    }
+    refused(
+        &books.steward,
+        fund("other"),
+        CHECK_VIOLATION,
+        Some(MAY_ACT),
+    )
+    .await;
+    refused(&books.gateway, down, CHECK_VIOLATION, Some(MAY_ACT)).await;
+    ok(&books.steward, fund("boss")).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn money_is_given_at_read_committed_only(pool: PgPool) {
+    let books = moneyed(pool).await;
+    for level in ["repeatable read", "serializable"] {
+        let strict = |role: &str, sql: String| {
+            format!("begin isolation level {level}; set local role {role}; {sql}; commit")
+        };
+        let fund = insert("fund", "funding", &text("boss"), "1");
+        let down = insert("delegate", &text("boss"), &text("lead"), "1");
+        for sql in [
+            strict("geekofio_steward", fund),
+            strict("geekofio_gateway", down),
+        ] {
+            let own = pool_of(&books.owner, "reset role", 1).await;
+            refused(&own, sql, UNSUPPORTED, None).await;
+        }
+        let back = insert("return", &text("lead"), &text("boss"), "1");
+        ok(&books.owner, strict("geekofio_gateway", back)).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_funding_that_waits_on_a_retirement_is_refused(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+
+    for (retired, to) in [("other", "other"), ("lead", "worker")] {
+        // Holds the registry's lock until it commits.
+        let mut retiring = books.gateway.begin().await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(retirement(retired)))
+            .execute(&mut *retiring)
+            .await
+            .unwrap();
+        let second = pool_of(owner, "reset role", 1).await;
+        let (name, above) = (text(to), text("lead"));
+        let funding = async {
+            match to {
+                "other" => ledger::fund(&second, &name, micros(1), "").await,
+                _ => ledger::delegate(&second, &above, &name, micros(1), "").await,
+            }
+        };
+        let commit = async {
+            until_blocked(owner).await;
+            retiring.commit().await.unwrap();
+        };
+
+        let (funding, ()) = tokio::join!(funding, commit);
+
+        assert_inactive(funding);
+    }
+    assert_eq!(holds(&books, "other").await, 100);
+    assert_eq!(holds(&books, "worker").await, 30);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retirement_that_waits_on_a_funding_leaves_it_made(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+    let mut funding = books.steward.begin().await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(insert(
+        "fund",
+        "funding",
+        &text("other"),
+        "1",
+    )))
+    .execute(&mut *funding)
+    .await
+    .unwrap();
+    let gateway = pool_of(owner, AS_GATEWAY, 1).await;
+    let other = uid("other");
+    let commit = async {
+        until_blocked(owner).await;
+        funding.commit().await.unwrap();
+    };
+
+    let (retired, ()) = tokio::join!(agents::retire(&gateway, &other), commit);
+
+    retired.unwrap();
+    assert_eq!(holds(&books, "other").await, 101);
+    assert_inactive(fund(&books, "other").await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_delegations_do_not_wait_for_one_another(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let mut held_open = books.gateway.begin().await.unwrap();
+    let first = insert("delegate", &text("boss"), &text("lead"), "1");
+    sqlx::raw_sql(AssertSqlSafe(first))
+        .execute(&mut *held_open)
+        .await
+        .unwrap();
+    let other = pool_of(&books.owner, AS_GATEWAY, 1).await;
+
+    ledger::delegate(&other, &text("other"), &text("stranger"), micros(1), "")
+        .await
+        .unwrap();
+
+    held_open.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_delegation_does_not_wait_for_a_row_that_only_refers_to_its_account(pool: PgPool) {
+    let books = moneyed(pool).await;
+    // What a foreign key takes on the accounts a new transaction or subordinate names.
+    let mut referring = books.owner.begin().await.unwrap();
+    sqlx::raw_sql("select from geekofio.ledger_account for key share")
+        .execute(&mut *referring)
+        .await
+        .unwrap();
+
+    delegate(&books, "boss", "lead", micros(1)).await.unwrap();
+
+    referring.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_funding_gives_up_on_a_registry_that_stays_held(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let mut holder = books.owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let waits = async {
+        let funding = fund(&books, "boss").await;
+        let down = delegate(&books, "boss", "lead", micros(1)).await;
+        (funding, down)
+    };
+    let (funding, down) = tokio::time::timeout(Duration::from_secs(30), waits)
+        .await
+        .expect("the wait for the registry has no end");
+
+    assert!(matches!(funding, Err(LedgerError::Busy)), "{funding:?}");
+    assert!(matches!(down, Err(LedgerError::Busy)), "{down:?}");
+    holder.rollback().await.unwrap();
+    fund(&books, "boss").await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_that_expires_during_the_wait_for_its_account_takes_nothing(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+    ok(
+        &books.steward,
+        root("brief", false, "clock_timestamp() + interval '3 seconds'"),
+    )
+    .await;
+    let mut holder = owner.begin().await.unwrap();
+    // A shared lock, so that only a lock the balance's update needs waits on it.
+    let row = format!(
+        "select from geekofio.ledger_account where agent_uid = '{}' for share",
+        text("brief")
+    );
+    sqlx::raw_sql(AssertSqlSafe(row))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let steward = pool_of(owner, AS_STEWARD, 1).await;
+    let brief = text("brief");
+    let release = async {
+        until_blocked(owner).await;
+        let past = format!(
+            "select pg_sleep_until(expires_at + interval '100 milliseconds')
+               from geekofio.agent where id = {}",
+            agent_id("brief")
+        );
+        ok(owner, past).await;
+        holder.commit().await.unwrap();
+    };
+
+    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), ""), release);
+
+    assert_inactive(funding);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_delegation_locks_the_older_account_first(pool: PgPool) {
+    let books = moneyed(pool).await;
+    // Rewrites `boss` after `lead`, so heap order and id order differ.
+    fund(&books, "boss").await.unwrap();
+    // A sequential scan reads in heap order, where an index would read in id order.
+    let scanning = session(
+        &books.owner,
+        "set role geekofio_gateway; set enable_indexscan = off; set enable_bitmapscan = off",
+    )
+    .await;
+    let lock = |name: &str, wait: &str| {
+        AssertSqlSafe(format!(
+            "select from geekofio.ledger_account where agent_uid = '{}' for no key update {wait}",
+            text(name)
+        ))
+    };
+    let mut holder = books.owner.begin().await.unwrap();
+    sqlx::raw_sql(lock("boss", ""))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let probe = async {
+        until_blocked(&books.owner).await;
+        // A delegation that took the child first would hold it here, and could deadlock.
+        sqlx::raw_sql(lock("lead", "nowait"))
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        holder.commit().await.unwrap();
+    };
+    let (boss, lead) = (text("boss"), text("lead"));
+    let down = ledger::delegate(&scanning, &boss, &lead, micros(1), "");
+
+    let (down, ()) = tokio::join!(down, probe);
+
+    down.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+    let mut holder = owner.begin().await.unwrap();
+    let row = format!(
+        "select from geekofio.ledger_account where agent_uid = '{}' for no key update",
+        text("lead")
+    );
+    sqlx::raw_sql(AssertSqlSafe(row))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let spender = pool_of(owner, AS_GATEWAY, 1).await;
+    let (boss, lead) = (text("boss"), text("lead"));
+    let retired = uid("lead");
+    let retire = async {
+        until_blocked(owner).await;
+        let result = agents::retire(&books.gateway, &retired).await;
+        holder.commit().await.unwrap();
+        result
+    };
+
+    let down = ledger::delegate(&spender, &boss, &lead, micros(1), "");
+    let (down, retirement) = tokio::join!(down, retire);
+
+    retirement.unwrap();
+    assert_inactive(down);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_that_expires_during_the_wait_for_the_registry_takes_nothing(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+    ok(
+        &books.steward,
+        root("brief", false, "clock_timestamp() + interval '3 seconds'"),
+    )
+    .await;
+    let mut holder = owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let steward = pool_of(owner, AS_STEWARD, 1).await;
+    let brief = text("brief");
+    let release = async {
+        until_blocked(owner).await;
+        let past = format!(
+            "select pg_sleep_until(expires_at + interval '100 milliseconds')
+               from geekofio.agent where id = {}",
+            agent_id("brief")
+        );
+        ok(owner, past).await;
+        holder.commit().await.unwrap();
+    };
+
+    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), ""), release);
+
+    assert_inactive(funding);
+}

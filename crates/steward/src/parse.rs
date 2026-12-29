@@ -9,7 +9,7 @@ use time::{Date, Month};
 pub(crate) const LONGEST_PERIOD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The most one `fund` moves, the charter's monthly cap on running costs.
-pub(crate) const MOST_CENTS: i64 = 30_000;
+pub(crate) const MOST_MICROS: i64 = 300_000_000;
 
 const DAY_SECONDS: u64 = 24 * 60 * 60;
 
@@ -48,8 +48,8 @@ pub(crate) fn period(text: &str) -> Result<Duration, String> {
     Ok(period)
 }
 
-/// Dollars and cents as whole cents.
-pub(crate) fn cents(text: &str) -> Result<i64, String> {
+/// Dollars and cents as millionths of a dollar.
+pub(crate) fn dollars(text: &str) -> Result<i64, String> {
     const FORM: &str = "write dollars with at most two decimal places, such as 25 or 25.50";
     const MOST: &str = "one `fund` moves at most 300.00";
     let (dollars, fraction) = match text.split_once('.') {
@@ -62,18 +62,19 @@ pub(crate) fn cents(text: &str) -> Result<i64, String> {
     }
     let scale = if fraction.len() == 1 { 10 } else { 1 };
     let fraction = digits(fraction).ok_or(FORM)? * scale;
-    let cents = dollars
+    let micros = dollars
         .parse::<u64>()
         .ok()
         .and_then(|dollars| dollars.checked_mul(100))
-        .and_then(|cents| cents.checked_add(fraction))
-        .and_then(|cents| i64::try_from(cents).ok())
-        .filter(|cents| *cents <= MOST_CENTS)
+        .and_then(|hundredths| hundredths.checked_add(fraction))
+        .and_then(|hundredths| hundredths.checked_mul(10_000))
+        .and_then(|micros| i64::try_from(micros).ok())
+        .filter(|micros| *micros <= MOST_MICROS)
         .ok_or(MOST)?;
-    if cents == 0 {
+    if micros == 0 {
         return Err("an amount must be at least 0.01".to_owned());
     }
-    Ok(cents)
+    Ok(micros)
 }
 
 /// The moment a YYYY-MM-DD day ends in UTC.
@@ -176,20 +177,20 @@ mod tests {
     }
 
     #[test]
-    fn an_amount_is_exact_cents() {
+    fn an_amount_is_exact_to_the_cent() {
         for (text, expected) in [
-            ("0.01", 1),
-            ("0.1", 10),
-            ("1", 100),
-            ("1.5", 150),
-            ("1.05", 105),
-            ("0.29", 29),
-            ("007", 700),
-            ("299.99", 29_999),
-            ("300", 30_000),
-            ("300.00", 30_000),
+            ("0.01", 10_000),
+            ("0.1", 100_000),
+            ("1", 1_000_000),
+            ("1.5", 1_500_000),
+            ("1.05", 1_050_000),
+            ("0.29", 290_000),
+            ("007", 7_000_000),
+            ("299.99", 299_990_000),
+            ("300", 300_000_000),
+            ("300.00", 300_000_000),
         ] {
-            assert_eq!(cents(text), Ok(expected), "{text}");
+            assert_eq!(dollars(text), Ok(expected), "{text}");
         }
     }
 
@@ -222,10 +223,10 @@ mod tests {
             "184467440737095516.16",
             "99999999999999999999",
         ] {
-            assert!(cents(text).is_err(), "{text:?}");
+            assert!(dollars(text).is_err(), "{text:?}");
         }
-        assert!(cents("300.01").unwrap_err().contains("at most"));
-        assert!(cents("0").unwrap_err().contains("at least"));
+        assert!(dollars("300.01").unwrap_err().contains("at most"));
+        assert!(dollars("0").unwrap_err().contains("at least"));
     }
 
     #[test]

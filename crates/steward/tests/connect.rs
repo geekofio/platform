@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::store::approval::{file, publish, roles};
 use common::*;
 use geekofio_steward::{DONE, Output, Setup, UNTRUSTED, USAGE, run, run_with};
-use geekofio_store::{agents, ledger};
+use geekofio_store::agents;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
 
 /// A login role for this test, a member of `member_of`. Roles outlive the test's database,
@@ -104,9 +104,6 @@ async fn busy(pool: &PgPool) -> Vec<Vec<String>> {
     let root = r#"Geekofio::Agent::"boss""#.parse().unwrap();
     let tomorrow = std::time::SystemTime::now() + common::store::DAY;
     agents::create_root(&steward, &root, false, tomorrow)
-        .await
-        .unwrap();
-    ledger::open_account(&gateway, &root.to_string())
         .await
         .unwrap();
     let first = file(&gateway, &publish()).await.0.to_string();

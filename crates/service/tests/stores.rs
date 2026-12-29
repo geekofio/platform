@@ -179,7 +179,17 @@ async fn a_registry_that_takes_no_proposal_refuses(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn an_unreadable_ledger_refuses(pool: PgPool) {
     let world = World::new(pool).await;
+    // Only the tables' owner can leave an agent without an account.
+    let opening = "trigger agent_open_account";
+    world
+        .sql(format!("alter table geekofio.agent disable {opening}"))
+        .await;
     world.join("lead", "bare").await;
+    world
+        .sql(format!(
+            "alter table geekofio.agent enable always {opening}"
+        ))
+        .await;
     let reason = denied(world.call("bare", create("under-bare", 1)).await);
     assert!(
         matches!(&reason, DenyReason::LedgerUnreadable { message }

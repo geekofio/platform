@@ -10,7 +10,7 @@ use books::*;
 use common::charter::charter_engine;
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason};
-use geekofio_store::ledger::{self, Account, Cents};
+use geekofio_store::ledger::{self, Account, Micros};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -23,8 +23,8 @@ async fn request_funding(
     pool: &PgPool,
     parent: &str,
     child: &str,
-    amount: Cents,
-    threshold: Cents,
+    amount: Micros,
+    threshold: Micros,
 ) -> Decision {
     let (parent_uid, child_uid) = (uid("Agent", parent), uid("Agent", child));
     let holds = ledger::balance(pool, Account::Agent(&parent_uid.to_string()))
@@ -72,17 +72,15 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
     let child = uid("Agent", "worker").to_string();
     register(&books.owner, &parent, None).await;
     register(&books.owner, &child, Some(&parent)).await;
-    ledger::open_account(gateway, &parent).await.unwrap();
-    ledger::open_account(gateway, &child).await.unwrap();
-    ledger::fund(&books.steward, &parent, cents(100), "month")
+    ledger::fund(&books.steward, &parent, micros(100), "month")
         .await
         .unwrap();
-    let (amount, threshold) = (cents(60), cents(80));
+    let (amount, threshold) = (micros(60), micros(80));
     let ask = || request_funding(gateway, "lead", "worker", amount, threshold);
 
     assert_eq!(ask().await, Decision::Allow);
     assert_eq!(
-        request_funding(gateway, "lead", "worker", amount, cents(59)).await,
+        request_funding(gateway, "lead", "worker", amount, micros(59)).await,
         Decision::NeedsApproval
     );
     ledger::delegate(gateway, &parent, &child, amount, "")
@@ -91,7 +89,7 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
     assert_eq!(held(gateway, &parent).await, 40);
     assert_eq!(held(gateway, &child).await, 60);
 
-    ledger::record_cost(gateway, &parent, cents(40), "")
+    ledger::record_cost(gateway, &parent, micros(40), "")
         .await
         .unwrap();
     assert_eq!(

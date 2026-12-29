@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use geekofio_store::ledger::{self, Account, Cents, LedgerError};
+use geekofio_store::ledger::{self, Account, LedgerError, Micros};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -19,7 +19,7 @@ pub const OUT_OF_RANGE: &str = "22003";
 pub const ROUTE: &str = "ledger_transaction_route";
 pub const OVERDRAW: &str = "ledger_account_balance_not_negative";
 
-/// The agents `tree` opens: `root` over `a` and `c`, `a` over `b`, and a second root `other`.
+/// The agents `tree` registers: `root` over `a` and `c`, `a` over `b`, and a second root `other`.
 pub const AGENTS: [&str; 5] = ["root", "a", "b", "c", "other"];
 pub const SYSTEM: [&str; 3] = ["funding", "cost", "simulated_pay"];
 
@@ -29,14 +29,14 @@ pub struct Books {
     pub steward: PgPool,
 }
 
-pub fn cents(amount: i64) -> Cents {
-    Cents::new(amount).unwrap()
+pub fn micros(amount: i64) -> Micros {
+    Micros::new(amount).unwrap()
 }
 
-/// Migrates, opens the agents, all empty, and sets a cap that no test reaches by accident.
+/// Migrates, registers the agents, all empty, and sets a cap that no test reaches by accident.
 pub async fn tree(pool: PgPool) -> Books {
     let books = uncapped(pool).await;
-    ledger::set_cap(&books.steward, cents(i64::MAX))
+    ledger::set_cap(&books.steward, micros(i64::MAX))
         .await
         .unwrap();
     books
@@ -55,7 +55,6 @@ pub async fn uncapped(pool: PgPool) -> Books {
         ("other", None),
     ] {
         register(&pool, agent, parent).await;
-        ledger::open_account(&gateway, agent).await.unwrap();
     }
     Books {
         owner: pool,
@@ -82,10 +81,19 @@ pub async fn register(owner: &PgPool, agent: &str, parent: Option<&str>) {
     ok(owner, child).await;
 }
 
-/// `tree`, with 100 cents held by `root`.
+/// Runs `sql` with no account opened for an agent it registers, which only the owner can arrange.
+pub async fn unopened(owner: &PgPool, sql: impl Into<String>) {
+    let (off, on) = ("disable", "enable always");
+    let trigger = "trigger agent_open_account";
+    ok(owner, format!("alter table geekofio.agent {off} {trigger}")).await;
+    ok(owner, sql).await;
+    ok(owner, format!("alter table geekofio.agent {on} {trigger}")).await;
+}
+
+/// `tree`, with 100 millionths held by `root`.
 pub async fn funded(pool: PgPool) -> Books {
     let books = tree(pool).await;
-    ledger::fund(&books.steward, "root", cents(100), "month")
+    ledger::fund(&books.steward, "root", micros(100), "month")
         .await
         .unwrap();
     books
@@ -101,7 +109,7 @@ pub fn id(name: &str) -> String {
 pub fn insert(kind: &str, from: &str, to: &str, amount: &str) -> String {
     format!(
         "insert into geekofio.ledger_transaction
-             (kind, from_account_id, to_account_id, amount_cents, memo)
+             (kind, from_account_id, to_account_id, amount_micros, memo)
          values ('{kind}', {}, {}, {amount}, 'raw')",
         id(from),
         id(to)
@@ -150,12 +158,12 @@ pub async fn assert_balanced(pool: &PgPool) -> i64 {
     let (wrong, total, rows): (i64, i64, i64) = sqlx::query_as(
         "select
             (select count(*) from geekofio.ledger_account a
-              where a.balance <>
-                    coalesce((select sum(amount_cents) from geekofio.ledger_transaction
+              where a.balance_micros <>
+                    coalesce((select sum(amount_micros) from geekofio.ledger_transaction
                                where to_account_id = a.id), 0)
-                  - coalesce((select sum(amount_cents) from geekofio.ledger_transaction
+                  - coalesce((select sum(amount_micros) from geekofio.ledger_transaction
                                where from_account_id = a.id), 0)),
-            (select sum(balance)::int8 from geekofio.ledger_account),
+            (select sum(balance_micros)::int8 from geekofio.ledger_account),
             (select count(*) from geekofio.ledger_transaction)",
     )
     .fetch_one(pool)
@@ -207,11 +215,11 @@ pub fn assert_overdraws<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
 
 /// Sets a cap with the steward's own insert, which unlike `set_cap` can say zero.
 pub async fn cap(books: &Books, amount: i64) {
-    let sql = format!("insert into geekofio.spending_cap (cents) values ({amount})");
+    let sql = format!("insert into geekofio.spending_cap (micros) values ({amount})");
     ok(&books.steward, sql).await;
 }
 
 /// What the current month has spent, by the gateway's reader.
 pub async fn spent(books: &Books) -> i64 {
-    ledger::spending(&books.gateway).await.unwrap().spent
+    ledger::spending(&books.gateway).await.unwrap().spent_micros
 }

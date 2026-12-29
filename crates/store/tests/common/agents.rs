@@ -120,7 +120,9 @@ pub async fn tamper(owner: &PgPool, sql: &str) {
         off += &format!("alter table geekofio.{table} disable trigger {trigger};");
         on += &format!("alter table geekofio.{table} enable always trigger {trigger};");
     }
-    ok(owner, format!("{off} {sql}; {on}")).await;
+    // As a replica, so that no foreign key holds the change back.
+    let replica = "set local session_replication_role = replica;";
+    ok(owner, format!("{replica} {off} {sql}; {on}")).await;
 }
 
 /// Puts an agent's expiry in the past, without a test having to outrun a short one.
@@ -134,9 +136,10 @@ pub async fn expire(owner: &PgPool, name: &str) {
 }
 
 /// Every trigger on the registry's own tables.
-pub const TRIGGERS: [(&str, &str); 9] = [
+pub const TRIGGERS: [(&str, &str); 10] = [
     ("agent", "agent_authorise"),
     ("agent", "agent_is_final"),
+    ("agent", "agent_open_account"),
     ("agent", "agent_serialise"),
     ("agent_activation", "agent_activation_allowed"),
     ("agent_activation", "agent_is_final"),

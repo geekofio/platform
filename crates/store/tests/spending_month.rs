@@ -25,11 +25,11 @@ const CLOCK: &str = "
 const JANUARY: u64 = 4_102_444_800;
 const FEBRUARY: u64 = JANUARY + 31 * 24 * 60 * 60;
 
-/// `root` and `other` hold 1000 cents each, the cap is 100, and it is late January 2100.
+/// `root` and `other` hold 1000 micros each, the cap is 100, and it is late January 2100.
 async fn january(pool: PgPool) -> Books {
     let books = tree(pool).await;
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, cents(1000), "")
+        ledger::fund(&books.steward, agent, micros(1000), "")
             .await
             .unwrap();
     }
@@ -48,8 +48,8 @@ async fn at(books: &Books, time: &str) {
 
 fn month(start: u64, spent: i64) -> Spending {
     Spending {
-        cap: 100,
-        spent,
+        cap_micros: 100,
+        spent_micros: spent,
         month: UNIX_EPOCH + Duration::from_secs(start),
     }
 }
@@ -59,7 +59,7 @@ async fn assert_spending(books: &Books, expected: Spending) {
 }
 
 async fn spend(books: &Books, amount: i64) -> Result<(), LedgerError> {
-    ledger::record_cost(&books.gateway, "root", cents(amount), "").await
+    ledger::record_cost(&books.gateway, "root", micros(amount), "").await
 }
 
 /// The months the recorded costs are stamped in, oldest row first.
@@ -117,7 +117,7 @@ async fn a_cost_that_waits_into_the_next_month_counts_there(pool: PgPool) {
         .await
         .unwrap();
     // The second begins its transaction and its insert in January.
-    let second = ledger::record_cost(&spenders, "other", cents(60), "");
+    let second = ledger::record_cost(&spenders, "other", micros(60), "");
     let turn = async {
         until_blocked(&books.owner).await;
         at(&books, "2100-02-01 00:00:05+00").await;
@@ -143,7 +143,7 @@ async fn the_month_is_utcs_whatever_the_sessions_zone(pool: PgPool) {
     )
     .await;
 
-    ledger::record_cost(&east, "root", cents(7), "")
+    ledger::record_cost(&east, "root", micros(7), "")
         .await
         .unwrap();
 
@@ -205,7 +205,7 @@ async fn even_the_owner_cannot_choose_the_month_of_a_cost(pool: PgPool) {
 const REPAIR: &str = "
     update geekofio.spending_total
        set month = date_trunc('month', clock_timestamp(), 'UTC'),
-           total_cents = (select coalesce(sum(amount_cents), 0) from geekofio.ledger_transaction
+           total_micros = (select coalesce(sum(amount_micros), 0) from geekofio.ledger_transaction
                            where kind = 'cost'
                              and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC'))
 ";

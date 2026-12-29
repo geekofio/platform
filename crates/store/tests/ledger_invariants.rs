@@ -53,11 +53,11 @@ async fn a_transaction_missing_a_side_or_an_amount_cannot_commit(pool: PgPool) {
         for columns in [
             format!("(kind, memo) values ('{kind}', '')"),
             format!(
-                "(kind, from_account_id, amount_cents, memo) values ('{kind}', {}, 1, '')",
+                "(kind, from_account_id, amount_micros, memo) values ('{kind}', {}, 1, '')",
                 id(from)
             ),
             format!(
-                "(kind, to_account_id, amount_cents, memo) values ('{kind}', {}, 1, '')",
+                "(kind, to_account_id, amount_micros, memo) values ('{kind}', {}, 1, '')",
                 id(to)
             ),
         ] {
@@ -77,7 +77,7 @@ async fn a_transaction_missing_a_side_or_an_amount_cannot_commit(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn amounts_below_one_cent_are_refused(pool: PgPool) {
+async fn amounts_below_one_millionth_are_refused(pool: PgPool) {
     let books = funded(pool).await;
 
     for (kind, from, to, steward) in HAPPY {
@@ -124,7 +124,7 @@ async fn the_edges_of_bigint_error_and_do_not_wrap(pool: PgPool) {
     // The month is as full as the sink, so the owner empties it to reach the balances.
     ok(
         &books.owner,
-        "update geekofio.spending_total set total_cents = 0",
+        "update geekofio.spending_total set total_micros = 0",
     )
     .await;
     let over = insert("cost", "root", "cost", "1");
@@ -215,7 +215,7 @@ async fn an_account_that_does_not_exist_takes_and_gives_nothing(pool: PgPool) {
         for (from, to) in [("999".to_owned(), id(to)), (id(from), "999".to_owned())] {
             let sql = format!(
                 "insert into geekofio.ledger_transaction
-                     (kind, from_account_id, to_account_id, amount_cents, memo)
+                     (kind, from_account_id, to_account_id, amount_micros, memo)
                  values ('{kind}', {from}, {to}, 1, '')"
             );
             refused(role, sql, CHECK_VIOLATION, Some(ROUTE)).await;
@@ -303,7 +303,11 @@ async fn nothing_real_can_be_recorded(pool: PgPool) {
         denied(role, real("false")).await;
         denied(role, account("false")).await;
     }
-    register(&books.owner, "real", None).await;
+    unopened(
+        &books.owner,
+        "insert into geekofio.agent (uid, expires_at) values ('real', now() + interval '1 day')",
+    )
+    .await;
     for (sql, constraint) in [
         (real("false"), "ledger_transaction_simulated"),
         (account("false"), "ledger_account_simulated"),
@@ -320,7 +324,12 @@ async fn nothing_real_can_be_recorded(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn accounts_form_a_tree_of_agents(pool: PgPool) {
     let books = tree(pool).await;
-    register(&books.owner, "x", Some("c")).await;
+    unopened(
+        &books.owner,
+        "insert into geekofio.agent (uid, parent_id, expires_at)
+         select 'x', id, expires_at from geekofio.agent where uid = 'c'",
+    )
+    .await;
     let under = |uid: &str, parent: &str| {
         format!(
             "insert into geekofio.ledger_account (agent_uid, parent_id) values ('{uid}', {parent})"
@@ -329,7 +338,7 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
 
     for system in SYSTEM {
         refused(
-            &books.gateway,
+            &books.owner,
             under("x", &id(system)),
             FOREIGN_KEY_VIOLATION,
             Some("ledger_account_parent_is_an_agent"),
@@ -337,7 +346,7 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
         .await;
     }
     refused(
-        &books.gateway,
+        &books.owner,
         under("x", "999"),
         CHECK_VIOLATION,
         Some("ledger_account_parent_is_older"),
@@ -349,7 +358,7 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
         .await
         .unwrap();
     refused(
-        &books.gateway,
+        &books.owner,
         under("x", &next.to_string()),
         CHECK_VIOLATION,
         Some("ledger_account_parent_is_older"),
@@ -361,7 +370,7 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
         next + 1
     );
     refused(
-        &books.gateway,
+        &books.owner,
         cycle,
         CHECK_VIOLATION,
         Some("ledger_account_parent_is_older"),
@@ -372,16 +381,16 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
         (under("a", "null"), "ledger_account_one_per_agent"),
         (under("a", &id("c")), "ledger_account_one_per_agent"),
     ] {
-        refused(&books.gateway, sql, UNIQUE_VIOLATION, Some(constraint)).await;
+        refused(&books.owner, sql, UNIQUE_VIOLATION, Some(constraint)).await;
     }
     refused(
-        &books.gateway,
+        &books.owner,
         under("", "null"),
         CHECK_VIOLATION,
         Some("ledger_account_agent_uid"),
     )
     .await;
-    ok(&books.gateway, under("x", &id("c"))).await;
+    ok(&books.owner, under("x", &id("c"))).await;
 }
 
 #[sqlx::test(migrations = false)]
