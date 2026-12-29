@@ -45,6 +45,23 @@ async fn it_is_when_the_latest_check_in_was_made(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_check_in_that_has_lapsed_is_still_the_latest(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, DAY).await;
+    // Only the owner may say when a check-in was made.
+    run(
+        &pool,
+        "insert into geekofio.steward_check_in (checked_in_at, expires_at)
+         values (now() - interval '2 days', now() - interval '1 day')",
+    )
+    .await;
+
+    let times = stored(&pool).await;
+    assert_eq!(last(&pool).await, Some(times[1]));
+    assert!(times[1] < times[0]);
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_stop_and_a_resume_do_not_move_it(pool: PgPool) {
     migrate(&pool).await;
     stop::stop(&pool, None).await.unwrap();

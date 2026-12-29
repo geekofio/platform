@@ -508,7 +508,7 @@ async fn a_list_that_fails_too_does_not_lose_the_summarys_failure(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_summary_slower_than_an_idle_session_may_be_still_arrives(pool: PgPool) {
+async fn the_idle_limit_does_not_cut_a_summary_that_is_still_running(pool: PgPool) {
     migrate(&pool).await;
     forbidden(&pool, "peer").await;
     run(
