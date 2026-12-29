@@ -5,9 +5,10 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Duration;
 
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
 use tokio::sync::mpsc;
 
 use crate::Setup;
@@ -81,7 +82,7 @@ pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Resul
                 })
             })
         })
-        .connect_lazy_with(options);
+        .connect_lazy_with(options.clone());
     // `acquire_timeout` bounds the connection and the check of it together.
     let first = tokio::select! {
         biased;
@@ -90,7 +91,17 @@ pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Resul
     };
     match first {
         Ok(_) => Ok(pool),
+        Err(sqlx::Error::PoolTimedOut) => Err(unreachable_because(&why_not(&options).await)),
         Err(error) => Err(unreachable_because(&error)),
+    }
+}
+
+/// What one more attempt says, the pool having dropped the reason for those it retried.
+async fn why_not(options: &PgConnectOptions) -> sqlx::Error {
+    let attempt = PgConnection::connect_with(options);
+    match tokio::time::timeout(Duration::from_secs(1), attempt).await {
+        Ok(Err(error)) => error,
+        _ => sqlx::Error::PoolTimedOut,
     }
 }
 

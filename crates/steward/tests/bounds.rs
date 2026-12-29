@@ -226,7 +226,7 @@ async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
 }
 
 /// Signs in whoever connects and then says nothing more.
-fn goes_silent(listener: TcpListener) {
+fn goes_silent(listener: TcpListener) -> TcpListener {
     let (mut socket, _) = listener.accept().unwrap();
     let mut length = [0; 4];
     socket.read_exact(&mut length).unwrap();
@@ -238,6 +238,8 @@ fn goes_silent(listener: TcpListener) {
         .unwrap();
     // Holds the connection until the program lets it go.
     let _ = socket.read_to_end(&mut Vec::new());
+    // Still listening, and as silent, for whoever tries again.
+    listener
 }
 
 #[tokio::test]
@@ -256,7 +258,7 @@ async fn a_server_that_goes_silent_after_signing_in_hangs_nothing() {
         .expect("the program hung");
     assert_eq!(output.code, UNTRUSTED, "{output:?}");
     assert!(output.err.contains("no answer in time"), "{output:?}");
-    server.join().unwrap();
+    drop(server.join().unwrap());
 }
 
 #[sqlx::test(migrations = false)]
@@ -350,4 +352,51 @@ async fn a_stop_takes_one_connection_and_eight_turns_once_signed_in(pool: PgPool
         .unwrap();
     assert!(turns[from].contains("current_user"), "{turns:#?}");
     assert_eq!(to - from + 1, 8, "{:#?}", &turns[from..=to]);
+}
+
+/// Refuses everyone who connects as a server that is still starting does.
+fn still_starting(listener: TcpListener) {
+    for socket in listener.incoming() {
+        let mut socket = socket.unwrap();
+        let mut length = [0; 4];
+        socket.read_exact(&mut length).unwrap();
+        let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+        socket.read_exact(&mut startup).unwrap();
+        let fields = b"SFATAL\0VFATAL\0C57P03\0Mstarting\0\0";
+        let length = u32::try_from(fields.len() + 4).unwrap().to_be_bytes();
+        let refusal = [&b"E"[..], &length, fields].concat();
+        socket.write_all(&refusal).unwrap();
+    }
+}
+
+/// What `status` says of a server it cannot sign in to.
+async fn refusal(port: u16) -> String {
+    let url = format!("postgres://u@127.0.0.1:{port}/d?sslmode=disable");
+    let setup = Setup {
+        connect_timeout: Duration::from_secs(1),
+        ..Setup::default()
+    };
+    let output = run_with(setup, args(&["status"]), Some(url.into())).await;
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    output.err
+}
+
+#[tokio::test]
+async fn why_a_server_was_not_reached_is_told_apart() {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let why = refusal(port).await;
+    assert!(why.contains("connection refused"), "{why}");
+
+    // Accepts, by way of the backlog, and never says a word.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let why = refusal(silent.local_addr().unwrap().port()).await;
+    assert!(why.contains("no answer in time"), "{why}");
+
+    let starting = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = starting.local_addr().unwrap().port();
+    std::thread::spawn(move || still_starting(starting));
+    let why = refusal(port).await;
+    assert!(why.contains("SQLSTATE 57P03"), "{why}");
 }
