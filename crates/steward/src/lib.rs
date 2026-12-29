@@ -38,8 +38,11 @@ use sqlx::PgPool;
 use cli::{AgentsCommand, AuditCommand, Cli, Command};
 use failure::Failure;
 use report::{Progress, Report};
+use text::say;
 
 pub use connect::URL_VARIABLE;
+
+const NOT_STOPPED: &str = "THIS DID NOT STOP THE SYSTEM.";
 
 pub const DONE: u8 = 0;
 pub const REFUSED: u8 = 1;
@@ -114,6 +117,7 @@ pub async fn run_into(
             return output;
         }
     };
+    let stopping = matches!(cli.command, Command::Stop { .. });
     let mut report = Report::new(setup.columns, screen);
     let done = async {
         let url = connect::url(cli.url_file.as_deref(), url)?;
@@ -128,8 +132,7 @@ pub async fn run_into(
         done
     }
     .await;
-    report.show();
-    let mut err = report.notes;
+    let mut err = std::mem::take(&mut report.notes);
     let code = match done {
         Ok(()) => DONE,
         Err(failure) => {
@@ -138,6 +141,15 @@ pub async fn run_into(
             code
         }
     };
+    if stopping && !matches!(code, DONE | UNCONFIRMED) {
+        // The plan of a stop, standing alone on the screen, can pass for the deed.
+        if !report.text.is_empty() || report.progress != Progress::Reading {
+            say!(report, "{NOT_STOPPED}");
+        }
+        err.push_str(NOT_STOPPED);
+        err.push('\n');
+    }
+    report.show();
     Output {
         code,
         out: String::new(),
@@ -169,7 +181,7 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
         let arg = arg.to_string_lossy();
         arg.contains("://") || arg.contains("password=")
     });
-    let message = if secret {
+    let mut message = if secret {
         format!(
             "error: an argument looks like a database URL, so none is repeated here. Set \
              {URL_VARIABLE} or use --url-file.\n"
@@ -177,6 +189,10 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
     } else {
         error.render().to_string()
     };
+    if !asked && args.iter().any(|arg| arg == "stop") {
+        message.push_str(NOT_STOPPED);
+        message.push('\n');
+    }
     let (code, out, err) = if asked {
         (DONE, message, String::new())
     } else {

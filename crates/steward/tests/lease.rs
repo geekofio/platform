@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::store::{DAY, LAPSED, decide};
 use common::*;
 use geekofio_gateway::Decision;
-use geekofio_steward::{UNCONFIRMED, UNTRUSTED};
+use geekofio_steward::{DONE, Output, UNCONFIRMED, UNTRUSTED, run as program};
 use geekofio_store::lease::{self, LeaseReading};
 use sqlx::PgPool;
 
@@ -200,4 +200,44 @@ async fn a_write_that_fails_in_flight_is_reported_as_unsure(pool: PgPool) {
     assert_eq!(output.code, UNCONFIRMED, "{output:?}");
     assert!(output.err.contains("run `stop` again"), "{output:?}");
     assert_ne!(UNCONFIRMED, UNTRUSTED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_that_writes_nothing_says_it_did_not_stop(pool: PgPool) {
+    const SAID: &str = "THIS DID NOT STOP THE SYSTEM.\n";
+    migrate(&pool).await;
+    let said = |output: &Output, on_screen: bool| {
+        assert_ne!(output.code, DONE, "{output:?}");
+        assert!(output.err.ends_with(SAID), "{output:?}");
+        assert_eq!(output.out.ends_with(SAID), on_screen, "{output:?}");
+        assert!(on_screen || output.out.is_empty(), "{output:?}");
+    };
+
+    // Without --yes, and with an insert the schema turns down, the plan is on the screen.
+    said(&tool(&pool, &["stop"]).await, true);
+    plant(
+        &pool,
+        "steward_check_in",
+        "raise exception using errcode = 'check_violation';",
+    )
+    .await;
+    said(&tool(&pool, &["stop", "--yes"]).await, true);
+
+    let line = ["stop", "--yes"];
+    let gateway = "set role geekofio_gateway";
+    said(&tool_with(gateway, &url(&pool), &line).await, false);
+    let nowhere = "postgres://u@127.0.0.1:1/d";
+    said(&tool_with(ASSUME, nowhere, &line).await, false);
+    said(&program(args(&line), None).await, false);
+    said(&program(args(&["stop", "--now"]), None).await, false);
+
+    for other in [&["check-in", "--for", "1d"][..], &["nonsense"]] {
+        let output = tool(&pool, other).await;
+        assert!(
+            !format!("{output:?}").contains("DID NOT STOP"),
+            "{output:?}"
+        );
+    }
+    let help = program(args(&["stop", "--help"]), None).await;
+    assert!(!help.out.contains("DID NOT STOP"), "{help:?}");
 }
