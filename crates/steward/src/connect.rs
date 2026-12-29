@@ -62,10 +62,13 @@ fn private(path: &Path) -> Result<String, Failure> {
 pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Result<PgPool, Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
-    let options = options.options([(
-        "statement_timeout",
-        setup.statement_timeout.as_millis().to_string(),
-    )]);
+    let options = options.options([
+        ("lock_timeout", setup.lock_timeout.as_millis().to_string()),
+        (
+            "statement_timeout",
+            setup.statement_timeout.as_millis().to_string(),
+        ),
+    ]);
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let (refused, mut refusals) = mpsc::unbounded_channel();
     let pool = PgPoolOptions::new()

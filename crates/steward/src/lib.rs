@@ -72,7 +72,10 @@ pub struct Setup {
     pub columns: Option<u16>,
     /// The longest connecting and checking the role may take.
     pub connect_timeout: Duration,
-    /// The longest the server may spend on one statement.
+    /// The longest a statement may wait for a lock, where the store sets no bound of its own.
+    pub lock_timeout: Duration,
+    /// The longest the server may spend on one statement. Longer than any wait for a lock, so
+    /// that a write kept waiting is told apart from one that is lost.
     pub statement_timeout: Duration,
     /// The longest a command may take once connected.
     pub command_timeout: Duration,
@@ -84,7 +87,9 @@ impl Default for Setup {
             assume: connect::ASSUME,
             columns: None,
             connect_timeout: Duration::from_secs(10),
-            statement_timeout: Duration::from_secs(10),
+            lock_timeout: Duration::from_secs(10),
+            // The store waits up to 15 seconds for the approval queue.
+            statement_timeout: Duration::from_secs(20),
             command_timeout: Duration::from_secs(60),
         }
     }

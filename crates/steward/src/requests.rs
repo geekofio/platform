@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use geekofio_store::StoreError;
 use geekofio_store::agents::MAX_CHAIN;
 use geekofio_store::approval::{self, Filed, Pending, RequestId};
 use sqlx::PgPool;
@@ -218,11 +219,15 @@ pub(crate) async fn decide(
     out.sending();
     approval::decide(pool, filed.id, approved, &filed.digest)
         .await
-        .map_err(|error| match unsure(error) {
-            Failure::Refused(why) => Failure::Refused(format!(
-                "request {id} was decided, expired or changed meanwhile: nothing was written. {why}"
-            )),
-            failure => failure,
+        .map_err(|error| match error {
+            StoreError::ApprovalBusy => error.into(),
+            error => match unsure(error) {
+                Failure::Refused(why) => Failure::Refused(format!(
+                    "request {id} was decided, expired or changed meanwhile: nothing was \
+                     written. {why}"
+                )),
+                failure => failure,
+            },
         })?;
     out.written();
     say!(out, "{done} request {id}, digest {digest}");

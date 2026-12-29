@@ -51,6 +51,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Database(error) => error.into(),
+            StoreError::ApprovalBusy | StoreError::AgentBusy => busy(),
             error @ (StoreError::Audit(_) | StoreError::Row { .. } | StoreError::Time) => {
                 Self::Database(escape(&error.to_string()))
             }
@@ -63,9 +64,15 @@ impl From<LedgerError> for Failure {
     fn from(error: LedgerError) -> Self {
         match error {
             LedgerError::Database(error) => error.into(),
+            LedgerError::Busy => busy(),
             error => Self::Refused(error.to_string()),
         }
     }
+}
+
+/// A write gave up waiting for a lock, and so was rolled back.
+fn busy() -> Failure {
+    Failure::Refused("the database is busy: nothing was written, run it again".to_owned())
 }
 
 /// A command that writes stops here without `--yes`.
@@ -117,7 +124,7 @@ mod tests {
             unsure_stop(sqlx::Error::PoolTimedOut).report().0,
             UNCONFIRMED
         );
-        assert_eq!(unsure_stop(LedgerError::Busy).report().0, REFUSED);
+        assert_eq!(unsure_stop(LedgerError::WouldOverdraw).report().0, REFUSED);
     }
 
     #[test]
