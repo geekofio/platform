@@ -5,7 +5,7 @@ mod common;
 
 use std::time::SystemTime;
 
-use common::store::approval::{AS_GATEWAY, AS_STEWARD};
+use common::store::approval::{AS_GATEWAY, AS_STEWARD, context, file, publish};
 use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
@@ -13,6 +13,7 @@ use geekofio_service::{Call, Config, Gateway, Outcome};
 use geekofio_steward::REFUSED;
 use geekofio_store::agents;
 use geekofio_store::ledger::{self, Micros};
+use serde_json::json;
 use sqlx::PgPool;
 
 fn uid(name: &str) -> EntityUid {
@@ -74,6 +75,23 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         let digest = value(&out, "  digest    ");
         done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_sum_under_a_context_that_is_cut_does_not_bring_the_digest_back(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let mut action = publish();
+    action.context = context(json!({ "amountMicros": 1, "note": "x".repeat(2000) }));
+    let id = file(&gateway, &action).await.0.to_string();
+
+    let out = done(&pool, &["show", &id]).await;
+
+    assert!(
+        out.contains("amountMicros 1 millionths is $0.000001"),
+        "{out}"
+    );
+    assert!(out.contains("withheld until all of it is shown"), "{out}");
 }
 
 #[sqlx::test(migrations = false)]

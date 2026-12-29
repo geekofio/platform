@@ -78,7 +78,7 @@ fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool)
     cut |= out.field("resource", &escape(&filed.resource), limit);
     cut |= out.field("context", &printable(&filed.context), limit);
     for sum in sums(filed) {
-        cut |= out.field("money", &escape(&sum), limit);
+        out.field("money", &escape(&sum), None);
     }
     again(out, filed);
     if !intact {
