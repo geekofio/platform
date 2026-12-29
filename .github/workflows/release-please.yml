@@ -17,12 +17,16 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
       - name: deploy the website with this release
-        if: steps.release.outputs.release_created == 'true'
+        if: ${{ !cancelled() && steps.release.outputs.release_created == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_DEPLOY_TOKEN }}
         run: |
+          by_hand='A re-run of this job does not retry it. Run: gh workflow run deploy.yml --repo geekofio/website --ref main'
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::WEBSITE_DEPLOY_TOKEN is not set, so the website does not know about this release"
+            echo "::error::WEBSITE_DEPLOY_TOKEN is not set, so the website does not know about this release. $by_hand"
             exit 1
           fi
-          gh workflow run deploy.yml --repo geekofio/website --ref main
+          if ! gh workflow run deploy.yml --repo geekofio/website --ref main; then
+            echo "::error::The website was not asked to deploy this release. $by_hand"
+            exit 1
+          fi
