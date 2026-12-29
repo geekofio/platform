@@ -30,8 +30,8 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub url_file: Option<PathBuf>,
 
-    /// A PEM bundle of root certificates to check the server against. A database on another
-    /// machine needs it.
+    /// A PEM bundle of root certificates to check the server against. The system's roots stay
+    /// trusted beside it. A database on another machine needs it.
     #[arg(long, global = true, value_name = "PATH")]
     pub root_certificates: Option<PathBuf>,
 
