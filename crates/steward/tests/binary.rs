@@ -289,7 +289,9 @@ fn serves(listener: TcpListener, certified: CertifiedKey<KeyPair>) -> bool {
     let mut request = [0; 8];
     socket.read_exact(&mut request).unwrap();
     socket.write_all(b"S").unwrap();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    // The provider sqlx uses. Its deprecation is for the lack of post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

@@ -29,16 +29,8 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = [
-    "aws_lc_rs",
-    "crypto",
-    "pem",
-] }
-rustls = { version = "0.23", default-features = false, features = [
-    "aws_lc_rs",
-    "std",
-    "tls12",
-] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustix = { version = "1", features = ["pty", "termios"] }
 serde_json = "1"
 sqlx = { version = "0.9.1", default-features = false, features = [
