@@ -10,7 +10,7 @@ use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
 use geekofio_model::{Refused, Request};
 use geekofio_store::{StoreError, agents, lease, stop};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 async fn refused(billing: &Billing, agent: &str, request: Request) -> Refusal {
     billing.ask(&uid(agent), request).await.unwrap_err()
@@ -206,20 +206,78 @@ async fn a_lease_refuses_from_the_instant_it_expires(pool: PgPool) {
     assert_untouched(&pool, &server).await;
 }
 
+/// Whether a session in this database waits for a lock.
+async fn blocked(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "select exists (select from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Holds the registry, so that no chain can be read.
+async fn hold_agents(pool: &PgPool) -> Transaction<'static, Postgres> {
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("lock table geekofio.agent in access exclusive mode")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    held
+}
+
+/// Returns once a reservation is made and its call waits for the second reading of the
+/// agents, which the lock it gives holds up. `total` is the month's total, held since before
+/// the call was made.
+async fn at_the_second_check(
+    pool: &PgPool,
+    total: Transaction<'static, Postgres>,
+) -> Transaction<'static, Postgres> {
+    until(async || blocked(pool).await).await;
+    let agents = hold_agents(pool).await;
+    total.rollback().await.unwrap();
+    until(async || reservations(pool).await == 1 && blocked(pool).await).await;
+    agents
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_recorded_while_the_agents_are_read_is_seen_on_entry(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let agents = hold_agents(&pool).await;
+    let stopping = async {
+        until(async || blocked(&pool).await).await;
+        stop::stop(&pool, None).await.unwrap();
+        agents.rollback().await.unwrap();
+    };
+
+    let (why, ()) = tokio::join!(refused(&billing, "worker", ask_for()), stopping);
+
+    assert!(matches!(why, Refusal::Stopped(None)), "{why:?}");
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_recorded_while_the_agents_are_read_again_is_seen(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let total = hold_total(&pool).await;
+    let stopping = async {
+        let agents = at_the_second_check(&pool, total).await;
+        stop::stop(&pool, None).await.unwrap();
+        agents.rollback().await.unwrap();
+    };
+
+    let (why, ()) = tokio::join!(refused(&billing, "worker", ask_for()), stopping);
+
+    assert!(matches!(why, Refusal::Stopped(None)), "{why:?}");
+    assert_released(&pool, &server).await;
+}
+
 /// Asks, and does `meanwhile` while the reservation waits for the month's total.
 async fn overtaken(pool: &PgPool, billing: &Billing, meanwhile: impl AsyncFnOnce()) -> Refusal {
     let held = hold_total(pool).await;
     let changing = async {
-        until(async || {
-            sqlx::query_scalar(
-                "select exists (select from pg_stat_activity
-                  where datname = current_database() and wait_event_type = 'Lock')",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap()
-        })
-        .await;
+        until(async || blocked(pool).await).await;
         meanwhile().await;
         held.rollback().await.unwrap();
     };

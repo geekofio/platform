@@ -181,6 +181,8 @@ impl Billing {
     /// Refuses unless the lease is current and the agent and all above it may act. It gives
     /// the latest stop there has been.
     async fn current(&self, agent: &EntityUid) -> Result<Option<StopId>, Refusal> {
+        agents::chain(&self.pool, agent).await?;
+        // The lease is read last, so that a stop committed during the wait above is seen.
         let lease = lease::read(&self.pool).await;
         match lease.state() {
             LeaseState::Current => {}
@@ -192,7 +194,6 @@ impl Billing {
                 return Err(Refusal::Unavailable(error.to_string()));
             }
         }
-        agents::chain(&self.pool, agent).await?;
         Ok(lease.stop)
     }
 }
