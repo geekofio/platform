@@ -205,6 +205,13 @@ async fn a_flood_leaves_the_one_attempt_named_and_reachable(pool: PgPool) {
     assert_eq!(listed(&out), (11..61).rev().collect::<Vec<_>>());
     assert!(out.contains("older attempts not shown: 11\n"), "{out}");
 
+    let status = done(&pool, &["status"]).await;
+    let line = "forbidden since check-in: 61, run `flagged`\n";
+    assert!(status.contains(line), "{status}");
+
+    // The next page keeps the window it was offered from.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    check_in(&pool, DAY).await;
     let older = follow(&pool, &out, "next: ").await;
     assert_eq!(listed(&older), (0..11).rev().collect::<Vec<_>>(), "{older}");
     assert!(older.contains("no older attempts"), "{older}");
@@ -395,4 +402,17 @@ async fn a_narrow_terminal_gets_shorter_lines_or_nothing(pool: PgPool) {
     assert_eq!(output.code, DONE, "{output:?}");
     let values = output.out.lines().filter(|row| row.contains("| "));
     assert_eq!(values.map(str::len).max(), Some(40), "{}", output.out);
+}
+
+#[sqlx::test(migrations = false)]
+async fn agents_past_those_named_are_counted(pool: PgPool) {
+    migrate(&pool).await;
+    for agent in 0..52 {
+        forbidden(&pool, &format!("n{agent}")).await;
+    }
+
+    let out = done(&pool, &["flagged"]).await;
+
+    assert!(out.contains("agents that asked: 52\n"), "{out}");
+    assert!(out.contains("agents not named here: 2\n"), "{out}");
 }

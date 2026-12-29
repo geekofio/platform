@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::store::approval::AS_GATEWAY;
 use common::*;
-use geekofio_steward::{REFUSED, Setup, UNTRUSTED, USAGE};
+use geekofio_steward::{DONE, REFUSED, Setup, UNTRUSTED, USAGE};
 use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
 
@@ -276,4 +276,29 @@ async fn another_role_neither_reads_nor_sets_it(pool: PgPool) {
     for line in lines {
         done(&pool, line).await;
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_cap_that_is_never_read_back_is_still_reported_as_written(pool: PgPool) {
+    migrate(&pool).await;
+    // The spending is read at once before the cap is written, and slowly after it.
+    sqlx::raw_sql(
+        "alter table geekofio.spending_total enable row level security;
+         create policy stall on geekofio.spending_total for select to geekofio_steward using (
+             case when exists (select from geekofio.spending_cap)
+                  then pg_sleep(8) is null else true end)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let setup = Setup {
+        command_timeout: Duration::from_secs(3),
+        ..Setup::default()
+    };
+
+    let output = tool_setup(setup, &pool, &["cap", "set", "2", "--yes"]).await;
+
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
+    assert_eq!(caps(&pool).await, [2_000_000]);
 }
