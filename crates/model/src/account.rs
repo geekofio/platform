@@ -37,6 +37,8 @@ impl Recorded {
 ///
 /// A process that exits or crashes loses the calls in flight. To enforce a hard cap, persist a
 /// reservation of [`Client::cost_bound`] before calling `complete`, and settle it afterwards.
+/// A reservation that was never settled, after a crash, a restart or a future dropped before its
+/// first poll, stays counted as spent: never release it on a timeout or a restart.
 /// Settle the reported cost in full even when it is above the reservation, as a fast reply's can
 /// be: its price carries the fast factor, and the bound does not.
 ///

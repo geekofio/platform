@@ -53,6 +53,9 @@ pub struct Reply {
 impl Reply {
     /// The count to send back with this content, and to keep with it in a durable record, not
     /// `usage.output`. None when the token counts are not known well enough.
+    ///
+    /// It belongs to `content` as this crate gave it: changing that content, or sending the count
+    /// with other content, voids it.
     pub fn reported_output(&self) -> Option<ReportedOutput> {
         self.reported_output
     }
