@@ -8,14 +8,15 @@ mod held_for;
 
 use books::*;
 use common::session;
-use geekofio_store::reservation::{self, ReservationError, ReservationId};
+use geekofio_store::reservation::{self, Added, ReservationError, ReservationId, Settled};
 use held_for::*;
 use sqlx::{AssertSqlSafe, PgPool};
 
-async fn record(pool: &PgPool, id: ReservationId, amount: i64) {
-    reservation::record(pool, id, &charge(amount))
+async fn record(pool: &PgPool, id: ReservationId, amount: i64) -> Added {
+    let (_, added) = reservation::record(pool, id, &charge(amount))
         .await
         .unwrap();
+    added
 }
 
 /// What each cost in the ledger is, and the bill it is the excess of.
@@ -55,11 +56,33 @@ async fn reserved(pool: PgPool) -> (Books, ReservationId) {
 async fn a_record_of_an_open_reservation_settles_it(pool: PgPool) {
     let (books, id) = reserved(pool).await;
 
-    record(&books.gateway, id, 25).await;
-    record(&books.gateway, id, 25).await;
+    assert_eq!(record(&books.gateway, id, 25).await, Added::Settlement);
+    assert_eq!(record(&books.gateway, id, 25).await, Added::Nothing);
 
     assert_eq!(costs(&books).await, [(25, "model call".to_owned(), None)]);
     assert_eq!(spent(&books).await, 25);
+    let unused = reserve(&books.gateway, "root", 5).await.unwrap();
+    assert_eq!(record(&books.gateway, unused, 0).await, Added::Nothing);
+}
+
+/// The stored month is moved on only by a write that adds cost.
+#[sqlx::test(migrations = false)]
+async fn last_months_total_is_not_found_over_the_cap(pool: PgPool) {
+    let (books, id) = reserved(pool).await;
+    settle(&books.gateway, id, 90).await.unwrap();
+    ok(
+        &books.owner,
+        "update geekofio.spending_total set month = month - interval '1 month'",
+    )
+    .await;
+    let first = reserve(&books.gateway, "other", 20).await.unwrap();
+    reserve(&books.gateway, "other", 20).await.unwrap();
+
+    let (settled, added) = reservation::record(&books.gateway, first, &charge(0))
+        .await
+        .unwrap();
+
+    assert_eq!((settled, added), (Settled::default(), Added::Nothing));
 }
 
 #[sqlx::test(migrations = false)]
@@ -68,8 +91,8 @@ async fn what_an_earlier_settlement_left_out_is_recorded_once(pool: PgPool) {
         let (books, id) = reserved(pool.clone()).await;
         settle(&books.gateway, id, by_hand).await.unwrap();
 
-        record(&books.gateway, id, 40).await;
-        record(&books.gateway, id, 40).await;
+        assert_eq!(record(&books.gateway, id, 40).await, Added::Excess);
+        assert_eq!(record(&books.gateway, id, 40).await, Added::Nothing);
         // Nor does a smaller bill take anything back.
         record(&books.gateway, id, 30).await;
 
@@ -97,8 +120,8 @@ async fn a_larger_settlement_leaves_nothing_owed(pool: PgPool) {
     let (books, id) = reserved(pool).await;
     settle(&books.gateway, id, 60).await.unwrap();
 
-    record(&books.gateway, id, 40).await;
-    record(&books.gateway, id, 60).await;
+    assert_eq!(record(&books.gateway, id, 40).await, Added::Nothing);
+    assert_eq!(record(&books.gateway, id, 60).await, Added::Nothing);
 
     assert_eq!(costs(&books).await, [(60, "model call".to_owned(), None)]);
 }
@@ -109,10 +132,11 @@ async fn an_excess_above_everything_is_recorded_in_full(pool: PgPool) {
     let (books, id) = reserved(pool).await;
     settle(&books.gateway, id, 0).await.unwrap();
 
-    let settled = reservation::record(&books.gateway, id, &charge(150))
+    let (settled, added) = reservation::record(&books.gateway, id, &charge(150))
         .await
         .unwrap();
 
+    assert_eq!(added, Added::Excess);
     assert!(settled.over_reservation && settled.over_cap && settled.over_balance);
     assert_eq!(spent(&books).await, 150);
     assert_eq!(held(&books.gateway, "root").await, -50);

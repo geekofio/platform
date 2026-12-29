@@ -62,6 +62,17 @@ pub struct Charge {
     pub tokens: Option<Tokens>,
 }
 
+/// What a [`record`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    /// No cost: the ledger already held the charge, or there was none.
+    Nothing,
+    /// The reservation's settlement.
+    Settlement,
+    /// What an earlier settlement left out.
+    Excess,
+}
+
 /// What a settlement found. Each is recorded in full all the same.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settled {
@@ -118,9 +129,13 @@ const EXCESS: &str = "
     values ($1, $2, $3, $4, $5, $6, $7, $8)
 ";
 
+// A write that added no cost leaves the stored month as it was, so an earlier month's total is
+// not counted.
 const FOUND: &str = "
     select $2 operator(pg_catalog.>) r.amount_micros,
-           (s.total_micros::pg_catalog.numeric
+           (case when s.month operator(pg_catalog.<)
+                          pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
+                 then 0::pg_catalog.numeric else s.total_micros::pg_catalog.numeric end
                 operator(pg_catalog.+) s.reserved_micros::pg_catalog.numeric)
                operator(pg_catalog.>) s.cap_micros::pg_catalog.numeric,
            a.balance_micros operator(pg_catalog.<) a.reserved_micros
@@ -170,7 +185,8 @@ pub async fn settle(
     id: ReservationId,
     charge: &Charge,
 ) -> Result<Settled, ReservationError> {
-    write(pool, id, charge, &[SETTLE]).await
+    let (settled, _) = write(pool, id, charge, &[SETTLE]).await?;
+    Ok(settled)
 }
 
 /// Makes the ledger hold at least `charge` for a reservation, whoever has settled it, for the
@@ -180,20 +196,28 @@ pub async fn record(
     pool: &PgPool,
     id: ReservationId,
     charge: &Charge,
-) -> Result<Settled, ReservationError> {
-    write(pool, id, charge, &[SETTLE_ONCE, EXCESS]).await
+) -> Result<(Settled, Added), ReservationError> {
+    let (settled, rows) = write(pool, id, charge, &[SETTLE_ONCE, EXCESS]).await?;
+    let added = match rows.as_slice() {
+        [_, 1] => Added::Excess,
+        [1, _] if charge.micro_usd > 0 => Added::Settlement,
+        _ => Added::Nothing,
+    };
+    Ok((settled, added))
 }
 
+/// Runs each statement with the charge, and gives the rows each one made.
 async fn write(
     pool: &PgPool,
     id: ReservationId,
     charge: &Charge,
     statements: &[&'static str],
-) -> Result<Settled, ReservationError> {
+) -> Result<(Settled, Vec<u64>), ReservationError> {
     let tokens = charge.tokens;
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    let mut rows = Vec::with_capacity(statements.len());
     for statement in statements {
-        sqlx::query(*statement)
+        let done = sqlx::query(*statement)
             .bind(id.0)
             .bind(charge.micro_usd)
             .bind(charge.model.as_deref())
@@ -204,6 +228,7 @@ async fn write(
             .bind(tokens.map(|t| t.cache_write_1h))
             .execute(&mut *transaction)
             .await?;
+        rows.push(done.rows_affected());
     }
     let (over_reservation, over_cap, over_balance): (bool, bool, bool) = sqlx::query_as(FOUND)
         .bind(id.0)
@@ -211,11 +236,12 @@ async fn write(
         .fetch_one(&mut *transaction)
         .await?;
     transaction.commit().await?;
-    Ok(Settled {
+    let settled = Settled {
         over_reservation,
         over_cap,
         over_balance,
-    })
+    };
+    Ok((settled, rows))
 }
 
 /// The oldest open reservations, at most `limit` and [`MAX_LISTED`].
