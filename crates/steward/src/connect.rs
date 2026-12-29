@@ -2,10 +2,10 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection, PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
+use tokio::sync::mpsc;
 
 use crate::Setup;
 use crate::failure::Failure;
@@ -17,7 +17,6 @@ pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
 
 pub(crate) const ASSUME: &str = "set role geekofio_steward";
 const ROLE: &str = "geekofio_steward";
-const PATIENCE: Duration = Duration::from_secs(10);
 
 // No message here holds the URL, any part of it or an error that might quote it.
 pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<String, Failure> {
@@ -44,30 +43,45 @@ pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<Str
 /// each connection ahead of the check.
 pub(crate) async fn open(url: &str, roots: Option<&Path>, setup: Setup) -> Result<PgPool, Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
+    // Sent as the session starts, so that it holds before anything runs.
+    let options = options.options([(
+        "statement_timeout",
+        setup.statement_timeout.as_millis().to_string(),
+    )]);
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
-    let mut first = tokio::time::timeout(PATIENCE, PgConnection::connect_with(&options))
-        .await
-        .map_err(|_| Failure::Database("the database did not answer".to_owned()))?
-        .map_err(|error| unreachable_because(&error))?;
-    adopt(&mut first, setup).await?;
-    let _ = first.close().await;
-    Ok(PgPoolOptions::new()
+    let (refused, mut refusals) = mpsc::unbounded_channel();
+    let pool = PgPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(PATIENCE)
+        .acquire_timeout(setup.connect_timeout)
+        .test_before_acquire(false)
         .after_connect(move |connection, _| {
+            let refused = refused.clone();
             Box::pin(async move {
-                adopt(connection, setup)
-                    .await
-                    .map_err(|_| sqlx::Error::Protocol("not the steward".to_owned()))
+                adopt(connection, setup.assume).await.map_err(|failure| {
+                    // Only the first reason is read.
+                    let _ = refused.send(failure);
+                    sqlx::Error::Protocol("not the steward".to_owned())
+                })
             })
         })
-        .connect_lazy_with(options))
+        .connect_lazy_with(options);
+    let first = tokio::select! {
+        biased;
+        Some(failure) = refusals.recv() => return Err(failure),
+        first = tokio::time::timeout(setup.connect_timeout, pool.acquire()) => first,
+    };
+    match first {
+        Ok(Ok(_)) => Ok(pool),
+        Ok(Err(error)) => Err(unreachable_because(&error)),
+        Err(_) => Err(unreachable_because(&sqlx::Error::PoolTimedOut)),
+    }
 }
 
 fn unreachable_because(error: &sqlx::Error) -> Failure {
     let why = match error {
         sqlx::Error::Io(error) => error.kind().to_string(),
         sqlx::Error::Tls(_) => "TLS failed".to_owned(),
+        sqlx::Error::PoolTimedOut => "no answer in time".to_owned(),
         sqlx::Error::Database(error) => format!(
             "the server refused with SQLSTATE {}",
             escape(&error.code().unwrap_or_default())
@@ -77,26 +91,24 @@ fn unreachable_because(error: &sqlx::Error) -> Failure {
     Failure::Database(format!("could not connect to the database: {why}"))
 }
 
-async fn adopt(connection: &mut PgConnection, setup: Setup) -> Result<(), Failure> {
+async fn adopt(connection: &mut PgConnection, assume: &'static str) -> Result<(), Failure> {
     let refused = |_| {
         Failure::Database(format!(
             "this login cannot become {ROLE}: grant it that role, or check the database is migrated"
         ))
     };
-    sqlx::raw_sql(setup.assume)
-        .execute(&mut *connection)
+    // One message, so that the role and the check of it take one round trip.
+    let both = format!("{assume}; select current_user::pg_catalog.text");
+    let rows = sqlx::raw_sql(AssertSqlSafe(both))
+        .fetch_all(connection)
         .await
         .map_err(refused)?;
-    sqlx::query("select pg_catalog.set_config('statement_timeout', $1, false)")
-        .bind(setup.statement_timeout.as_millis().to_string())
-        .execute(&mut *connection)
-        .await
+    let current: Option<String> = rows
+        .last()
+        .map(|row| row.try_get(0))
+        .transpose()
         .map_err(refused)?;
-    let current: String = sqlx::query_scalar("select current_user::pg_catalog.text")
-        .fetch_one(connection)
-        .await
-        .map_err(refused)?;
-    if current == ROLE {
+    if current.as_deref() == Some(ROLE) {
         Ok(())
     } else {
         Err(Failure::Database(format!(

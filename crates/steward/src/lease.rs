@@ -111,11 +111,7 @@ pub(crate) async fn check_in(
 }
 
 pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Result<(), Failure> {
-    // A lease that cannot be read is no reason to hold back a stop.
-    match describe(&lease::read(pool).await) {
-        Ok((now, _)) => say!(out, "lease: {now}"),
-        Err(_) => say!(out, "lease: cannot be read"),
-    }
+    // Nothing is read ahead of the write, so that nothing can hold the stop back.
     say!(out, "stop: lapse the lease now");
     say!(
         out,

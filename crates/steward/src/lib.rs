@@ -65,6 +65,8 @@ pub struct Setup {
     pub assume: &'static str,
     /// The terminal's width, or none when the output is not a terminal.
     pub columns: Option<u16>,
+    /// The longest connecting and checking the role may take.
+    pub connect_timeout: Duration,
     /// The longest the server may spend on one statement.
     pub statement_timeout: Duration,
     /// The longest a command may take once connected.
@@ -76,6 +78,7 @@ impl Default for Setup {
         Self {
             assume: connect::ASSUME,
             columns: None,
+            connect_timeout: Duration::from_secs(10),
             statement_timeout: Duration::from_secs(10),
             command_timeout: Duration::from_secs(60),
         }

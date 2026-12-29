@@ -3,13 +3,16 @@
 mod common;
 
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::store::approval::{AS_GATEWAY, file, publish};
 use common::*;
-use geekofio_steward::{DONE, Setup, UNCONFIRMED, UNTRUSTED, run_into};
+use geekofio_steward::{DONE, Setup, UNCONFIRMED, UNTRUSTED, run, run_into, run_with};
 use geekofio_store::ledger;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -220,4 +223,131 @@ async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
     let output = tool_setup(bounded(NEVER, SOON), &pool, &line).await;
     assert_eq!(output.code, DONE, "{output:?}");
     assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
+}
+
+/// Signs in whoever connects and then says nothing more.
+fn goes_silent(listener: TcpListener) {
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut length = [0; 4];
+    socket.read_exact(&mut length).unwrap();
+    let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+    socket.read_exact(&mut startup).unwrap();
+    // Signed in, and ready for a query.
+    socket
+        .write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+        .unwrap();
+    // Holds the connection until the program lets it go.
+    let _ = socket.read_to_end(&mut Vec::new());
+}
+
+#[tokio::test]
+async fn a_server_that_goes_silent_after_signing_in_hangs_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || goes_silent(listener));
+    let url = format!("postgres://u@127.0.0.1:{port}/d?sslmode=disable");
+    let setup = Setup {
+        connect_timeout: SOON,
+        ..Setup::default()
+    };
+    let run = run_with(setup, args(&["stop", "--yes"]), Some(url.into()));
+    let output = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("the program hung");
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert!(output.err.contains("no answer in time"), "{output:?}");
+    server.join().unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_reads_nothing_before_it_writes(pool: PgPool) {
+    migrate(&pool).await;
+    check_in(&pool, common::store::DAY).await;
+    // Slow while the lease holds one row, which is until the stop has been written.
+    execute(
+        &pool,
+        "alter table geekofio.steward_check_in rename to real_check_in;
+         create view geekofio.steward_check_in as
+             select * from geekofio.real_check_in
+              where case when (select count(*) from geekofio.real_check_in) < 2
+                         then pg_sleep(8) is null else true end;
+         grant select, insert (expires_at) on geekofio.steward_check_in to geekofio_steward",
+    )
+    .await;
+    let began = Instant::now();
+    let output = tool(&pool, &["stop", "--yes"]).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert!(began.elapsed() < Duration::from_secs(7), "{output:?}");
+}
+
+/// Forwards to the database, and keeps what the program said each time it took a turn.
+fn relays(
+    listener: TcpListener,
+    server: String,
+    turns: Arc<Mutex<Vec<String>>>,
+    taken: Arc<AtomicUsize>,
+) {
+    for client in listener.incoming() {
+        let client = client.unwrap();
+        taken.fetch_add(1, Ordering::SeqCst);
+        let upstream = TcpStream::connect(&server).unwrap();
+        let answered = Arc::new(AtomicBool::new(true));
+        let (mut from, mut to) = (upstream.try_clone().unwrap(), client.try_clone().unwrap());
+        let spoke = Arc::clone(&answered);
+        std::thread::spawn(move || {
+            let mut bytes = [0; 65_536];
+            while let Ok(read @ 1..) = from.read(&mut bytes) {
+                spoke.store(true, Ordering::SeqCst);
+                if to.write_all(&bytes[..read]).is_err() {
+                    break;
+                }
+            }
+        });
+        let (mut from, mut to, turns) = (client, upstream, Arc::clone(&turns));
+        std::thread::spawn(move || {
+            let mut bytes = [0; 65_536];
+            while let Ok(read @ 1..) = from.read(&mut bytes) {
+                let said = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                let mut turns = turns.lock().unwrap();
+                if answered.swap(false, Ordering::SeqCst) {
+                    turns.push(said);
+                } else if let Some(turn) = turns.last_mut() {
+                    turn.push_str(&said);
+                }
+                if to.write_all(&bytes[..read]).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_takes_one_connection_and_eight_turns_once_signed_in(pool: PgPool) {
+    migrate(&pool).await;
+    let url = url(&pool);
+    let (before, after) = url.rsplit_once('@').unwrap();
+    let (server, database) = after.split_once('/').unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = listener.local_addr().unwrap();
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let (server, kept, count) = (server.to_owned(), Arc::clone(&turns), Arc::clone(&taken));
+    std::thread::spawn(move || relays(listener, server, kept, count));
+
+    let url = format!("{before}@{relay}/{database}?sslmode=disable");
+    let output = run(args(&["stop", "--yes"]), Some(url.into())).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    let turns = turns.lock().unwrap();
+    let from = turns
+        .iter()
+        .position(|turn| turn.contains("set role"))
+        .unwrap();
+    let to = turns
+        .iter()
+        .position(|turn| turn.contains("COMMIT"))
+        .unwrap();
+    assert!(turns[from].contains("current_user"), "{turns:#?}");
+    assert_eq!(to - from + 1, 8, "{:#?}", &turns[from..=to]);
 }

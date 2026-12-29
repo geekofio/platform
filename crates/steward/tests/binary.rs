@@ -246,7 +246,9 @@ fn nothing_comes_from_libpqs_variables_or_its_password_file() {
         assert_eq!(value("user"), Some("alice"), "{words:?}");
         assert_eq!(value("database"), Some("alice"), "{words:?}");
         assert_eq!(value("application_name"), Some("geekofio-steward"));
-        assert_eq!(value("options"), None, "{words:?}");
+        // The tool's own, and nothing from `PGOPTIONS`, which stops a run.
+        let options = value("options");
+        assert_eq!(options, Some("-c statement_timeout=10000"), "{words:?}");
     }
     std::fs::remove_dir_all(&home).unwrap();
 }
