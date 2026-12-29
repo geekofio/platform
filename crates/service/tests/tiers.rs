@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
+use geekofio_gateway::DenyReason;
 use geekofio_service::{ApprovalRefusal, Call};
+use geekofio_store::agents;
 use geekofio_store::approval::RequestId;
 use sqlx::PgPool;
 
@@ -173,8 +175,6 @@ async fn an_approval_is_for_one_agent_and_one_call(pool: PgPool) {
         ("worker", publish("q3")),
         ("boss", publish("q3")),
         ("lead", publish("q4")),
-        // The policies allow this outright, and the approval is still not for it.
-        ("lead", read_task()),
     ] {
         let outcome = world.claim(agent, call, id).await;
         assert_eq!(unclaimed(outcome), ApprovalRefusal::Unknown);
@@ -184,5 +184,37 @@ async fn an_approval_is_for_one_agent_and_one_call(pool: PgPool) {
     assert_eq!(unclaimed(outcome), ApprovalRefusal::Unknown);
     assert_unclaimed(&world, missing, "unknown").await;
     allowed(world.claim("lead", publish("q3"), id).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn claiming_a_call_that_needs_no_approval_logs_no_allow(pool: PgPool) {
+    let world = World::new(pool).await;
+    let publish = Call::PublishExport {
+        export: "q3".to_owned(),
+    };
+    let id = held(world.call("lead", publish).await);
+    world.answer(id, true).await;
+    for call in free()
+        .into_iter()
+        .chain([create("new", 1), fund("worker", 1)])
+    {
+        if matches!(call, Call::CreateSubordinate { .. }) {
+            agents::propose_subordinate(&world.books, &uid("lead"), &uid("new"), soon())
+                .await
+                .unwrap();
+        }
+        let why = "the call needs no approval".to_owned();
+        let reason = DenyReason::Unclaimed { request: id.0, why };
+        assert_eq!(denied(world.claim("lead", call, id).await), reason);
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("unclaimed"), "{row:?}");
+        assert!(row.context.contains(&named(id)));
+    }
+    let log = world.log().await;
+    assert!(log.iter().all(|row| row.outcome != "allow"), "{log:?}");
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    // The call itself is what permits it.
+    allowed(world.call("lead", read_task()).await);
     world.finish().await;
 }

@@ -95,6 +95,12 @@ impl Logged {
     }
 }
 
+/// The context key that says which request an entry claims.
+pub(crate) fn approval_named(id: RequestId) -> (String, RestrictedExpression) {
+    let id = RestrictedExpression::new_long(id.0);
+    ("approvalRequest".to_owned(), id)
+}
+
 impl Gateway {
     /// Writes another entry about the same request, naming the approval it claims if it
     /// claims one.
@@ -105,10 +111,7 @@ impl Gateway {
         decision: &Decision,
     ) -> Result<Entry, ServiceError> {
         let mut record = logged.record.clone();
-        if let Some(id) = claim {
-            let id = RestrictedExpression::new_long(id.0);
-            record.push(("approvalRequest".to_owned(), id));
-        }
+        record.extend(claim.map(approval_named));
         logged.subject.append(&self.pool, &record, decision).await
     }
 }

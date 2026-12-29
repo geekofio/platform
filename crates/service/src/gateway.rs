@@ -12,7 +12,7 @@ use sqlx::PgPool;
 
 use crate::call::check_length;
 use crate::error::registry;
-use crate::logged::{Logged, Subject};
+use crate::logged::{Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage};
 use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
 
@@ -84,7 +84,8 @@ impl Gateway {
     }
 
     /// Uses the steward's approval of request `id`, which [`Gateway::call`] filed for this
-    /// agent and call. Everything is read and decided again first.
+    /// agent and call. Everything is read and decided again first. A call that needs no
+    /// approval is refused here: ask it with [`Gateway::call`].
     ///
     /// The approval is used up before the permit's entry is written, so an error after that
     /// spends it and permits nothing. Dropped part way, or cut off from the database, a
@@ -99,7 +100,7 @@ impl Gateway {
         call: Call,
         id: RequestId,
     ) -> Result<Outcome, ServiceError> {
-        let logged = self.decide(agent, &call, Stage::Claim).await?;
+        let logged = self.decide(agent, &call, Stage::Claim(id)).await?;
         if let Decision::Deny(reason) = &logged.decision {
             return Ok(refused(reason.clone()));
         }
@@ -204,6 +205,15 @@ impl Gateway {
         let decision = match asked.and_then(entities) {
             Ok((context, entities)) => self.engine.decide(&subject.request(&context, &entities)),
             Err(reason) => Decision::Deny(*reason),
+        };
+        let decision = match (stage, decision) {
+            // Logged as `allow`, it would stand for a permit that no claim gives.
+            (Stage::Claim(id), Decision::Allow) => {
+                draft.record.push(approval_named(id));
+                let why = "the call needs no approval".to_owned();
+                Decision::Deny(DenyReason::Unclaimed { request: id.0, why })
+            }
+            (_, decision) => decision,
         };
         match subject.append(&self.pool, &draft.record, &decision).await {
             Ok(entry) => Ok(Logged::new(

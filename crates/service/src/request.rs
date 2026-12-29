@@ -3,6 +3,7 @@
 
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
+use geekofio_store::approval::RequestId;
 use geekofio_store::ledger::{self, Account};
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
@@ -15,7 +16,7 @@ use crate::error::{ledger as ledger_refusal, registry, registry_refused};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Call,
-    Claim,
+    Claim(RequestId),
 }
 
 /// What a request holds, filled in as far as the records could be read.
