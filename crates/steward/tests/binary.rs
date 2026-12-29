@@ -4,7 +4,9 @@ mod common;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
@@ -17,6 +19,20 @@ use rustix::termios::{Winsize, tcsetwinsize};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection};
 use sqlx::PgPool;
+
+/// Puts the program in a session of its own, so that it finds no terminal but those handed to
+/// it. With `controlling`, its standard input becomes the controlling one.
+fn alone(command: &mut Command, controlling: bool) {
+    let own_session = move || {
+        rustix::process::setsid()?;
+        if controlling {
+            rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
+        }
+        Ok(())
+    };
+    // SAFETY: between fork and exec this makes two system calls and allocates nothing.
+    unsafe { command.pre_exec(own_session) };
+}
 
 fn binary(url: Option<&str>, line: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"));
@@ -90,9 +106,8 @@ enum Stream {
     Errors,
 }
 
-/// Runs the program with a terminal this wide as one of its streams, and returns what it
-/// printed to standard output.
-fn on_a_terminal(url: &str, columns: u16, stream: Stream, line: &[&str]) -> (i32, String) {
+/// A new terminal this wide: the side that reads it, and the side a program is given.
+fn terminal(columns: u16) -> (OwnedFd, std::fs::File) {
     let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
     grantpt(&controller).unwrap();
     unlockpt(&controller).unwrap();
@@ -109,12 +124,20 @@ fn on_a_terminal(url: &str, columns: u16, stream: Stream, line: &[&str]) -> (i32
         ws_ypixel: 0,
     };
     tcsetwinsize(&terminal, size).unwrap();
+    (controller, terminal)
+}
+
+/// Runs the program with a terminal this wide as one of its streams, and returns what it
+/// printed to standard output.
+fn on_a_terminal(url: &str, columns: u16, stream: Stream, line: &[&str]) -> (i32, String) {
+    let (controller, terminal) = terminal(columns);
     let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"));
     command.args(line).env(URL_VARIABLE, url);
     match stream {
         Stream::Output => command.stdout(terminal).stderr(Stdio::null()),
         Stream::Errors => command.stdout(Stdio::piped()).stderr(terminal),
     };
+    alone(&mut command, false);
     let mut child = command.spawn().unwrap();
     // It holds the terminal open.
     drop(command);
@@ -174,9 +197,23 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
             "{line:?}"
         );
     }
-    // With no terminal at all the width is fixed. Where the tests have one, it is taken.
+    // With no terminal at all the width is fixed.
     let (_, out, _) = binary(Some(&url), &line);
     assert_eq!(longest(&out), 78, "{out}");
+
+    // Every stream a pipe or the input, so only the controlling terminal can say.
+    let piped = |columns| {
+        let (_controller, terminal) = terminal(columns);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"));
+        command.args(line).env(URL_VARIABLE, &url).stdin(terminal);
+        alone(&mut command, true);
+        let output = command.output().unwrap();
+        let shown = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), shown)
+    };
+    let (code, shown) = piped(50);
+    assert_eq!((code, longest(&shown)), (Some(0), 50), "{shown}");
+    assert_eq!(piped(39), (Some(1), String::new()));
 }
 
 #[sqlx::test(migrations = false)]
