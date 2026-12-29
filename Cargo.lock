@@ -823,6 +823,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-service"
+version = "0.1.0"
+dependencies = [
+ "geekofio-audit",
+ "geekofio-gateway",
+ "geekofio-store",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "geekofio-store"
 version = "0.1.0"
 dependencies = [

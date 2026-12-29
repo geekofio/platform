@@ -84,6 +84,11 @@ impl Proposal {
         self.0.entities()
     }
 
+    /// From the root down to the proposed subordinate.
+    pub fn uids(&self) -> Vec<EntityUid> {
+        self.0.uids()
+    }
+
     pub fn read_at(&self) -> SystemTime {
         self.0.read_at()
     }
@@ -211,12 +216,27 @@ pub async fn proposal(pool: &PgPool, agent: &EntityUid) -> Result<Proposal, Stor
     read(pool, agent, true).await.map(Proposal)
 }
 
-async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
-    let rows: Vec<Row> = sqlx::query_as(LINE)
+/// The uids from the root down to `agent`, whatever state they are in, for the log of a
+/// refusal. It says nothing about who may act.
+pub async fn lineage(pool: &PgPool, agent: &EntityUid) -> Result<Vec<EntityUid>, StoreError> {
+    let rows = line(pool, agent).await?;
+    if rows.is_empty() {
+        return Err(StoreError::AgentUnknown(agent.to_string()));
+    }
+    rows.into_iter().map(|row| parse(row.uid)).collect()
+}
+
+/// The agent's row and those above it, from the top down.
+async fn line(pool: &PgPool, agent: &EntityUid) -> Result<Vec<Row>, StoreError> {
+    Ok(sqlx::query_as(LINE)
         .bind(name(agent)?)
         .bind(i32::try_from(MAX_CHAIN).map_err(|_| StoreError::AgentTooDeep)?)
         .fetch_all(pool)
-        .await?;
+        .await?)
+}
+
+async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
+    let rows = line(pool, agent).await?;
     match rows.first() {
         None => return Err(StoreError::AgentUnknown(agent.to_string())),
         Some(top) if !top.root && rows.len() >= MAX_CHAIN => return Err(StoreError::AgentTooDeep),

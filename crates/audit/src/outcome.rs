@@ -29,6 +29,20 @@ pub enum ReasonCode {
     InvalidContext,
     EntityTooDeep,
     EntityExtension,
+    InvalidIdentifier,
+    InvalidAmount,
+    UnknownAgent,
+    ProposedAgent,
+    RetiredAgent,
+    ExpiredAgent,
+    RegistryUnreadable,
+    RegistryRefused,
+    LedgerUnreadable,
+    ForeignProposal,
+    OverBudget,
+    Overtaken,
+    Unclaimed,
+    LeaseUnreadable,
 }
 
 impl ReasonCode {
@@ -49,6 +63,20 @@ impl ReasonCode {
             Self::InvalidContext => "invalid_context",
             Self::EntityTooDeep => "entity_too_deep",
             Self::EntityExtension => "entity_extension",
+            Self::InvalidIdentifier => "invalid_identifier",
+            Self::InvalidAmount => "invalid_amount",
+            Self::UnknownAgent => "unknown_agent",
+            Self::ProposedAgent => "proposed_agent",
+            Self::RetiredAgent => "retired_agent",
+            Self::ExpiredAgent => "expired_agent",
+            Self::RegistryUnreadable => "registry_unreadable",
+            Self::RegistryRefused => "registry_refused",
+            Self::LedgerUnreadable => "ledger_unreadable",
+            Self::ForeignProposal => "foreign_proposal",
+            Self::OverBudget => "over_budget",
+            Self::Overtaken => "overtaken",
+            Self::Unclaimed => "unclaimed",
+            Self::LeaseUnreadable => "lease_unreadable",
         }
     }
 }
@@ -73,6 +101,20 @@ impl FromStr for ReasonCode {
             "invalid_context" => Ok(Self::InvalidContext),
             "entity_too_deep" => Ok(Self::EntityTooDeep),
             "entity_extension" => Ok(Self::EntityExtension),
+            "invalid_identifier" => Ok(Self::InvalidIdentifier),
+            "invalid_amount" => Ok(Self::InvalidAmount),
+            "unknown_agent" => Ok(Self::UnknownAgent),
+            "proposed_agent" => Ok(Self::ProposedAgent),
+            "retired_agent" => Ok(Self::RetiredAgent),
+            "expired_agent" => Ok(Self::ExpiredAgent),
+            "registry_unreadable" => Ok(Self::RegistryUnreadable),
+            "registry_refused" => Ok(Self::RegistryRefused),
+            "ledger_unreadable" => Ok(Self::LedgerUnreadable),
+            "foreign_proposal" => Ok(Self::ForeignProposal),
+            "over_budget" => Ok(Self::OverBudget),
+            "overtaken" => Ok(Self::Overtaken),
+            "unclaimed" => Ok(Self::Unclaimed),
+            "lease_unreadable" => Ok(Self::LeaseUnreadable),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -137,6 +179,31 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         ),
         DenyReason::EntityExtension { uid, name } => {
             (ReasonCode::EntityExtension, format!("{uid}: {name}"))
+        }
+        DenyReason::InvalidIdentifier { message } => {
+            (ReasonCode::InvalidIdentifier, message.clone())
+        }
+        DenyReason::InvalidAmount { cents } => {
+            (ReasonCode::InvalidAmount, format!("{cents} cents"))
+        }
+        DenyReason::UnknownAgent { agent } => (ReasonCode::UnknownAgent, agent.clone()),
+        DenyReason::ProposedAgent { agent } => (ReasonCode::ProposedAgent, agent.clone()),
+        DenyReason::RetiredAgent { agent } => (ReasonCode::RetiredAgent, agent.clone()),
+        DenyReason::ExpiredAgent { agent } => (ReasonCode::ExpiredAgent, agent.clone()),
+        DenyReason::RegistryUnreadable { message } => {
+            (ReasonCode::RegistryUnreadable, message.clone())
+        }
+        DenyReason::RegistryRefused { message } => (ReasonCode::RegistryRefused, message.clone()),
+        DenyReason::LedgerUnreadable { message } => (ReasonCode::LedgerUnreadable, message.clone()),
+        DenyReason::ForeignProposal { agent } => (ReasonCode::ForeignProposal, agent.clone()),
+        DenyReason::OverBudget { cents, held } => (
+            ReasonCode::OverBudget,
+            format!("{cents} cents, the parent holds {held}"),
+        ),
+        DenyReason::Overtaken { message } => (ReasonCode::Overtaken, message.clone()),
+        DenyReason::LeaseUnreadable { message } => (ReasonCode::LeaseUnreadable, message.clone()),
+        DenyReason::Unclaimed { request, why } => {
+            (ReasonCode::Unclaimed, format!("request {request}: {why}"))
         }
     }
 }

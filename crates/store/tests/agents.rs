@@ -465,3 +465,33 @@ async fn a_reader_with_no_tables_or_no_grant_gets_an_error(pool: PgPool) {
         Some(PERMISSION_DENIED)
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_lineage_names_the_whole_line_whatever_its_state(pool: PgPool) {
+    let books = org(pool).await;
+    let gateway = &books.gateway;
+    let line = ["boss", "lead", "worker", "new"].map(uid);
+    let new = &line[3];
+
+    names!(agents::lineage(gateway, new).await, AgentUnknown, "new");
+    let expires = tomorrow() - Duration::from_secs(60);
+    agents::propose_subordinate(gateway, &line[2], new, expires)
+        .await
+        .unwrap();
+    assert_eq!(agents::lineage(gateway, new).await.unwrap(), line);
+    let proposal = agents::proposal(gateway, new).await.unwrap();
+    assert_eq!(proposal.uids(), line);
+
+    agents::retire(gateway, &line[1]).await.unwrap();
+    refuses!(
+        agents::chain(gateway, new).await,
+        StoreError::AgentRetired(_)
+    );
+    assert_eq!(agents::lineage(gateway, new).await.unwrap(), line);
+
+    let elsewhere: EntityUid = r#"Geekofio::Finding::"f""#.parse().unwrap();
+    refuses!(
+        agents::lineage(gateway, &elsewhere).await,
+        StoreError::AgentUid(_)
+    );
+}
