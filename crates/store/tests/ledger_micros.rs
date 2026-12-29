@@ -251,10 +251,11 @@ async fn assert_too_large(pool: &PgPool, what: &str) {
     };
     // numeric_value_out_of_range
     assert_eq!(code(cause).as_deref(), Some("22003"), "{what}: {cause}");
+    let message =
+        format!("0012 cannot convert geekofio.{what}: it holds more than 922337203685477 cents");
     assert_eq!(
         cause.as_database_error().map(|e| e.message()),
-        Some("0012 cannot convert a stored amount of more than 922337203685477 cents"),
-        "{what}"
+        Some(message.as_str())
     );
     // The columns still have their names, and nothing was opened or multiplied.
     assert_eq!(everything(pool).await, was, "{what}");
@@ -275,11 +276,11 @@ async fn an_amount_too_large_to_convert_stops_the_migration(pool: PgPool) {
         .await
         .unwrap();
         set(&pool, column, MOST + 1).await;
-        assert_too_large(&pool, name).await;
+        assert_too_large(&pool, &format!("{table}.{name}")).await;
         set(&pool, column, held).await;
     }
     set(&pool, funding, -MOST - 1).await;
-    assert_too_large(&pool, "funding").await;
+    assert_too_large(&pool, "ledger_account.balance").await;
     set(&pool, funding, -1000).await;
     assert_eq!(everything(&pool).await, was);
 }

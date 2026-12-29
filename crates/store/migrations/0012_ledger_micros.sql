@@ -13,25 +13,33 @@ alter table geekofio.spending_total rename column total_cents to total_micros;
 
 -- A cent is 10000 millionths, and this is the most cents that still fit once multiplied.
 do $$
+declare
+    failed pg_catalog.text;
 begin
-    if exists (
-        select from (
-            select t.amount_micros as held from geekofio.ledger_transaction t
-             union all
-            select a.balance_micros from geekofio.ledger_account a
-             union all
-            select c.micros from geekofio.spending_cap c
-             union all
-            select s.cap_micros from geekofio.spending_total s
-             union all
-            select s.total_micros from geekofio.spending_total s
-        ) stored
-         where stored.held operator(pg_catalog.>) 922337203685477
-            or stored.held operator(pg_catalog.<) '-922337203685477'::pg_catalog.int8)
-    then
+    select stored.name into failed
+      from (
+          select 'geekofio.ledger_transaction.amount_cents'::pg_catalog.text as name,
+                 t.amount_micros as held
+            from geekofio.ledger_transaction t
+           union all
+          select 'geekofio.ledger_account.balance', a.balance_micros
+            from geekofio.ledger_account a
+           union all
+          select 'geekofio.spending_cap.cents', c.micros from geekofio.spending_cap c
+           union all
+          select 'geekofio.spending_total.cap_cents', s.cap_micros from geekofio.spending_total s
+           union all
+          select 'geekofio.spending_total.total_cents', s.total_micros
+            from geekofio.spending_total s
+      ) stored
+     where stored.held operator(pg_catalog.>) 922337203685477
+        or stored.held operator(pg_catalog.<) '-922337203685477'::pg_catalog.int8
+     limit 1;
+    if failed is not null then
         raise exception using
             errcode = 'numeric_value_out_of_range',
-            message = '0012 cannot convert a stored amount of more than 922337203685477 cents';
+            message = pg_catalog.format(
+                '0012 cannot convert %s: it holds more than 922337203685477 cents', failed);
     end if;
 end
 $$;
