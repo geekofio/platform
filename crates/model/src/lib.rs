@@ -25,6 +25,7 @@ mod error;
 mod identity;
 mod reply;
 mod request;
+mod sts;
 mod transport;
 
 pub use anthropic;
@@ -35,3 +36,4 @@ pub use error::{ModelError, Refused};
 pub use identity::{IdentityError, IdentitySource, IdentityToken};
 pub use reply::{Reply, StopReason};
 pub use request::{Effort, Message, Request, Tool, UserBlock};
+pub use sts::StsIdentity;
