@@ -94,7 +94,7 @@ impl Drop for Owed {
         {
             let charged = charge(&outcome, self.bound);
             let abandoned = Abandoned {
-                model: std::mem::take(&mut self.model),
+                model: self.model.clone(),
                 charge_micro_usd: charged,
                 outcome,
             };
@@ -104,6 +104,13 @@ impl Drop for Owed {
                 let mut lost = self.losses.lock().unwrap_or_else(PoisonError::into_inner);
                 lost.calls = lost.calls.saturating_add(1);
                 lost.micro_usd = lost.micro_usd.saturating_add(charged);
+                drop(lost);
+                // Numbers and the model's id only: nothing the call said may be logged.
+                tracing::error!(
+                    micro_usd = charged,
+                    model = %self.model,
+                    "a charge was lost because the callback given it panicked"
+                );
             }
         }
     }
@@ -174,6 +181,10 @@ impl Drop for InFlight {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Level, Metadata, Subscriber};
+
     use super::{InFlight, Losses, Recorded, charge};
     use crate::{Cost, ModelError, Usage};
 
@@ -191,6 +202,57 @@ mod tests {
         });
         let (flight, result) = InFlight::new(on_abandoned, Losses::default(), "m".into(), 100);
         (flight, result, charged)
+    }
+
+    /// Every field of every event, as `name=value`.
+    #[derive(Clone, Default)]
+    struct Events(Arc<Mutex<Vec<Vec<String>>>>);
+
+    struct Fields<'a>(&'a mut Vec<String>);
+
+    impl Visit for Fields<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl Subscriber for Events {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            assert_eq!(*event.metadata().level(), Level::ERROR);
+            let mut fields = Vec::new();
+            event.record(&mut Fields(&mut fields));
+            fields.sort();
+            self.0.lock().unwrap().push(fields);
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    #[test]
+    fn a_lost_charge_is_logged_with_its_amount_and_model_and_nothing_else() {
+        let events = Events::default();
+        let losses = Losses::default();
+        let on_abandoned = Box::new(|_| -> Recorded { panic!("what the call said") });
+        let (flight, result) = InFlight::new(on_abandoned, losses.clone(), "m".into(), 100);
+        tracing::subscriber::with_default(events.clone(), || {
+            flight.finish(Err(ModelError::ConnectionLostMayHaveBilled));
+            drop(result);
+        });
+        assert_eq!(losses.lock().unwrap().micro_usd, 100);
+        let expected = [
+            "message=a charge was lost because the callback given it panicked",
+            "micro_usd=100",
+            "model=m",
+        ];
+        assert_eq!(*events.0.lock().unwrap(), [expected]);
     }
 
     // The window a failed send does not see: the caller leaves with the result already sent.
