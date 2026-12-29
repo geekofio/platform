@@ -23,6 +23,7 @@ use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account};
+use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::stop;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -377,6 +378,34 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     let spending = ledger::spending(gateway).await.unwrap();
     assert_eq!((spending.cap_micros, spending.spent_micros), (100, 30));
     assert_eq!(books::assert_balanced(owner).await, 5);
+
+    let held = reservation::reserve(gateway, &boss_text, Token([1; 16]), micros(10))
+        .await
+        .unwrap();
+    let spare = reservation::reserve(gateway, &boss_text, Token([2; 16]), micros(10))
+        .await
+        .unwrap();
+    assert_eq!(reservation::open(steward, 10).await.unwrap().len(), 2);
+    for (reservation, micro_usd) in [(held, 20), (spare, 0)] {
+        let charge = Charge {
+            micro_usd,
+            model: Some("m".to_owned()),
+            tokens: None,
+        };
+        reservation::settle(gateway, reservation, &charge)
+            .await
+            .unwrap();
+    }
+    let spending = ledger::spending(gateway).await.unwrap();
+    assert_eq!(spending.spent_micros, 50);
+    let more = Charge {
+        micro_usd: 5,
+        model: None,
+        tokens: None,
+    };
+    reservation::record(gateway, spare, &more).await.unwrap();
+    let spending = ledger::spending(gateway).await.unwrap();
+    assert_eq!(spending.spent_micros, 55);
 
     agents::retire(gateway, &boss).await.unwrap();
     assert!(agents::chain(gateway, &lead).await.is_err());

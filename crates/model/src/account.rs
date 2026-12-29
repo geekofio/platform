@@ -64,7 +64,9 @@ pub struct Unrecorded {
 
 pub(crate) type Losses = Arc<Mutex<Unrecorded>>;
 
-pub(crate) fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
+/// What to record for a call that ended in `outcome`, where `bound` is what
+/// [`Client::cost_bound`](crate::Client::cost_bound) gave for its request.
+pub fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
     match outcome {
         Ok(reply) => reply.cost.micro_usd,
         Err(ModelError::Unusable { cost, .. } | ModelError::UnsafeToolInput { cost, .. }) => {

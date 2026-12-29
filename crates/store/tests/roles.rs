@@ -151,6 +151,11 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant(
                 "geekofio_gateway",
                 "INSERT",
+                "ledger_transaction.excess_billed_micros"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
                 "ledger_transaction.from_account_id"
             ),
             grant("geekofio_gateway", "INSERT", "ledger_transaction.kind"),
@@ -158,7 +163,75 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant(
                 "geekofio_gateway",
                 "INSERT",
+                "ledger_transaction.reservation_id"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
                 "ledger_transaction.to_account_id"
+            ),
+            grant("geekofio_gateway", "INSERT", "model_excess.billed_micros"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_read_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_write_1h_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_excess.cache_write_5m_tokens"
+            ),
+            grant("geekofio_gateway", "INSERT", "model_excess.input_tokens"),
+            grant("geekofio_gateway", "INSERT", "model_excess.model"),
+            grant("geekofio_gateway", "INSERT", "model_excess.output_tokens"),
+            grant("geekofio_gateway", "INSERT", "model_excess.reservation_id"),
+            grant("geekofio_gateway", "INSERT", "model_reservation.account_id"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_reservation.amount_micros"
+            ),
+            grant("geekofio_gateway", "INSERT", "model_reservation.token"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.amount_micros"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.cache_read_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.cache_write_1h_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.cache_write_5m_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.input_tokens"
+            ),
+            grant("geekofio_gateway", "INSERT", "model_settlement.model"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.output_tokens"
+            ),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "model_settlement.reservation_id"
             ),
             grant("geekofio_gateway", "SELECT", "agent.*"),
             grant("geekofio_gateway", "SELECT", "agent_activation.*"),
@@ -169,6 +242,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "audit_entry.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
+            grant("geekofio_gateway", "SELECT", "model_excess.*"),
+            grant("geekofio_gateway", "SELECT", "model_reservation.*"),
+            grant("geekofio_gateway", "SELECT", "model_settlement.*"),
             grant("geekofio_gateway", "SELECT", "spending_cap.*"),
             grant("geekofio_gateway", "SELECT", "spending_total.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
@@ -212,6 +288,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "audit_entry.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
+            grant("geekofio_steward", "SELECT", "model_excess.*"),
+            grant("geekofio_steward", "SELECT", "model_reservation.*"),
+            grant("geekofio_steward", "SELECT", "model_settlement.*"),
             grant("geekofio_steward", "SELECT", "spending_cap.*"),
             grant("geekofio_steward", "SELECT", "spending_total.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
@@ -350,6 +429,9 @@ async fn the_auditor_can_read_the_audit_log_and_the_stop_record_and_nothing_else
         "agent",
         "agent_activation",
         "agent_retirement",
+        "model_reservation",
+        "model_settlement",
+        "model_excess",
     ] {
         let table = format!("geekofio.{table}");
         assert!(others.iter().any(|(name, _)| *name == table), "{table}");

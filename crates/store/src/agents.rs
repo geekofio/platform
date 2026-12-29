@@ -9,7 +9,7 @@ use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
 use sqlx::postgres::types::PgInterval;
 use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres};
+use sqlx::{PgExecutor, PgPool, Postgres};
 
 use crate::time::{from_micros, interval};
 use crate::{StoreError, durable};
@@ -208,8 +208,8 @@ pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> 
 }
 
 /// The chain of an agent that may act: it and all above it are active.
-pub async fn chain(pool: &PgPool, agent: &EntityUid) -> Result<Chain, StoreError> {
-    read(pool, agent, false).await
+pub async fn chain(executor: impl PgExecutor<'_>, agent: &EntityUid) -> Result<Chain, StoreError> {
+    read(executor, agent, false).await
 }
 
 /// A proposed subordinate, under agents that may act.
@@ -228,16 +228,20 @@ pub async fn lineage(pool: &PgPool, agent: &EntityUid) -> Result<Vec<EntityUid>,
 }
 
 /// The agent's row and those above it, from the top down.
-async fn line(pool: &PgPool, agent: &EntityUid) -> Result<Vec<Row>, StoreError> {
+async fn line(executor: impl PgExecutor<'_>, agent: &EntityUid) -> Result<Vec<Row>, StoreError> {
     Ok(sqlx::query_as(LINE)
         .bind(name(agent)?)
         .bind(i32::try_from(MAX_CHAIN).map_err(|_| StoreError::AgentTooDeep)?)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await?)
 }
 
-async fn read(pool: &PgPool, agent: &EntityUid, proposed: bool) -> Result<Chain, StoreError> {
-    let rows = line(pool, agent).await?;
+async fn read(
+    executor: impl PgExecutor<'_>,
+    agent: &EntityUid,
+    proposed: bool,
+) -> Result<Chain, StoreError> {
+    let rows = line(executor, agent).await?;
     match rows.first() {
         None => return Err(StoreError::AgentUnknown(agent.to_string())),
         Some(top) if !top.root && rows.len() >= MAX_CHAIN => return Err(StoreError::AgentTooDeep),
