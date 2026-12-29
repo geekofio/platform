@@ -156,7 +156,8 @@ impl Billing {
         // Nothing is awaited between here and the client's first poll, from which on it calls
         // `on_abandoned` if this future is dropped.
         unsent.disarm();
-        let outcome = self.client.complete(request, on_abandoned).await;
+        let may_retry = || std::future::ready(Ok(()));
+        let outcome = self.client.complete(request, may_retry, on_abandoned).await;
 
         // Handed over before the next await, so a caller that leaves from here on is charged.
         let charged_micro_usd = geekofio_model::charge(&outcome, bound);

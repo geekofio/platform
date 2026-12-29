@@ -347,6 +347,11 @@ pub fn said(content: Vec<BetaContentBlock>) -> Message {
     }
 }
 
+/// A check that lets every retry go.
+pub async fn yes() -> Result<(), String> {
+    Ok(())
+}
+
 /// A call whose caller stays for the result.
 pub trait Ask {
     async fn ask(&self, request: Request) -> Result<Reply, ModelError>;
@@ -358,7 +363,7 @@ impl Ask for Client {
         let called = Arc::new(AtomicBool::new(false));
         let seen = called.clone();
         let result = self
-            .complete(request, move |_| {
+            .complete(request, yes, move |_| {
                 seen.store(true, Ordering::SeqCst);
                 Recorded::durably()
             })

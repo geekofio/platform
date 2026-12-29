@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +30,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(8);
 const REMEMBERED_TOKENS: usize = 64;
 
 /// Makes model calls with an access token got by workload identity federation.
+#[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
 }
@@ -223,6 +225,10 @@ impl Client {
     /// Makes one model call, on a task of its own, so that a caller that stops waiting does not
     /// stop the account of it. A call already on its way is still sent, and is not retried.
     ///
+    /// `may_retry` is asked before each attempt after the first, once the backoff is over. An
+    /// error, a panic, or no answer within [`Config::request_timeout`] ends the call in
+    /// [`ModelError::RetryRefused`] with nothing more sent. The first attempt is not asked about.
+    ///
     /// `on_abandoned` is called only if this future is dropped before it has returned the result.
     /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
     /// call, so it can hold whoever is to be charged. If the runtime shuts down mid-call, it gets
@@ -235,8 +241,9 @@ impl Client {
     ///
     /// async fn call(client: Client, request: Request) {
     ///     let store = |_micro_usd| {};
+    ///     let may_retry = || async { Ok(()) };
     ///     let _ = client
-    ///         .complete(request, move |abandoned| {
+    ///         .complete(request, may_retry, move |abandoned| {
     ///             store(abandoned.charge_micro_usd);
     ///             Recorded::durably()
     ///         })
@@ -250,21 +257,27 @@ impl Client {
     /// use geekofio_model::{Client, Request};
     ///
     /// async fn call(client: Client, request: Request) {
-    ///     let _ = client.complete(request, drop).await;
+    ///     let _ = client.complete(request, || async { Ok(()) }, drop).await;
     /// }
     /// ```
-    pub async fn complete(
+    pub async fn complete<F>(
         &self,
         request: Request,
+        may_retry: impl FnMut() -> F + Send + 'static,
         on_abandoned: impl FnOnce(Abandoned) -> Recorded + Send + 'static,
-    ) -> Result<Reply, ModelError> {
+    ) -> Result<Reply, ModelError>
+    where
+        F: Future<Output = Result<(), String>> + Send + 'static,
+    {
         let (params, bound) = self.inner.prepare(&request)?;
         let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
         let inner = self.inner.clone();
         let (on_abandoned, losses) = (Box::new(on_abandoned), inner.losses.clone());
         let (mut flight, result) = InFlight::new(on_abandoned, losses, request.model, bound);
         tokio::spawn(async move {
-            let outcome = inner.call(params, stream, bound, &mut flight).await;
+            let outcome = inner
+                .call(params, stream, bound, may_retry, &mut flight)
+                .await;
             flight.finish(outcome);
         });
         // The task answers even when it is cancelled, so neither arm is expected to fail.
@@ -274,13 +287,17 @@ impl Client {
 }
 
 impl Inner {
-    async fn call(
+    async fn call<F>(
         &self,
         params: MessageCreateParams,
         stream: bool,
         bound: u64,
+        mut may_retry: impl FnMut() -> F,
         flight: &mut InFlight,
-    ) -> Result<Reply, ModelError> {
+    ) -> Result<Reply, ModelError>
+    where
+        F: Future<Output = Result<(), String>>,
+    {
         // The range bounds the retries, whatever is decided about each one.
         let mut retries = 0..self.config.max_retries;
         loop {
@@ -298,6 +315,14 @@ impl Inner {
                 return Err(error);
             };
             tokio::time::sleep(wait).await;
+            if flight.abandoned() {
+                return Err(error);
+            }
+            if let Err(reason) = retry::ask(&mut may_retry, self.config.request_timeout).await {
+                let after = Box::new(error);
+                return Err(ModelError::RetryRefused { reason, after });
+            }
+            // The caller can leave while the check runs.
             if flight.abandoned() {
                 return Err(error);
             }
@@ -449,5 +474,6 @@ fn classify_token(error: &CredentialsError, retry_after: Option<Duration>) -> Mo
     }
 }
 
+mod retry;
 #[cfg(test)]
 pub(crate) mod tests;
