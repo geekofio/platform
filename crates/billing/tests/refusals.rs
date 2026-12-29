@@ -380,6 +380,10 @@ async fn a_stop_recorded_while_the_reservation_waits_refuses(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_stop_resumed_while_the_reservation_waits_still_refuses(pool: PgPool) {
     let (server, billing) = started(&pool).await;
+    // Both readings carry a stop, and only which one differs.
+    let earlier = stop::stop(&pool, None).await.unwrap();
+    stop::resume(&pool, earlier, "drill").await.unwrap();
+    lease::check_in(&pool, DAY).await.unwrap();
     let mut recorded = None;
 
     let why = overtaken(&pool, &billing, async || {
@@ -394,6 +398,23 @@ async fn a_stop_resumed_while_the_reservation_waits_still_refuses(pool: PgPool) 
         matches!(why, Refusal::Stopped(id) if id == recorded),
         "{why:?}"
     );
+    assert_released(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_record_that_turns_unreadable_while_the_reservation_waits_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+
+    let why = overtaken(&pool, &billing, async || {
+        run(
+            &pool,
+            "revoke select on geekofio.steward_stop from geekofio_gateway",
+        )
+        .await;
+    })
+    .await;
+
+    assert!(matches!(why, Refusal::Unavailable(_)), "{why:?}");
     assert_released(&pool, &server).await;
 }
 
