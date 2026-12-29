@@ -79,6 +79,10 @@ async fn balance(pool: &PgPool, uid: &str) -> Result<Option<i64>, Failure> {
     match ledger::balance(pool, Account::Agent(uid)).await {
         Ok(cents) => Ok(Some(cents)),
         Err(LedgerError::UnknownAccount) => Ok(None),
+        // A read, so it says nothing of what was written.
+        Err(LedgerError::Busy) => Err(Failure::Refused(
+            "the balance could not be read: the database is busy".to_owned(),
+        )),
         Err(error) => Err(error.into()),
     }
 }

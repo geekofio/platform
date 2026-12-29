@@ -70,7 +70,7 @@ impl From<LedgerError> for Failure {
     }
 }
 
-/// A write gave up waiting for a lock, and so was rolled back.
+/// For a write that gave up waiting for a lock and was rolled back. A read says its own.
 fn busy() -> Failure {
     Failure::Refused("the database is busy: nothing was written, run it again".to_owned())
 }

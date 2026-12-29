@@ -8,7 +8,7 @@ use common::store::DAY;
 use common::store::approval::{AS_GATEWAY, AS_STEWARD};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
-use geekofio_steward::{UNTRUSTED, USAGE};
+use geekofio_steward::{DONE, UNTRUSTED, USAGE};
 use geekofio_store::agents;
 use geekofio_store::ledger::{self, Account};
 use sqlx::PgPool;
@@ -287,4 +287,42 @@ async fn a_transfer_that_cannot_be_read_back_is_still_made(pool: PgPool) {
     assert_written_unconfirmed(&output);
     assert!(output.out.ends_with("funded.\n"), "{output:?}");
     assert_eq!(balance(&pool, "boss").await, 100);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_busy_read_after_a_transfer_is_not_called_a_busy_write(pool: PgPool) {
+    migrate(&pool).await;
+    create(&pool, "boss").await;
+    open(&pool, "boss").await;
+    // The balance reads until there is a transfer, and then as a lock kept too long.
+    run(
+        &pool,
+        "create function public.busy() returns boolean language plpgsql as
+           $$ begin raise exception using errcode = 'lock_not_available'; end $$;
+         alter table geekofio.ledger_account enable row level security;
+         create policy stall on geekofio.ledger_account to geekofio_steward using (
+             case when exists (select from geekofio.ledger_transaction)
+                  then public.busy() else true end)",
+    )
+    .await;
+    let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");
+    let why = "the balance could not be read: the database is busy";
+    assert!(output.err.contains(why), "{output:?}");
+    assert!(!output.err.contains("nothing was written"), "{output:?}");
+    assert!(!output.err.contains("run it again"), "{output:?}");
+    assert_eq!(
+        rows(&pool)
+            .await
+            .iter()
+            .filter(|(t, _)| t == "ledger_transaction")
+            .count(),
+        1
+    );
+
+    // Ahead of a transfer it says the same, and nothing more is moved.
+    let before = rows(&pool).await;
+    refused(&pool, &["fund", "boss", "1", "--yes"], why).await;
+    assert_eq!(rows(&pool).await, before);
 }
