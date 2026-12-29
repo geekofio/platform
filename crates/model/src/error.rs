@@ -13,6 +13,10 @@ pub enum Refused {
     TooLarge,
     #[error("a tool's input schema is not a shallow object schema")]
     ToolSchema,
+    #[error("the last message is not from the user")]
+    LastMessage,
+    #[error("an earlier reply holds a block that cannot be sent back")]
+    Content,
     #[error("the request could not be built")]
     Invalid,
 }

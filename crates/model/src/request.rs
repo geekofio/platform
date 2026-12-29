@@ -73,6 +73,33 @@ fn too_deep(value: &Value) -> bool {
     false
 }
 
+// Only blocks that are billed by the bytes sent: nothing the API would fetch or expand.
+fn replayable(block: &BetaContentBlock) -> bool {
+    matches!(
+        block,
+        BetaContentBlock::Text(_)
+            | BetaContentBlock::Thinking(_)
+            | BetaContentBlock::RedactedThinking(_)
+            | BetaContentBlock::ToolUse(_)
+            | BetaContentBlock::Fallback(_)
+    )
+}
+
+fn check_messages(messages: &[Message]) -> Result<(), Refused> {
+    // An assistant message at the end is a prefill, which the current models reject.
+    if !matches!(messages.last(), Some(Message::User(_))) {
+        return Err(Refused::LastMessage);
+    }
+    let foreign = messages.iter().any(|message| match message {
+        Message::User(_) => false,
+        Message::Assistant(blocks) => !blocks.iter().all(replayable),
+    });
+    if foreign {
+        return Err(Refused::Content);
+    }
+    Ok(())
+}
+
 fn tool(tool: &Tool) -> Result<BetaToolUnion, Refused> {
     if !tool.input_schema.is_object() || too_deep(&tool.input_schema) {
         return Err(Refused::ToolSchema);
@@ -119,6 +146,7 @@ fn message(message: &Message) -> BetaMessageParam {
 
 impl Request {
     pub(crate) fn params(&self, config: &Config) -> Result<MessageCreateParams, Refused> {
+        check_messages(&self.messages)?;
         let mut params = MessageCreateParams::new(
             Model::from(self.model.clone()),
             self.messages.iter().map(message),

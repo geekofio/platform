@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use geekofio_model::anthropic::types::beta::messages::BetaContentBlock;
 use geekofio_model::{
     Effort, EstimateReason, Message, ModelError, Refused, ServiceTier, StopReason, Tool, Usage,
     UserBlock,
@@ -124,6 +125,41 @@ async fn the_bound_on_a_call_counts_each_attempt_and_any_surcharge() {
     }
     let refused = client(&server).cost_bound(&request("claude-unlisted"));
     assert_eq!(refused, Err(Refused::UnknownModel));
+}
+
+#[tokio::test]
+async fn a_conversation_that_does_not_end_with_the_user_is_refused() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let said: BetaContentBlock =
+        serde_json::from_value(json!({"type": "text", "text": "Sure, "})).unwrap();
+    let mut asked = request("claude-haiku-5-5");
+    asked.messages.push(Message::Assistant(vec![said]));
+    for messages in [asked.messages.clone(), Vec::new()] {
+        asked.messages = messages;
+        let error = client.complete(asked.clone()).await.unwrap_err();
+        assert_eq!(error, Refused::LastMessage.into());
+    }
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn an_earlier_reply_may_not_carry_what_the_api_would_expand() {
+    let server = Server::start().await;
+    let client = client(&server);
+    for block in [
+        json!({"type": "image", "source": {"type": "url", "url": "https://example.test/a.png"}}),
+        json!({"type": "container_upload", "file_id": "file_1"}),
+    ] {
+        let mut asked = request("claude-haiku-5-5");
+        let last = asked.messages[0].clone();
+        let block: BetaContentBlock = serde_json::from_value(block).unwrap();
+        asked.messages.push(Message::Assistant(vec![block]));
+        asked.messages.push(last);
+        let error = client.complete(asked).await.unwrap_err();
+        assert_eq!(error, Refused::Content.into());
+    }
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]
