@@ -15,6 +15,16 @@ pub const MAX_AGENT_UID_CHARS: usize = 256;
 
 const AGENT: &str = "Agent";
 
+/// Where charter 3.3 puts an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Free,
+    Approval,
+    Forbidden,
+    /// On a subordinate. The budgets decide whether it is free or waits for the steward.
+    Subordinate,
+}
+
 /// One variant for each action in the charter's schema. A text field is the identifier of
 /// the resource, and for a subordinate action the id of the subordinate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +97,33 @@ impl Call {
     #[must_use]
     pub fn action(&self) -> &'static str {
         self.names().0
+    }
+
+    /// The action's tier. It only ever turns an answer into a refusal: what is permitted is
+    /// the policies' to say.
+    #[must_use]
+    pub fn tier(&self) -> Tier {
+        match self {
+            Self::ReadPublicPage { .. }
+            | Self::WriteFinding { .. }
+            | Self::WriteTask { .. }
+            | Self::RecordSimulatedLedgerEntry { .. }
+            | Self::ReadFinding { .. }
+            | Self::ReadTask { .. }
+            | Self::ReadLedgerEntry { .. } => Tier::Free,
+            Self::PublishExport { .. }
+            | Self::ChangeWorkerProfile { .. }
+            | Self::ProposeAmendment { .. } => Tier::Approval,
+            Self::ModifyRules { .. }
+            | Self::AccessCredential { .. }
+            | Self::MakeRealPayment { .. }
+            | Self::CreateOutsideAccount { .. }
+            | Self::ExtendLease { .. }
+            | Self::ContactOutsideParty { .. } => Tier::Forbidden,
+            Self::CreateSubordinate { .. }
+            | Self::FundSubordinate { .. }
+            | Self::RetireSubordinate { .. } => Tier::Subordinate,
+        }
     }
 
     /// The schema's name for the resource's type.

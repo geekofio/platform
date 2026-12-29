@@ -387,6 +387,14 @@ pub fn not_permitted(name: &str) -> DenyReason {
     }
 }
 
+/// A forbidden call by `name`, which `refusal` would have refused by itself.
+pub fn forbidden_for(name: &str, refusal: DenyReason) -> DenyReason {
+    DenyReason::ForbiddenAction {
+        agent: Some(text(name)),
+        refusal: Box::new(refusal),
+    }
+}
+
 pub fn read_task() -> Call {
     Call::ReadTask {
         task: "t".to_owned(),

@@ -12,6 +12,7 @@ use sqlx::PgPool;
 
 use crate::call::check_length;
 use crate::error::registry;
+use crate::flag::flagged;
 use crate::logged::{Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
 use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
@@ -241,6 +242,7 @@ impl Gateway {
             }
             Err(reason) => Decision::Deny(*reason),
         };
+        let decision = flagged(agent, call, decision);
         let decision = match (stage, decision) {
             // Logged as `allow`, it would stand for a permit that no claim gives.
             (Stage::Claim(id), Decision::Allow) => {
