@@ -1,6 +1,6 @@
 //! The pipeline. The order is the point: nothing is permitted, held or claimed unless its
-//! decision is already in the log, and nothing is permitted on records read before the last
-//! write.
+//! decision is already in the log, and nothing is permitted on a lease or agents read
+//! before the last write.
 
 use std::time::Duration;
 

@@ -56,7 +56,11 @@ impl fmt::Display for ApprovalRefusal {
 
 /// Leave to carry out one call, once. It names the log's entry that permits it.
 ///
-/// An executor must not act on it at or after [`Permit::valid_until`].
+/// It is an upper bound and no more. An executor must not act on it at or after
+/// [`Permit::valid_until`], a time on the database's clock. A stop or a retirement after it
+/// issues does not change it, so whatever carries the call out reads the lease and the
+/// agents again before acting. It reserves no money: the balance is checked before it
+/// issues and can be spent before it is used.
 ///
 /// Nothing outside this crate can make one:
 ///
@@ -149,7 +153,8 @@ impl Permit {
         self.valid_until
     }
 
-    /// Whether it may still be acted on at `time`.
+    /// Whether `time`, which must be read from the database's clock, is before
+    /// [`Permit::valid_until`]. True does not say the lease or the agents are still current.
     #[must_use]
     pub fn good_at(&self, time: SystemTime) -> bool {
         time < self.valid_until
