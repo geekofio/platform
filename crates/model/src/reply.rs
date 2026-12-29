@@ -128,7 +128,37 @@ pub(crate) fn read(
 
 #[cfg(test)]
 mod tests {
-    use super::request_id;
+    use anthropic::types::beta::messages::BetaMessage;
+    use serde_json::json;
+
+    use super::{read, request_id};
+    use crate::ModelError;
+    use crate::cost::Floor;
+
+    #[test]
+    fn a_cost_too_large_to_hold_is_an_error_of_its_own() {
+        let mut config = crate::client::tests::config("unread.pem".into());
+        config.ceiling_price = u64::MAX;
+        config.models[0].prices.input = u64::MAX;
+        let message: BetaMessage = serde_json::from_value(json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [],
+            "stop_reason": "end_turn",
+            "stop_sequence": null,
+            "usage": {"input_tokens": i64::MAX, "output_tokens": 0},
+        }))
+        .unwrap();
+        let floor = Floor {
+            request_bytes: 1,
+            max_output: 1,
+        };
+        let error = read(message, None, &config, floor).unwrap_err();
+        assert_eq!(error, ModelError::CostOverflow);
+        assert!(error.may_have_been_billed());
+    }
 
     #[test]
     fn only_the_apis_own_request_ids_are_kept() {

@@ -93,3 +93,6 @@ impl ModelError {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;
