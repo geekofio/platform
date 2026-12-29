@@ -119,11 +119,22 @@ fn unreachable_because(error: &sqlx::Error) -> Failure {
     Failure::Database(format!("could not connect to the database: {why}"))
 }
 
+/// Whether the server says the role is one this login may not have, or does not exist.
+fn role_refused(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|server| server.code());
+    matches!(code.as_deref(), Some("42501" | "22023"))
+}
+
 async fn adopt(connection: &mut PgConnection, assume: &'static str) -> Result<(), Failure> {
-    let refused = |_| {
-        Failure::Database(format!(
-            "this login cannot become {ROLE}: grant it that role, or check the database is migrated"
-        ))
+    let refused = |error: sqlx::Error| {
+        if role_refused(&error) {
+            Failure::Database(format!(
+                "this login cannot become {ROLE}: grant it that role, or check the database is \
+                 migrated"
+            ))
+        } else {
+            unreachable_because(&error)
+        }
     };
     // One message, so that the role and the check of it take one round trip.
     let both = format!("{assume}; select current_user::pg_catalog.text");

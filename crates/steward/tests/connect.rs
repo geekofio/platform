@@ -5,10 +5,11 @@ mod common;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use common::store::approval::{file, publish, roles};
 use common::*;
-use geekofio_steward::{DONE, Output, UNTRUSTED, USAGE, run};
+use geekofio_steward::{DONE, Output, Setup, UNTRUSTED, USAGE, run, run_with};
 use geekofio_store::{agents, ledger};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
 
@@ -302,4 +303,30 @@ async fn the_url_comes_from_the_file_or_the_variable(pool: PgPool) {
     let output = run(args(&["status"]), None).await;
     assert_eq!(output.code, USAGE);
     assert!(output.err.contains("GEEKOFIO_STEWARD_DATABASE_URL"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_a_refused_role_is_blamed_on_the_login(pool: PgPool) {
+    migrate(&pool).await;
+    let superuser = url(&pool);
+    let setup = |assume| Setup {
+        assume,
+        statement_timeout: Duration::from_millis(500),
+        ..Setup::default()
+    };
+    for (assume, why) in [
+        ("set role no_such_role", "cannot become geekofio_steward"),
+        ("select pg_sleep(5)", "SQLSTATE 57014"),
+        (
+            "select pg_terminate_backend(pg_backend_pid())",
+            "SQLSTATE 57P01",
+        ),
+    ] {
+        let output = run_with(setup(assume), args(&["status"]), Some((&superuser).into())).await;
+        assert_eq!(output.code, UNTRUSTED, "{assume}: {output:?}");
+        assert!(output.err.contains(why), "{assume}: {output:?}");
+        assert_eq!(output.out, "", "{assume}");
+        let blamed = output.err.contains("grant it that role");
+        assert_eq!(blamed, why.starts_with("cannot"), "{assume}: {output:?}");
+    }
 }
