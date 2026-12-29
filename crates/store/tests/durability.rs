@@ -14,7 +14,7 @@ use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
 use geekofio_store::approval::Claim;
-use geekofio_store::{agents, ledger};
+use geekofio_store::{agents, ledger, stop};
 use sqlx::PgPool;
 
 /// Records the setting each insert commits under.
@@ -31,6 +31,10 @@ const WATCH: &str = "
         return new;
     end $$;
     create trigger note after insert on geekofio.steward_check_in
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.steward_stop
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.steward_resume
       for each row execute function public.note();
     create trigger note after insert on geekofio.ledger_account
       for each row execute function public.note();
@@ -56,7 +60,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 21] {
     check_in(pool, DAY).await;
     ledger::fund(pool, "root", micros(100), "month")
         .await
@@ -88,6 +92,9 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
     answer(pool, id, true).await;
     let outcome = claim(pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    let id = stop::stop(pool, None).await.unwrap();
+    stop::resume(pool, id, "drill").await.unwrap();
+    // Logs the stop and the resume ahead of its own entry.
     append(pool).await;
     [
         "steward_check_in",
@@ -106,6 +113,10 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 17] {
         "approval_request",
         "approval_decision",
         "approval_use",
+        "steward_stop",
+        "steward_resume",
+        "audit_entry",
+        "audit_entry",
         "audit_entry",
     ]
 }

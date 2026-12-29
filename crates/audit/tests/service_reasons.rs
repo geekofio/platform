@@ -13,6 +13,7 @@ use geekofio_gateway::{Decision, DenyReason};
 fn each_is_recorded_under_its_own_code_with_its_detail() {
     let text = || "what happened".to_owned();
     for (reason, code, detail) in [
+        (DenyReason::Stopped, ReasonCode::Stopped, ""),
         (
             DenyReason::InvalidIdentifier { message: text() },
             ReasonCode::InvalidIdentifier,

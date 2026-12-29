@@ -6,6 +6,7 @@ use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::approval::RequestId;
+use geekofio_store::lease::LeaseState;
 use geekofio_store::{StoreError, agents, lease};
 
 use crate::logged::Logged;
@@ -66,11 +67,14 @@ impl Gateway {
         }
         // The lease is read last, so that its clock also judges the expiries read above.
         let lease = lease::read(&self.pool).await;
-        if let Some(error) = lease.error {
-            return Err(format!("the lease could not be read: {error}"));
-        }
-        if lease.now >= lease.expires_at {
-            return Err("the lease has lapsed".to_owned());
+        match lease.state() {
+            LeaseState::Current => {}
+            LeaseState::Lapsed => return Err("the lease has lapsed".to_owned()),
+            LeaseState::Stopped => return Err("the steward has stopped the system".to_owned()),
+            LeaseState::NeverCheckedIn => return Err("the steward has never checked in".to_owned()),
+            LeaseState::Unreadable(error) => {
+                return Err(format!("the lease could not be read: {error}"));
+            }
         }
         if lease.now >= until {
             return Err("an agent the call depends on has expired".to_owned());

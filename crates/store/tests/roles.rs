@@ -127,6 +127,8 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         grants,
         [
             grant("geekofio_auditor", "SELECT", "audit_entry.*"),
+            grant("geekofio_auditor", "SELECT", "steward_resume.*"),
+            grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
             grant("geekofio_gateway", "INSERT", "agent.expires_at"),
             grant("geekofio_gateway", "INSERT", "agent.parent_id"),
@@ -170,6 +172,8 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "spending_cap.*"),
             grant("geekofio_gateway", "SELECT", "spending_total.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
+            grant("geekofio_gateway", "SELECT", "steward_resume.*"),
+            grant("geekofio_gateway", "SELECT", "steward_stop.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
             grant("geekofio_steward", "INSERT", "agent.expires_at"),
             grant("geekofio_steward", "INSERT", "agent.orchestrator"),
@@ -196,6 +200,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             ),
             grant("geekofio_steward", "INSERT", "spending_cap.micros"),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
+            grant("geekofio_steward", "INSERT", "steward_resume.reason"),
+            grant("geekofio_steward", "INSERT", "steward_resume.stop_id"),
+            grant("geekofio_steward", "INSERT", "steward_stop.note"),
             grant("geekofio_steward", "SELECT", "agent.*"),
             grant("geekofio_steward", "SELECT", "agent_activation.*"),
             grant("geekofio_steward", "SELECT", "agent_retirement.*"),
@@ -208,6 +215,8 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "spending_cap.*"),
             grant("geekofio_steward", "SELECT", "spending_total.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
+            grant("geekofio_steward", "SELECT", "steward_resume.*"),
+            grant("geekofio_steward", "SELECT", "steward_stop.*"),
             grant("geekofio_steward", "USAGE", "schema geekofio"),
         ]
     );
@@ -286,7 +295,7 @@ async fn the_roles_reach_the_lease_without_the_public_schema(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_auditor_can_read_the_audit_log_and_nothing_else(pool: PgPool) {
+async fn the_auditor_can_read_the_audit_log_and_the_stop_record_and_nothing_else(pool: PgPool) {
     migrate(&pool).await;
     append(&pool).await;
     let auditor = session(&pool, AS_AUDITOR).await;
@@ -302,11 +311,28 @@ async fn the_auditor_can_read_the_audit_log_and_nothing_else(pool: PgPool) {
         assert_denied(&auditor, sql).await;
     }
 
+    for sql in [
+        "insert into geekofio.steward_stop default values",
+        "delete from geekofio.steward_stop",
+        "insert into geekofio.steward_resume default values",
+        "delete from geekofio.steward_resume",
+    ] {
+        assert_denied(&auditor, sql).await;
+    }
+    for table in ["steward_stop", "steward_resume"] {
+        let sql = format!("select * from geekofio.{table}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&auditor)
+            .await
+            .unwrap();
+    }
+
     // Every other table, view and sequence, whichever part made it.
     let others: Vec<(String, bool)> = sqlx::query_as(
         "select oid::regclass::text, relkind = 'S' from pg_class
           where relnamespace = 'geekofio'::regnamespace
-            and relkind in ('r', 'p', 'v', 'm', 'f', 'S') and relname <> 'audit_entry'",
+            and relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+            and relname not in ('audit_entry', 'steward_stop', 'steward_resume')",
     )
     .fetch_all(&pool)
     .await
@@ -314,6 +340,8 @@ async fn the_auditor_can_read_the_audit_log_and_nothing_else(pool: PgPool) {
     // The lease, approvals, ledger and registry are all there to be tried.
     for table in [
         "steward_check_in",
+        "steward_gate",
+        "steward_stop_id_seq",
         "approval_request",
         "approval_decision",
         "approval_use",

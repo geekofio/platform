@@ -111,6 +111,8 @@ pub enum DenyReason {
     Overtaken {
         message: String,
     },
+    /// The steward has stopped the system.
+    Stopped,
     /// The lease could not be read, so it was taken as lapsed.
     LeaseUnreadable {
         message: String,

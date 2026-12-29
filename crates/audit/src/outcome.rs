@@ -45,6 +45,7 @@ pub enum ReasonCode {
     LeaseUnreadable,
     ForbiddenAction,
     ForbiddenPermitted,
+    Stopped,
 }
 
 impl ReasonCode {
@@ -81,6 +82,7 @@ impl ReasonCode {
             Self::LeaseUnreadable => "lease_unreadable",
             Self::ForbiddenAction => "forbidden_action",
             Self::ForbiddenPermitted => "forbidden_permitted",
+            Self::Stopped => "stopped",
         }
     }
 }
@@ -121,6 +123,7 @@ impl FromStr for ReasonCode {
             "lease_unreadable" => Ok(Self::LeaseUnreadable),
             "forbidden_action" => Ok(Self::ForbiddenAction),
             "forbidden_permitted" => Ok(Self::ForbiddenPermitted),
+            "stopped" => Ok(Self::Stopped),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -145,6 +148,7 @@ impl From<&Decision> for Outcome {
 fn describe(reason: &DenyReason) -> (ReasonCode, String) {
     match reason {
         DenyReason::LeaseLapsed => (ReasonCode::LeaseLapsed, String::new()),
+        DenyReason::Stopped => (ReasonCode::Stopped, String::new()),
         DenyReason::EmptyChain => (ReasonCode::EmptyChain, String::new()),
         DenyReason::InvalidRequest { principal, message } => (
             ReasonCode::InvalidRequest,

@@ -1,0 +1,216 @@
+//! A stop against the pipeline: at the first decision, before a proposal is registered, and
+//! between the decision's entry and the permit.
+
+mod common;
+
+use common::held::*;
+use common::*;
+use geekofio_gateway::DenyReason;
+use geekofio_service::{Call, Outcome, ServiceError};
+use geekofio_store::{agents, lease, stop};
+use sqlx::PgPool;
+
+fn stopped_midway() -> DenyReason {
+    overtaken("the steward has stopped the system")
+}
+
+async fn halt(world: &World) {
+    stop::stop(&world.steward, None).await.unwrap();
+}
+
+async fn resume(world: &World) {
+    let stopped = stop::latest(&world.steward).await.unwrap().unwrap();
+    stop::resume(&world.steward, stopped.id, "drill over")
+        .await
+        .unwrap();
+}
+
+async fn restart(world: &World) {
+    resume(world).await;
+    lease::check_in(&world.steward, DAY).await.unwrap();
+}
+
+/// A call whose entries the caller accounts for, the stop's and the resume's among them.
+async fn ask(world: &World, call: Call, entries: i64) -> Outcome {
+    let outcome = world.gateway.call(&uid("lead"), call).await.unwrap();
+    world.tally(entries).await;
+    outcome
+}
+
+async fn actions(world: &World, entries: usize) -> Vec<String> {
+    let log = world.log().await;
+    let from = log.len() - entries;
+    log[from..]
+        .iter()
+        .map(|row| row.action.rsplit('"').nth(1).unwrap().to_owned())
+        .collect()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stopped_system_permits_holds_and_registers_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    halt(&world).await;
+    let agents_before = world.count("geekofio.agent").await;
+
+    // The first refusal comes behind the stop's own entry.
+    for (call, entries) in [(read_task(), 2), (create("new", 1), 1), (publish(), 1)] {
+        let outcome = ask(&world, call, entries).await;
+        assert_eq!(denied(outcome), DenyReason::Stopped);
+    }
+    assert_eq!(world.count("geekofio.agent").await, agents_before);
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    assert_eq!(
+        actions(&world, 4).await,
+        [
+            "stopSystem",
+            "readTask",
+            "createSubordinate",
+            "publishExport"
+        ]
+    );
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("stopped"));
+
+    resume(&world).await;
+    let outcome = ask(&world, read_task(), 2).await;
+    assert_eq!(denied(outcome), DenyReason::LeaseLapsed);
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    allowed(world.call("lead", read_task()).await);
+    world.finish().await;
+}
+
+/// Holds the log while `call` is decided, so that `change` lands before its entry does.
+async fn call_around(
+    world: &World,
+    call: Call,
+    change: impl Future<Output = ()>,
+) -> Result<Outcome, ServiceError> {
+    let held = world.hold_log().await;
+    let agent = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&agent, call), async {
+        world.until_waiting(1, LOG).await;
+        change.await;
+        held.commit().await.unwrap();
+    });
+    outcome
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_while_the_log_is_held_permits_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    for (call, name) in [(read_task(), None), (create("new", 1), Some("new"))] {
+        let outcome = call_around(&world, call, halt(&world)).await;
+        assert_eq!(denied(outcome.unwrap()), stopped_midway());
+        // The stop's entry, the call's, and the refusal that cancels the call's.
+        world.tally(3).await;
+        assert_eq!(
+            last_outcomes(&world, 3).await,
+            ["allow", "allow", "overtaken"]
+        );
+        assert_eq!(actions(&world, 3).await[0], "stopSystem");
+        if let Some(name) = name {
+            assert_never_starts(&world, name).await;
+        }
+        restart(&world).await;
+        // The resume's entry comes with it.
+        allowed(ask(&world, read_task(), 2).await);
+    }
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_before_a_proposal_is_registered_registers_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let agents_before = world.count("geekofio.agent").await;
+    // The registry is held before the lease is read ahead of the proposal.
+    let held = world.hold_table("agent", "access exclusive").await;
+
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, create("new", 1)), async {
+        world.until_waiting(1, "geekofio.agent").await;
+        halt(&world).await;
+        held.commit().await.unwrap();
+    });
+
+    assert_eq!(denied(outcome.unwrap()), DenyReason::Stopped);
+    world.tally(2).await;
+    assert_eq!(world.count("geekofio.agent").await, agents_before);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_claim_on_a_stopped_system_keeps_its_approval(pool: PgPool) {
+    let world = World::new(pool).await;
+    let id = held(world.call("lead", publish()).await);
+    world.answer(id, true).await;
+    halt(&world).await;
+
+    let outcome = world.gateway.claim(&uid("lead"), publish(), id).await;
+
+    assert_eq!(denied(outcome.unwrap()), DenyReason::Stopped);
+    world.tally(2).await;
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    restart(&world).await;
+    let outcome = world.gateway.claim(&uid("lead"), publish(), id).await;
+    allowed(outcome.unwrap());
+    // The resume's entry and the claim's two.
+    world.tally(3).await;
+    world.finish().await;
+}
+
+/// Claims an approved request and stops the system while the claim's `entry`th write of the
+/// log waits.
+async fn stop_during_claim(world: &World, entry: usize) -> Outcome {
+    let filed = world.gateway.call(&uid("lead"), publish()).await;
+    let id = common::held(filed.unwrap());
+    world.answer(id, true).await;
+    let held = world.hold_log().await;
+    let (lead, call) = (uid("lead"), publish());
+    let (outcome, ()) = tokio::join!(world.gateway.claim(&lead, call, id), async {
+        world.until_waiting(1, LOG).await;
+        if entry == 0 {
+            halt(world).await;
+            held.commit().await.unwrap();
+            return;
+        }
+        // Lets the first write through and holds the second.
+        let next = world.hold_log();
+        let (next, ()) = tokio::join!(next, async {
+            world.until_waiting(2, LOG).await;
+            held.commit().await.unwrap();
+        });
+        world.until_waiting(1, LOG).await;
+        halt(world).await;
+        next.commit().await.unwrap();
+    });
+    outcome.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_while_a_claim_is_logged_permits_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    for entry in [0, 1] {
+        let outcome = stop_during_claim(&world, entry).await;
+        assert_eq!(denied(outcome), stopped_midway(), "{entry}");
+        assert!(actions(&world, 3).await.contains(&"stopSystem".to_owned()));
+        restart(&world).await;
+        let outcome = world.gateway.call(&uid("lead"), read_task()).await;
+        allowed(outcome.unwrap());
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql("revoke select on geekofio.steward_stop from geekofio_gateway")
+        .await;
+    let entries = world.count("geekofio.audit_entry").await;
+
+    // The log cannot say what it holds of the stops, so it takes nothing.
+    let refused = world.gateway.call(&uid("lead"), read_task()).await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(world.count("geekofio.audit_entry").await, entries);
+    agents::chain(&world.books, &uid("lead")).await.unwrap();
+}
