@@ -311,7 +311,7 @@ async fn a_server_that_is_not_there_fails_the_exchange() {
         format!("http://{}", listener.local_addr().unwrap())
     };
     let client =
-        geekofio_model::Client::with_insecure_test_server(config(), Tokens::default(), &gone)
+        geekofio_model::Client::with_insecure_test_server(config(), Tokens::default(), &gone, drop)
             .unwrap();
     let error = client.complete(request(MODEL)).await.unwrap_err();
     // The exchange is the first thing that cannot connect.

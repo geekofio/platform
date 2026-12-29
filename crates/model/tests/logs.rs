@@ -59,7 +59,8 @@ async fn neither_tokens_nor_what_the_agent_wrote_is_logged() {
     server.answer(Answer::ok(&reply("claude-haiku-5-5", usage(1, 1))));
     server.answer(Answer::error(400));
     let client =
-        geekofio_model::Client::with_insecure_test_server(config(), Chatty, &server.url).unwrap();
+        geekofio_model::Client::with_insecure_test_server(config(), Chatty, &server.url, drop)
+            .unwrap();
     client.complete(request("claude-haiku-5-5")).await.unwrap();
     client
         .complete(request("claude-haiku-5-5"))

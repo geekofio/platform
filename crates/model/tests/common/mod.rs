@@ -333,7 +333,7 @@ pub fn client(server: &Server) -> Client {
 }
 
 pub fn with(server: &Server, config: Config, tokens: Tokens) -> Client {
-    Client::with_insecure_test_server(config, tokens, &server.url).unwrap()
+    Client::with_insecure_test_server(config, tokens, &server.url, drop).unwrap()
 }
 
 pub fn request(model: &str) -> Request {

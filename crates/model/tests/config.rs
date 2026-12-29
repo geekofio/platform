@@ -8,19 +8,22 @@ use geekofio_model::{Client, ConfigError, LongPrompt, ServiceTier};
 fn refused(change: impl Fn(&mut geekofio_model::Config)) -> ConfigError {
     let mut config = config();
     change(&mut config);
-    Client::new(config, Tokens::default())
+    Client::new(config, Tokens::default(), drop)
         .err()
         .expect("refused")
 }
 
 #[tokio::test]
 async fn a_good_configuration_is_taken() {
-    assert!(Client::new(config(), Tokens::default()).is_ok());
+    assert!(Client::new(config(), Tokens::default(), drop).is_ok());
     for region in ["us-east-1", "us-gov-west-1", "ap-southeast-4"] {
         let mut config = config();
         config.sts_region = region.into();
         config.max_retries = 0;
-        assert!(Client::new(config, Tokens::default()).is_ok(), "{region}");
+        assert!(
+            Client::new(config, Tokens::default(), drop).is_ok(),
+            "{region}"
+        );
     }
 }
 
@@ -52,7 +55,7 @@ fn a_new_configuration_has_fallbacks_on() {
 #[tokio::test]
 async fn the_ceiling_covers_every_price_in_the_table() {
     // The dearest price in the table is the ceiling `config` sets, so equal is enough.
-    assert!(Client::new(config(), Tokens::default()).is_ok());
+    assert!(Client::new(config(), Tokens::default(), drop).is_ok());
     let below = refused(|c| c.ceiling_price = 19_999_999);
     assert!(matches!(below, ConfigError::Ceiling), "{below}");
     let long = refused(|c| {
@@ -178,7 +181,7 @@ async fn limits_and_the_model_table_are_checked() {
 
 #[tokio::test]
 async fn the_test_server_has_to_be_on_this_machine() {
-    let at = |url: &str| Client::with_insecure_test_server(config(), Tokens::default(), url);
+    let at = |url: &str| Client::with_insecure_test_server(config(), Tokens::default(), url, drop);
     for url in [
         "http://127.0.0.1:1",
         "https://localhost:1",
