@@ -98,6 +98,22 @@ async fn a_lease_that_lapses_while_the_log_is_held_permits_nothing(pool: PgPool)
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_unreadable_lease_is_not_logged_as_lapsed(pool: PgPool) {
+    let world = World::new(pool).await;
+    let change = world.sql("revoke select on geekofio.steward_check_in from geekofio_gateway");
+    let outcome = call_around(&world, "lead", read_task(), change).await;
+    let reason = denied(outcome.unwrap());
+    assert!(
+        matches!(&reason, DenyReason::Overtaken { message }
+            if message.starts_with("the lease could not be read: ")
+                && message.contains("permission denied")),
+        "{reason:?}"
+    );
+    world.tally(2).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn an_overtaken_entry_names_the_allow_it_cancels(pool: PgPool) {
     let world = World::new(pool).await;
     // Two calls the log cannot otherwise tell apart, and only the second is overtaken.

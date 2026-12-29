@@ -66,6 +66,9 @@ impl Gateway {
         }
         // The lease is read last, so that its clock also judges the expiries read above.
         let lease = lease::read(&self.pool).await;
+        if let Some(error) = lease.error {
+            return Err(format!("the lease could not be read: {error}"));
+        }
         if lease.now >= lease.expires_at {
             return Err("the lease has lapsed".to_owned());
         }
