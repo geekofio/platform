@@ -273,6 +273,22 @@ async fn a_stop_recorded_while_the_agents_are_read_again_is_seen(pool: PgPool) {
     assert_released(&pool, &server).await;
 }
 
+#[sqlx::test(migrations = false)]
+async fn a_caller_that_leaves_before_the_request_is_sent_releases_it(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let total = hold_total(&pool).await;
+    let worker = uid("worker");
+
+    let agents = tokio::select! {
+        answer = billing.ask(&worker, ask_for()) => panic!("answered: {answer:?}"),
+        agents = at_the_second_check(&pool, total) => agents,
+    };
+
+    agents.rollback().await.unwrap();
+    until(async || charges(&pool).await.0 == [0]).await;
+    assert_released(&pool, &server).await;
+}
+
 /// Asks, and does `meanwhile` while the reservation waits for the month's total.
 async fn overtaken(pool: &PgPool, billing: &Billing, meanwhile: impl AsyncFnOnce()) -> Refusal {
     let held = hold_total(pool).await;

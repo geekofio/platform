@@ -27,7 +27,7 @@ use geekofio_model::{Abandoned, Client, ModelError, Recorded, Reply, Request};
 use geekofio_store::agents;
 use geekofio_store::lease::{self, LeaseState};
 use geekofio_store::ledger::Micros;
-use geekofio_store::reservation::{self, Charge, Token, Tokens};
+use geekofio_store::reservation::{self, Charge, ReservationId, Token, Tokens};
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
@@ -99,9 +99,10 @@ impl Billing {
     /// Reserves the most `request` can cost, sends it, and charges what it did cost. Nothing is
     /// sent unless the reservation is on disk.
     ///
-    /// Dropped part way, it still charges the call, or leaves the reservation open, which counts
-    /// as spent. A reservation whose answer is lost on the way back is left open for a call
-    /// that was never sent. The lease is not read after the call: the money is spent either
+    /// Dropped before the request is sent, it releases the reservation, and from then on it
+    /// still charges the call. A reservation that is being committed as the future is dropped,
+    /// or whose answer is lost on the way back, is left open for a call that was never sent,
+    /// and counts as spent. The lease is not read after the call: the money is spent either
     /// way.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
@@ -125,6 +126,12 @@ impl Billing {
                     "a reservation was refused or not confirmed"
                 );
             })?;
+        let unsent = Unsent {
+            settler: &self.settler,
+            id,
+            bound,
+            armed: true,
+        };
         // The waits for a connection and for the month's total can be long.
         let still = self.current(agent).await.and_then(|latest| {
             // A stop that was recorded and resumed during the wait.
@@ -135,12 +142,8 @@ impl Billing {
             }
         });
         if let Err(refusal) = still {
-            let nothing = Charge {
-                micro_usd: 0,
-                model: None,
-                tokens: None,
-            };
-            self.settler.settle(id, bound, nothing).await;
+            unsent.disarm();
+            self.settler.settle(id, bound, nothing()).await;
             return Err(refusal);
         }
 
@@ -150,6 +153,9 @@ impl Billing {
             settler.settle_blocking(id, bound, charge);
             Recorded::durably()
         };
+        // Nothing is awaited between here and the client's first poll, from which on it calls
+        // `on_abandoned` if this future is dropped.
+        unsent.disarm();
         let outcome = self.client.complete(request, on_abandoned).await;
 
         // Handed over before the next await, so a caller that leaves from here on is charged.
@@ -195,6 +201,38 @@ impl Billing {
             }
         }
         Ok(lease.stop)
+    }
+}
+
+/// A reservation for a request not yet sent, which is released if this is dropped armed.
+struct Unsent<'a> {
+    settler: &'a Settler,
+    id: ReservationId,
+    bound: u64,
+    armed: bool,
+}
+
+impl Unsent<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            // The charge is handed over at once, and there is no one to wait for the write.
+            drop(self.settler.settle(self.id, self.bound, nothing()));
+        }
+    }
+}
+
+/// The charge of a call that was not sent.
+fn nothing() -> Charge {
+    Charge {
+        micro_usd: 0,
+        model: None,
+        tokens: None,
     }
 }
 
