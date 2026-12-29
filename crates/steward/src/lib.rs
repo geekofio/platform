@@ -104,12 +104,9 @@ pub async fn run_into(
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => {
-            let output = usage(&args, &error);
-            let _ = screen.write_all(output.out.as_bytes());
-            return Output {
-                out: String::new(),
-                ..output
-            };
+            let mut output = usage(&args, &error);
+            let _ = screen.write_all(std::mem::take(&mut output.out).as_bytes());
+            return output;
         }
     };
     let mut report = Report::new(setup.columns, screen);

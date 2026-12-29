@@ -271,7 +271,8 @@ mod tests {
         assert!(unread.contains("cannot read the file"), "{unread}");
         assert!(!unread.contains("secret-name"), "{unread}");
         let empty = std::env::temp_dir().join(format!("steward-empty-{}", std::process::id()));
-        std::fs::write(&empty, "nothing").unwrap();
+        // Longer than the marker looked for.
+        std::fs::write(&empty, "no certificate here, only words ".repeat(4)).unwrap();
         assert!(why(far, Some(&empty)).contains("holds no certificate"));
     }
 }

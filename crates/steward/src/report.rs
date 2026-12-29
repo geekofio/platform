@@ -98,7 +98,8 @@ impl<'a> Report<'a> {
     /// Writes an escaped value beside its label, wrapped, each line behind a `| `. With a
     /// limit, says how much it left out and returns true.
     pub(crate) fn field(&mut self, label: &str, value: &str, limit: Option<usize>) -> bool {
-        let width = self.width();
+        // A width of none would never get through the value.
+        let width = self.width().max(1);
         let (mut rest, left_out) = match limit.and_then(|limit| value.split_at_checked(limit)) {
             Some((shown, rest)) => (shown, rest.len()),
             None => (value, 0),
