@@ -316,6 +316,8 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     agents::activate(gateway, &lead).await.unwrap();
     let chain = agents::chain(gateway, &lead).await.unwrap();
     assert_eq!(chain.uids(), [boss.clone(), lead.clone()]);
+    let line = agents::lineage(gateway, &lead).await.unwrap();
+    assert_eq!(line, chain.uids());
 
     let peer = uid("peer");
     agents::propose_subordinate(gateway, &boss, &peer, expires)
