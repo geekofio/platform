@@ -105,10 +105,19 @@ pub(crate) async fn close(
     }
     say!(
         out,
-        "close: settle reservation {} at no cost and free the {} it holds. A cost that arrives \
-         later is still charged.",
+        "close: settle reservation {} at no cost and free the {} it holds.",
         id.0,
         money(held.micro_usd)
+    );
+    say!(
+        out,
+        "A cost is charged later only if a running process reports it, so a call the provider \
+         billed to a process that is gone is never counted."
+    );
+    say!(
+        out,
+        "If the call turns out to be alive and the freed room has been spent, the month can end \
+         over the cap."
     );
     confirmed(yes)?;
     out.sending();

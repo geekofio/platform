@@ -14,6 +14,10 @@ use sqlx::PgPool;
 
 const BOSS: &str = r#"Geekofio::Agent::"boss""#;
 const HOUR: Duration = Duration::from_secs(60 * 60);
+const UNCOUNTED: &str = "A cost is charged later only if a running process reports it, so a call \
+                         the provider billed to a process that is gone is never counted.";
+const OVER_CAP: &str = "If the call turns out to be alive and the freed room has been spent, the \
+                        month can end over the cap.";
 
 async fn migrated_with_boss(pool: &PgPool) {
     migrate(pool).await;
@@ -136,6 +140,9 @@ async fn closing_a_dead_one_frees_the_room_it_held(pool: PgPool) {
         output.out.contains("close: settle reservation"),
         "{output:?}"
     );
+    for warning in [UNCOUNTED, OVER_CAP] {
+        assert!(output.out.contains(warning), "{output:?}");
+    }
     assert!(!output.out.contains("sending"), "{output:?}");
     assert_eq!(rows(&pool).await, before);
 
@@ -248,6 +255,35 @@ async fn a_commit_that_fails_is_not_claimed_either_way(pool: PgPool) {
     .await;
 
     untrusted(&pool, &yes_close(&id), "may or may not").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_help_says_what_a_close_can_lose(pool: PgPool) {
+    let out = done(&pool, &["reservations", "close", "--help"]).await;
+
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for warning in [UNCOUNTED, OVER_CAP] {
+        assert!(words.contains(warning), "{out}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn status_does_not_say_none_of_reservations_it_cannot_read(pool: PgPool) {
+    migrated_with_boss(&pool).await;
+    run(
+        &pool,
+        "revoke select on geekofio.model_reservation from geekofio_steward",
+    )
+    .await;
+
+    let output = untrusted(&pool, &["status"], "permission denied").await;
+
+    let line = "open reservations: CANNOT BE TRUSTED, see the error\n";
+    assert!(output.out.contains(line), "{output:?}");
+    assert!(
+        !output.out.contains("open reservations: none"),
+        "{output:?}"
+    );
 }
 
 fn yes_close(id: &str) -> Vec<&str> {

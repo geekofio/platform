@@ -190,6 +190,12 @@ pub(crate) enum CapCommand {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ReservationsCommand {
     /// Settle a dead reservation at no cost, to free what it holds. Only one at least 6h old.
+    ///
+    /// A cost is charged later only if a running process reports it, so a call the provider
+    /// billed to a process that is gone is never counted.
+    ///
+    /// If the call turns out to be alive and the freed room has been spent, the month can end
+    /// over the cap.
     Close {
         /// The number `reservations` gives it.
         id: i64,
