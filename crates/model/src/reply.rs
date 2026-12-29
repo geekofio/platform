@@ -34,11 +34,16 @@ fn stop_reason(reason: &BetaStopReason) -> StopReason {
 }
 
 pub struct Reply {
-    /// Empty after a refusal: whatever was written before one is not an answer.
+    /// After a fallback, only the last handover marker and what follows it: everything an earlier
+    /// model wrote is dropped, so the text can begin in the middle of a sentence. Empty after a
+    /// refusal, markers included: whatever was written before one is not an answer.
     pub content: Vec<BetaContentBlock>,
     pub stop_reason: StopReason,
     /// The model that answered, which after a fallback is not the one asked for.
     pub model: String,
+    /// Whether another model took over from the one asked for. Ask this and not `content`, which
+    /// holds no marker after a refusal, or when the API went straight to the other model.
+    pub fallback_answered: bool,
     pub usage: Usage,
     pub cost: Cost,
     pub request_id: Option<String>,
@@ -50,6 +55,7 @@ impl fmt::Debug for Reply {
             .field("blocks", &self.content.len())
             .field("stop_reason", &self.stop_reason)
             .field("model", &self.model)
+            .field("fallback_answered", &self.fallback_answered)
             .field("usage", &self.usage)
             .field("cost", &self.cost)
             .field("request_id", &self.request_id)
@@ -131,6 +137,11 @@ pub(crate) fn read(
         });
     };
     let model = cost::answering_model(&message.usage, message.model.as_str());
+    let marked = message
+        .content
+        .iter()
+        .any(|block| matches!(block, BetaContentBlock::Fallback(_)));
+    let fallback_answered = marked || cost::fell_back(&message.usage);
     let content = if reason == StopReason::Refusal {
         Vec::new()
     } else {
@@ -147,6 +158,7 @@ pub(crate) fn read(
         content,
         stop_reason: reason,
         model,
+        fallback_answered,
         usage,
         cost,
         request_id,

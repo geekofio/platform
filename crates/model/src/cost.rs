@@ -166,11 +166,18 @@ pub(crate) fn answering_model(usage: &BetaUsage, named: &str) -> String {
         .unwrap_or_else(|| named.to_owned())
 }
 
+/// Whether the list of attempts has one by a model that took over.
+pub(crate) fn fell_back(usage: &BetaUsage) -> bool {
+    usage
+        .iterations
+        .iter()
+        .flatten()
+        .any(|item| matches!(item, BetaIterationsUsageItem::FallbackMessage(_)))
+}
+
 fn attempts(usage: &BetaUsage, answered: &str, reasons: &mut Reasons) -> Vec<Attempt> {
     let items: &[BetaIterationsUsageItem] = usage.iterations.as_deref().unwrap_or_default();
-    let fell_back = items
-        .iter()
-        .any(|item| matches!(item, BetaIterationsUsageItem::FallbackMessage(_)));
+    let fell_back = fell_back(usage);
     macro_rules! attempt {
         ($it:expr, $model:expr) => {
             Attempt {

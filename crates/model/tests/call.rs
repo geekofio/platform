@@ -485,6 +485,38 @@ async fn a_fallback_is_priced_attempt_by_attempt_and_its_cut_off_calls_are_dropp
 }
 
 #[tokio::test]
+async fn a_fallback_is_reported_whether_or_not_the_content_shows_it() {
+    let server = Server::start().await;
+    let client = client(&server);
+    let marker = json!({"type": "fallback", "from": {"model": "claude-opus-5-6"},
+        "to": {"model": "claude-sonnet-5-6"}, "trigger": {"type": "refusal", "category": null}});
+    let attempt = |kind: &str| {
+        json!([{"type": kind, "model": "claude-sonnet-5-6", "input_tokens": 1, "output_tokens": 1,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}])
+    };
+    for (content, iterations, stop, answered) in [
+        // The marker alone.
+        (json!([marker]), Value::Null, "end_turn", true),
+        // Sent straight to the other model: no marker, only the list.
+        (json!([]), attempt("fallback_message"), "end_turn", true),
+        // A refusal keeps no marker.
+        (json!([marker]), Value::Null, "refusal", true),
+        (json!([]), attempt("fallback_message"), "refusal", true),
+        (json!([]), attempt("message"), "end_turn", false),
+        (json!([]), Value::Null, "end_turn", false),
+    ] {
+        let mut used = usage(1, 1);
+        used["iterations"] = iterations;
+        let mut said = reply("claude-sonnet-5-6", used);
+        said["content"] = content;
+        said["stop_reason"] = json!(stop);
+        server.answer(Answer::ok(&said));
+        let reply = client.ask(request("claude-opus-5-6")).await.unwrap();
+        assert_eq!(reply.fallback_answered, answered, "{said}");
+    }
+}
+
+#[tokio::test]
 async fn a_tool_call_with_a_reserved_key_is_not_handed_out() {
     let server = Server::start().await;
     let client = client(&server);
