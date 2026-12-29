@@ -15,9 +15,11 @@
 )]
 
 mod agents;
+mod cap;
 mod cli;
 mod connect;
 mod failure;
+mod flagged;
 mod lease;
 mod log;
 mod parse;
@@ -37,7 +39,7 @@ use clap::error::ErrorKind;
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
-use cli::{AgentsCommand, AuditCommand, Cli, Command};
+use cli::{AgentsCommand, AuditCommand, CapCommand, Cli, Command};
 use failure::Failure;
 use report::{Progress, Report};
 use text::say;
@@ -238,6 +240,13 @@ async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Resu
             command: Some(AgentsCommand::CreateRoot(new)),
         } => agents::create_root(pool, &new, out).await,
         Command::Fund(funding) => agents::fund(pool, &funding, out).await,
+        Command::Cap {
+            command: CapCommand::Show,
+        } => cap::show(pool, out).await,
+        Command::Cap {
+            command: CapCommand::Set { amount, yes },
+        } => cap::set(pool, amount, yes, out).await,
+        Command::Flagged(asked) => flagged::list(pool, &asked, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },
         } => log::verify(pool, from, out).await,

@@ -3,7 +3,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_audit::Head;
-use time::{Date, Month};
+use time::format_description::well_known::Rfc3339;
+use time::{Date, Month, OffsetDateTime};
 
 /// The charter's lease, 3.5.
 pub(crate) const LONGEST_PERIOD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -48,10 +49,22 @@ pub(crate) fn period(text: &str) -> Result<Duration, String> {
     Ok(period)
 }
 
-/// Dollars and cents as millionths of a dollar.
+/// What one `fund` moves, in dollars and cents, as millionths of a dollar.
 pub(crate) fn dollars(text: &str) -> Result<i64, String> {
+    amount(text, "one `fund` moves at most 300.00")
+}
+
+/// A monthly spending cap, written as [`dollars`] is.
+pub(crate) fn cap(text: &str) -> Result<i64, String> {
+    amount(
+        text,
+        "the cap is at most 300.00, the organisation's whole monthly limit",
+    )
+}
+
+/// An amount no larger than [`MOST_MICROS`], refused with `most` if it is.
+fn amount(text: &str, most: &str) -> Result<i64, String> {
     const FORM: &str = "write dollars with at most two decimal places, such as 25 or 25.50";
-    const MOST: &str = "one `fund` moves at most 300.00";
     let (dollars, fraction) = match text.split_once('.') {
         Some((dollars, fraction)) if (1..=2).contains(&fraction.len()) => (dollars, fraction),
         Some(_) => return Err(FORM.to_owned()),
@@ -70,11 +83,22 @@ pub(crate) fn dollars(text: &str) -> Result<i64, String> {
         .and_then(|hundredths| hundredths.checked_mul(10_000))
         .and_then(|micros| i64::try_from(micros).ok())
         .filter(|micros| *micros <= MOST_MICROS)
-        .ok_or(MOST)?;
+        .ok_or(most)?;
     if micros == 0 {
         return Err("an amount must be at least 0.01".to_owned());
     }
     Ok(micros)
+}
+
+/// An RFC 3339 time.
+pub(crate) fn moment(text: &str) -> Result<SystemTime, String> {
+    const FORM: &str = "write an RFC 3339 time, such as 2027-01-31T09:00:00Z";
+    // The parser takes any byte between the date and the time.
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return Err(FORM.to_owned());
+    }
+    let time = OffsetDateTime::parse(text, &Rfc3339).map_err(|_| FORM)?;
+    Ok(SystemTime::from(time))
 }
 
 /// The moment a YYYY-MM-DD day ends in UTC.
@@ -227,6 +251,41 @@ mod tests {
         }
         assert!(dollars("300.01").unwrap_err().contains("at most"));
         assert!(dollars("0").unwrap_err().contains("at least"));
+    }
+
+    #[test]
+    fn a_cap_is_read_as_an_amount_and_refused_in_its_own_words() {
+        assert_eq!(cap("300.00"), Ok(MOST_MICROS));
+        assert_eq!(cap("0.01"), Ok(10_000));
+        for text in ["", "0", "-1", "1.005", "1e2"] {
+            assert!(cap(text).is_err(), "{text:?}");
+        }
+        let why = cap("300.01").unwrap_err();
+        assert!(why.contains("the cap is at most 300.00"), "{why}");
+    }
+
+    #[test]
+    fn a_moment_is_rfc_3339_and_nothing_near_it() {
+        // `date -u -d 2028-03-01T00:00:00Z +%s` is 1835481600.
+        let at = UNIX_EPOCH + Duration::from_secs(1_835_481_600);
+        for text in ["2028-03-01T00:00:00Z", "2028-03-01T01:00:00+01:00"] {
+            assert_eq!(moment(text), Ok(at), "{text}");
+        }
+        let micro = at + Duration::from_micros(1);
+        assert_eq!(moment("2028-03-01T00:00:00.000001Z"), Ok(micro));
+        for text in [
+            "",
+            "2028-03-01",
+            "2028-03-01 00:00:00Z",
+            "2028-03-01_00:00:00Z",
+            "2028-03-01T00:00:00",
+            "2028-03-01T00:00Z",
+            "2028-02-30T00:00:00Z",
+            "2028-03-01T00:00:00Z ",
+            "yesterday",
+        ] {
+            assert!(moment(text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

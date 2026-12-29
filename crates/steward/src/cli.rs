@@ -103,6 +103,13 @@ pub(crate) enum Command {
     },
     /// Move money from the funding source to a root agent. At most 300.00 at a time.
     Fund(Funding),
+    /// The monthly spending cap.
+    Cap {
+        #[command(subcommand)]
+        command: CapCommand,
+    },
+    /// Attempts at forbidden actions, since the last check-in unless told otherwise.
+    Flagged(Flagged),
     /// The audit log.
     Audit {
         #[command(subcommand)]
@@ -157,6 +164,34 @@ pub(crate) struct Funding {
     /// Write it.
     #[arg(long)]
     pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CapCommand {
+    /// The cap, what this month has spent and what is left.
+    Show,
+    /// Cap each month's cost from now on. At most 300.00.
+    Set {
+        /// Dollars, with at most two decimal places, such as 25 or 25.50.
+        #[arg(value_parser = parse::cap, allow_negative_numbers = true)]
+        amount: i64,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct Flagged {
+    /// The attempts older than this sequence number, newest first.
+    #[arg(long, value_name = "SEQUENCE", conflicts_with = "after")]
+    pub before: Option<u64>,
+    /// The attempts newer than this sequence number, oldest first, whenever they were made.
+    #[arg(long, value_name = "SEQUENCE", conflicts_with = "since")]
+    pub after: Option<u64>,
+    /// Look back to this time, such as 2027-01-31T09:00:00Z.
+    #[arg(long, value_name = "TIME", value_parser = parse::moment)]
+    pub since: Option<SystemTime>,
 }
 
 #[derive(Debug, Subcommand)]
