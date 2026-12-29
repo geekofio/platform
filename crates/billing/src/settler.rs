@@ -27,8 +27,9 @@ pub struct Settlement {
     pub connect: PgConnectOptions,
     /// How long a caller, or the callback of one that left, waits to hear of the write. The
     /// callback blocks the runtime thread it is on for that long. On a current-thread runtime
-    /// nothing else runs meanwhile, so a write that waits for a lock held by work on that
-    /// runtime times out. It is tried again once the callback has returned.
+    /// nothing else runs meanwhile, so a reservation in progress there sits idle in its
+    /// transaction. The server ends such a session after three seconds, which frees the lock
+    /// for the write, and that call is refused with nothing sent.
     pub patience: Duration,
 }
 

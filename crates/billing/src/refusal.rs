@@ -2,6 +2,7 @@ use geekofio_model::{ModelError, Refused};
 use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
 use geekofio_store::reservation::ReservationError;
+use geekofio_store::stop::StopId;
 
 use crate::Record;
 
@@ -10,6 +11,10 @@ use crate::Record;
 pub enum Refusal {
     #[error("the steward's lease is not current")]
     LeaseNotCurrent,
+    /// The id is of a stop that has been resumed since the call was let in. A reading of a
+    /// stop in force carries none.
+    #[error("the steward has stopped the system")]
+    Stopped(Option<StopId>),
     #[error("the agent may not act: {0}")]
     AgentNotActive(#[source] StoreError),
     /// Also when no cap is set.

@@ -24,10 +24,11 @@ use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_model::{Abandoned, Client, ModelError, Recorded, Reply, Request};
-use geekofio_store::lease::{self, LeaseReading};
+use geekofio_store::agents;
+use geekofio_store::lease::{self, LeaseState};
 use geekofio_store::ledger::Micros;
 use geekofio_store::reservation::{self, Charge, Token, Tokens};
-use geekofio_store::{StoreError, agents};
+use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
 use settler::{Settler, Writer};
@@ -104,7 +105,7 @@ impl Billing {
     /// way.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
-        self.current(agent).await?;
+        let stop = self.current(agent).await?;
         let bound = self.client.cost_bound(&request)?;
         let amount = i64::try_from(bound)
             .ok()
@@ -125,8 +126,15 @@ impl Billing {
                 );
             })?;
         // The waits for a connection and for the month's total can be long.
-        let still = self.current(agent).await;
-        if let Err(refusal) = still.and_then(|()| self.ledger_whole()) {
+        let still = self.current(agent).await.and_then(|latest| {
+            // A stop that was recorded and resumed during the wait.
+            if latest == stop {
+                self.ledger_whole()
+            } else {
+                Err(Refusal::Stopped(latest))
+            }
+        });
+        if let Err(refusal) = still {
             let nothing = Charge {
                 micro_usd: 0,
                 model: None,
@@ -170,21 +178,22 @@ impl Billing {
         Ok(())
     }
 
-    /// Refuses unless the lease is current and the agent and all above it may act.
-    async fn current(&self, agent: &EntityUid) -> Result<(), Refusal> {
-        // Every field is named, so that a new way for a lease to refuse does not go unread.
-        let LeaseReading {
-            now,
-            expires_at,
-            error,
-        } = lease::read(&self.pool).await;
-        match error {
-            None if now < expires_at => {}
-            None | Some(StoreError::NoCheckIn) => return Err(Refusal::LeaseNotCurrent),
-            Some(error) => return Err(Refusal::Unavailable(error.to_string())),
+    /// Refuses unless the lease is current and the agent and all above it may act. It gives
+    /// the latest stop there has been.
+    async fn current(&self, agent: &EntityUid) -> Result<Option<StopId>, Refusal> {
+        let lease = lease::read(&self.pool).await;
+        match lease.state() {
+            LeaseState::Current => {}
+            LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
+                return Err(Refusal::LeaseNotCurrent);
+            }
+            LeaseState::Stopped => return Err(Refusal::Stopped(lease.stop)),
+            LeaseState::Unreadable(error) => {
+                return Err(Refusal::Unavailable(error.to_string()));
+            }
         }
         agents::chain(&self.pool, agent).await?;
-        Ok(())
+        Ok(lease.stop)
     }
 }
 

@@ -9,7 +9,7 @@ use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
 use geekofio_model::{Refused, Request};
-use geekofio_store::{StoreError, agents, lease};
+use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
 
 async fn refused(billing: &Billing, agent: &str, request: Request) -> Refusal {
@@ -261,6 +261,81 @@ async fn an_agent_retired_while_the_reservation_waits_refuses(pool: PgPool) {
 
     assert!(matches!(why, Refusal::AgentNotActive(_)), "{why:?}");
     assert_released(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_refuses_the_call_as_stopped(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    stop::stop(&pool, None).await.unwrap();
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::Stopped(None)), "{why:?}");
+    assert_untouched(&pool, &server).await;
+}
+
+/// A resume renews nothing, and once the steward has checked in again calls go out.
+#[sqlx::test(migrations = false)]
+async fn a_resumed_stop_lets_calls_out_after_the_next_check_in(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let id = stop::stop(&pool, None).await.unwrap();
+    stop::resume(&pool, id, "drill").await.unwrap();
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::LeaseNotCurrent), "{why:?}");
+    assert_untouched(&pool, &server).await;
+    lease::check_in(&pool, DAY).await.unwrap();
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_recorded_while_the_reservation_waits_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+
+    let why = overtaken(&pool, &billing, async || {
+        stop::stop(&pool, None).await.unwrap();
+    })
+    .await;
+
+    assert!(matches!(why, Refusal::Stopped(None)), "{why:?}");
+    assert_released(&pool, &server).await;
+}
+
+/// The second reading finds the lease current, and the stop in the record all the same.
+#[sqlx::test(migrations = false)]
+async fn a_stop_resumed_while_the_reservation_waits_still_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    let mut recorded = None;
+
+    let why = overtaken(&pool, &billing, async || {
+        let id = stop::stop(&pool, None).await.unwrap();
+        stop::resume(&pool, id, "drill").await.unwrap();
+        lease::check_in(&pool, DAY).await.unwrap();
+        recorded = Some(id);
+    })
+    .await;
+
+    assert!(
+        matches!(why, Refusal::Stopped(id) if id == recorded),
+        "{why:?}"
+    );
+    assert_released(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_record_that_cannot_be_read_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    run(
+        &pool,
+        "revoke select on geekofio.steward_stop from geekofio_gateway",
+    )
+    .await;
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::Unavailable(_)), "{why:?}");
+    assert_untouched(&pool, &server).await;
 }
 
 #[sqlx::test(migrations = false)]
