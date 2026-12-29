@@ -1,12 +1,12 @@
-//! When the latest check-in was, with a stop not taken for one.
+//! When the latest check-in was, which a stop or a resume does not move.
 
 mod common;
 
 use std::time::{Duration, SystemTime};
 
 use common::{DAY, check_in, migrate, near, run, session};
-use geekofio_store::StoreError;
-use geekofio_store::lease::{self, last_check_in};
+use geekofio_store::lease::last_check_in;
+use geekofio_store::{StoreError, stop};
 use sqlx::PgPool;
 
 async fn last(pool: &PgPool) -> Option<SystemTime> {
@@ -45,18 +45,18 @@ async fn it_is_when_the_latest_check_in_was_made(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_is_passed_over(pool: PgPool) {
+async fn a_stop_and_a_resume_do_not_move_it(pool: PgPool) {
     migrate(&pool).await;
-    lease::check_in(&pool, Duration::from_micros(1))
-        .await
-        .unwrap();
+    stop::stop(&pool, None).await.unwrap();
     assert_eq!(last(&pool).await, None);
-
+    let first = stop::latest(&pool).await.unwrap().unwrap().id;
+    stop::resume(&pool, first, "reviewed").await.unwrap();
     check_in(&pool, DAY).await;
     let held = last(&pool).await;
-    lease::check_in(&pool, Duration::from_micros(1))
-        .await
-        .unwrap();
+
+    let second = stop::stop(&pool, None).await.unwrap();
+    assert_eq!(last(&pool).await, held);
+    stop::resume(&pool, second, "reviewed").await.unwrap();
 
     assert_eq!(last(&pool).await, held);
     assert!(held.is_some());
