@@ -167,6 +167,8 @@ mod tests {
         let (code, why) = report(sqlx::Error::Io(lost()));
         assert_eq!(code, UNCONFIRMED);
         assert!(why.contains("may or may not"), "{why}");
+        // Nothing but what is shown to be unwritten counts as it.
+        assert_eq!(failed_stop(StoreError::Time).report().0, UNCONFIRMED);
     }
 
     #[test]
