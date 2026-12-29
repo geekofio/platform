@@ -24,14 +24,21 @@ impl Recorded {
 /// A call whose caller stopped waiting before taking its result. The callback that receives it is
 /// the only record of that spend: ignoring it loses money.
 ///
-/// The callback:
+/// The callback runs on a runtime worker thread, or inline where the caller drops the future of
+/// `complete`, or wherever a runtime that is shutting down drops its tasks. So it:
 /// - records the charge durably before it returns;
-/// - does not need an async runtime, because it may run while one shuts down or outside any;
+/// - calls neither `block_on` nor the runtime's blocking functions, and needs no runtime;
+/// - takes no lock that a caller may hold while it drops that future;
 /// - does not panic. A panic is caught, and the charge is counted in [`Client::unrecorded`] and
 ///   is otherwise lost.
 ///
+/// The safe shape is to hand the write to a thread of its own over a channel and wait there for
+/// its acknowledgement.
+///
 /// A process that exits or crashes loses the calls in flight. To enforce a hard cap, persist a
 /// reservation of [`Client::cost_bound`] before calling `complete`, and settle it afterwards.
+/// Settle the reported cost in full even when it is above the reservation, as a fast reply's can
+/// be: its price carries the fast factor, and the bound does not.
 ///
 /// [`Client::unrecorded`]: crate::Client::unrecorded
 /// [`Client::cost_bound`]: crate::Client::cost_bound
