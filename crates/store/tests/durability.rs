@@ -12,7 +12,7 @@ use agent::{tomorrow, uid};
 use books::{micros, register};
 use common::approval::{answer, claim, file, publish};
 use common::audit::append;
-use common::{DAY, check_in, migrate, run, session};
+use common::{DAY, backdate, check_in, migrate, run, session};
 use geekofio_audit::Outcome;
 use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::approval::{self, Claim};
@@ -66,12 +66,14 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.model_settlement
       for each row execute function public.note();
     create trigger note after insert on geekofio.model_excess
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.model_close
       for each row execute function public.note()
 ";
 
 /// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 27] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 30] {
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
         .await
         .unwrap();
@@ -124,6 +126,11 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 27] {
         ..charge
     };
     reservation::record(pool, held, &more).await.unwrap();
+    let dead = reservation::reserve(pool, "a", Token([8; 16]), micros(1))
+        .await
+        .unwrap();
+    backdate(pool, dead.0, reservation::MIN_CLOSE_AGE * 2).await;
+    reservation::close(pool, dead, "drill").await.unwrap();
     [
         "action",
         "steward_check_in",
@@ -153,6 +160,10 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 27] {
         "model_settlement",
         "ledger_transaction",
         "model_excess",
+        "model_reservation",
+        // The settlement is written while the close's insert is still running its triggers.
+        "model_settlement",
+        "model_close",
     ]
 }
 

@@ -15,7 +15,7 @@ use books::{assert_overdraws, micros};
 use common::approval::{claim, file, intact, publish};
 use common::audit::{append, assert_sound, raw_insert, try_append};
 use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
-use common::{DAY, check_in, code, decide, migrate, run, session};
+use common::{DAY, backdate, check_in, code, decide, migrate, run, session};
 use geekofio_audit::{Anchor, Outcome};
 use geekofio_gateway::Decision;
 use geekofio_store::action::{self, ActionError, Begun, Caller, Key, State};
@@ -470,6 +470,17 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
             .await
             .unwrap();
     }
+    let spending = ledger::spending(gateway).await.unwrap();
+    assert_eq!(spending.spent_micros, 50);
+
+    let dead = reservation::reserve(gateway, &boss_text, Token([3; 16]), micros(10))
+        .await
+        .unwrap();
+    backdate(owner, dead.0, reservation::MIN_CLOSE_AGE * 2).await;
+    assert_eq!(reservation::outstanding(steward, 1).await.unwrap().count, 1);
+    let found = reservation::find(steward, dead).await.unwrap().unwrap();
+    assert!(!found.settled);
+    reservation::close(steward, dead, "drill").await.unwrap();
     let spending = ledger::spending(gateway).await.unwrap();
     assert_eq!(spending.spent_micros, 50);
     let more = Charge {
