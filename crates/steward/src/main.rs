@@ -53,9 +53,18 @@ fn columns() -> Option<u16> {
         .or_else(|| width_of(File::open("/dev/tty").ok()?))
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    start(program)
+}
+
+/// What is in place before anything else runs.
+fn start(program: impl FnOnce() -> ExitCode) -> ExitCode {
     exit_on_panic();
+    program()
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn program() -> ExitCode {
     let url = std::env::var_os(geekofio_steward::URL_VARIABLE);
     let setup = Setup {
         columns: columns(),
@@ -78,8 +87,7 @@ mod tests {
     fn a_panic_tells_where_and_not_what() {
         const CHILD: &str = "GEEKOFIO_STEWARD_PANIC_TEST";
         if std::env::var_os(CHILD).is_some() {
-            exit_on_panic();
-            panic!("stored text");
+            let _ = start(|| panic!("stored text"));
         }
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::a_panic_tells_where_and_not_what"])
