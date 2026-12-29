@@ -30,7 +30,7 @@ pub(crate) struct Report<'a> {
     pub(crate) stopping: bool,
     /// What goes to standard error beside a command that did not fail.
     pub(crate) notes: String,
-    /// The terminal's width, or none when the output is not a terminal.
+    /// The terminal's width, or none when there is no terminal.
     columns: Option<u16>,
 }
 

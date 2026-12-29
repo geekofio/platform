@@ -5,7 +5,7 @@ mod common;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 use common::store::approval::{AS_GATEWAY, context, file, publish};
@@ -83,8 +83,16 @@ fn a_database_out_of_reach_exits_3() {
     assert!(err.contains("could not connect"), "{err}");
 }
 
-/// Runs the program with a terminal this wide as its output, and returns what it showed.
-fn on_a_terminal(url: &str, columns: u16, line: &[&str]) -> (i32, String) {
+/// Which of the program's streams is the terminal. The other is a pipe or nothing.
+#[derive(Clone, Copy)]
+enum Stream {
+    Output,
+    Errors,
+}
+
+/// Runs the program with a terminal this wide as one of its streams, and returns what it
+/// printed to standard output.
+fn on_a_terminal(url: &str, columns: u16, stream: Stream, line: &[&str]) -> (i32, String) {
     let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
     grantpt(&controller).unwrap();
     unlockpt(&controller).unwrap();
@@ -101,18 +109,23 @@ fn on_a_terminal(url: &str, columns: u16, line: &[&str]) -> (i32, String) {
         ws_ypixel: 0,
     };
     tcsetwinsize(&terminal, size).unwrap();
-    let mut controller = std::fs::File::from(controller);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"))
-        .args(line)
-        .env(URL_VARIABLE, url)
-        .stdout(terminal)
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"));
+    command.args(line).env(URL_VARIABLE, url);
+    match stream {
+        Stream::Output => command.stdout(terminal).stderr(Stdio::null()),
+        Stream::Errors => command.stdout(Stdio::piped()).stderr(terminal),
+    };
+    let mut child = command.spawn().unwrap();
+    // It holds the terminal open.
+    drop(command);
+    let mut source: Box<dyn Read + Send> = match child.stdout.take() {
+        Some(pipe) => Box::new(pipe),
+        None => Box::new(std::fs::File::from(controller)),
+    };
     let reader = std::thread::spawn(move || {
         let mut shown = Vec::new();
-        // Reading fails once the program has gone, which ends what there is to read.
-        let _ = controller.read_to_end(&mut shown);
+        // Reading a terminal fails once the program has gone, which ends what there is.
+        let _ = source.read_to_end(&mut shown);
         String::from_utf8(shown).unwrap().replace('\r', "")
     });
     let code = child.wait().unwrap().code().unwrap();
@@ -138,11 +151,15 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
     };
 
     for (columns, expected) in [(50, 50), (120, 78), (0, 78)] {
-        let (code, shown) = on_a_terminal(&url, columns, &line);
-        assert_eq!((code, longest(&shown)), (0, expected), "{shown}");
+        for stream in [Stream::Output, Stream::Errors] {
+            let (code, shown) = on_a_terminal(&url, columns, stream, &line);
+            assert_eq!((code, longest(&shown)), (0, expected), "{shown}");
+        }
     }
-    let (code, shown) = on_a_terminal(&url, 39, &line);
-    assert_eq!((code, shown.as_str()), (1, ""));
+    for stream in [Stream::Output, Stream::Errors] {
+        let (code, shown) = on_a_terminal(&url, 39, stream, &line);
+        assert_eq!((code, shown.as_str()), (1, ""));
+    }
     // With the request's own digest, so that the width is all that stands in the way.
     let (_, shown, _) = binary(Some(&url), &line);
     let digest = value(&shown, "  digest    ");
@@ -152,12 +169,12 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
         &["refuse", &id, "--digest", digest],
     ] {
         assert_eq!(
-            on_a_terminal(&url, 39, line),
+            on_a_terminal(&url, 39, Stream::Output, line),
             (1, String::new()),
             "{line:?}"
         );
     }
-    // A pipe has no width.
+    // With no terminal at all the width is fixed. Where the tests have one, it is taken.
     let (_, out, _) = binary(Some(&url), &line);
     assert_eq!(longest(&out), 78, "{out}");
 }

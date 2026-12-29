@@ -63,7 +63,7 @@ pub struct Setup {
     /// Runs on each connection ahead of the role check.
     #[doc(hidden)]
     pub assume: &'static str,
-    /// The terminal's width, or none when the output is not a terminal.
+    /// The terminal's width, or none when there is no terminal.
     pub columns: Option<u16>,
     /// The longest connecting and checking the role may take.
     pub connect_timeout: Duration,

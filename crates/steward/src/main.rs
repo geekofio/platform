@@ -14,15 +14,24 @@
     )
 )]
 
+use std::fs::File;
 use std::io::{Write, stderr, stdout};
+use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 use geekofio_steward::Setup;
 
-/// The width of the terminal the output goes to, if it goes to one.
-fn columns() -> Option<u16> {
-    let size = rustix::termios::tcgetwinsize(stdout()).ok()?;
+fn width_of(file: impl AsFd) -> Option<u16> {
+    let size = rustix::termios::tcgetwinsize(file).ok()?;
     Some(size.ws_col).filter(|&columns| columns > 0)
+}
+
+/// The width of the terminal the output is read on. A pipe can end in a pager, so without a
+/// terminal on standard output it is that of standard error or the controlling terminal.
+fn columns() -> Option<u16> {
+    width_of(stdout())
+        .or_else(|| width_of(stderr()))
+        .or_else(|| width_of(File::open("/dev/tty").ok()?))
 }
 
 #[tokio::main(flavor = "current_thread")]
