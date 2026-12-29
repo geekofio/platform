@@ -166,6 +166,41 @@ pub async fn until(mut ready: impl AsyncFnMut() -> bool) {
     panic!("it did not happen");
 }
 
+/// From here on no settlement is taken, as while a database fails over.
+pub async fn stop_writes(owner: &PgPool) {
+    run(
+        owner,
+        "revoke insert on geekofio.model_settlement from geekofio_gateway",
+    )
+    .await;
+}
+
+pub async fn allow_writes(owner: &PgPool) {
+    run(
+        owner,
+        "grant insert (reservation_id, amount_micros, model, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+             on geekofio.model_settlement to geekofio_gateway",
+    )
+    .await;
+}
+
+/// Settles every open reservation at nothing, as the database's owner can by hand.
+pub async fn release_by_hand(owner: &PgPool) {
+    run(
+        owner,
+        "insert into geekofio.model_settlement (reservation_id, amount_micros)
+         select r.id, 0 from geekofio.model_reservation r
+          where not exists (select from geekofio.model_settlement s where s.reservation_id = r.id)",
+    )
+    .await;
+}
+
+/// The amount of each cost in the ledger, summed.
+pub async fn recorded(owner: &PgPool) -> i64 {
+    charges(owner).await.1.iter().sum()
+}
+
 /// Holds the month's total, so that no settlement can be written.
 pub async fn hold_total(owner: &PgPool) -> Transaction<'static, Postgres> {
     let mut held = owner.begin().await.unwrap();

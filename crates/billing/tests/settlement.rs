@@ -1,4 +1,5 @@
-//! A caller that leaves is still charged, and a charge that cannot be written stays held.
+//! A caller that leaves is still charged, and every write is waited for no longer than the
+//! patience given.
 
 mod common;
 
@@ -6,14 +7,12 @@ use std::time::{Duration, Instant};
 
 use common::model::{Answer, Server, reply, usage};
 use common::*;
-use geekofio_billing::{Billing, Record, Refusal, Shortfall};
+use geekofio_billing::{Billing, Record, Refusal, Unwritten};
 use geekofio_store::reservation::{self, Settled};
 use sqlx::PgPool;
 
 const AFTER: Duration = Duration::from_millis(800);
 const LEAVES: Duration = Duration::from_millis(300);
-/// A role that can write nothing of the ledger's.
-const NO_WRITES: &str = "set role pg_monitor";
 
 fn slow(input: i64) -> Answer {
     Answer::ok(&reply(MODEL, usage(input, 2))).after(AFTER)
@@ -102,7 +101,7 @@ async fn a_slow_write_is_not_waited_for_past_its_patience(pool: PgPool) {
     assert!(started.elapsed() < Duration::from_secs(4));
     held.rollback().await.unwrap();
     until(async || open(&pool).await == 0).await;
-    assert_eq!(billing.shortfall(), Shortfall::default());
+    assert_eq!(billing.unwritten(), Unwritten::default());
 }
 
 /// One try ends at the lock timeout of five seconds, and another is made.
@@ -126,91 +125,31 @@ async fn a_write_that_times_out_is_tried_again(pool: PgPool) {
     assert_eq!(charges(&pool).await, (vec![2], vec![2]));
 }
 
+/// Settled by hand at nothing while the call was in flight, and billed within what was held.
 #[sqlx::test(migrations = false)]
-async fn a_write_that_fails_leaves_the_reservation_open_and_counted(pool: PgPool) {
-    prepare(&pool).await;
-    let server = Server::start().await;
-    let billing = billing_with(&pool, &server, NO_WRITES, PATIENCE).await;
-    let bound = bound(&server);
-    server.answer(slow(10));
-    server.answer(slow(10));
-
-    let answer = billing.ask(&uid("worker"), ask_for()).await.unwrap();
-    assert_eq!(answer.record, Record::Unconfirmed);
-    leave(&billing).await;
-    // The callback's own write fails too.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
-    assert_eq!(open(&pool).await, 2);
-    assert_eq!(spent(&pool).await, 2 * bound);
-    assert_eq!(charges(&pool).await, (vec![], vec![]));
-    // The reservations cover what was charged, so the ledger is not short.
-    assert_eq!(billing.shortfall(), Shortfall::default());
-    billing.ask(&uid("worker"), ask_for()).await.unwrap();
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_charge_above_its_reservation_that_is_not_written_stops_every_call(pool: PgPool) {
-    prepare(&pool).await;
-    let server = Server::start().await;
-    let billing = billing_with(&pool, &server, NO_WRITES, PATIENCE).await;
-    let bound = u64::try_from(bound(&server)).unwrap();
-    server.answer(Answer::ok(&reply(MODEL, usage(10_000_000, 2))));
-
-    let answer = billing.ask(&uid("worker"), ask_for()).await.unwrap();
-
-    let short = Shortfall {
-        calls: 1,
-        micro_usd: answer.charged_micro_usd - bound,
-    };
-    assert_eq!(billing.shortfall(), short);
-    let why = billing.ask(&uid("boss"), ask_for()).await.unwrap_err();
-    assert!(matches!(why, Refusal::LedgerShort), "{why:?}");
-    assert_eq!(server.messages().len(), 1);
-}
-
-/// Someone else closed the reservation, so what this call cost is not in the ledger.
-#[sqlx::test(migrations = false)]
-async fn a_reservation_settled_elsewhere_is_not_taken_as_written(pool: PgPool) {
+async fn a_call_released_by_hand_in_flight_is_still_charged(pool: PgPool) {
     prepare(&pool).await;
     let server = Server::start().await;
     let billing = billing(&pool, &server).await;
+    let bound = bound(&server);
     server.answer(slow(10));
     let worker = uid("worker");
 
     let closing = async {
         until(async || !server.messages().is_empty()).await;
-        run(
-            &pool,
-            "insert into geekofio.model_settlement (reservation_id, amount_micros)
-             select id, 0 from geekofio.model_reservation",
-        )
-        .await;
+        release_by_hand(&pool).await;
     };
     let (answer, ()) = tokio::join!(billing.ask(&worker, ask_for()), closing);
 
-    assert_eq!(answer.unwrap().record, Record::Unconfirmed);
-}
-
-/// A new process sees what the old one left held.
-#[sqlx::test(migrations = false)]
-async fn what_was_left_open_is_counted_after_a_restart(pool: PgPool) {
-    prepare(&pool).await;
-    let server = Server::start().await;
-    let bound = bound(&server);
-    cap(&pool, bound + bound / 2).await;
-    let first = billing_with(&pool, &server, NO_WRITES, PATIENCE).await;
-    server.answer(Answer::hang_up());
-    first.ask(&uid("worker"), ask_for()).await.unwrap_err();
-    drop(first);
-
-    let second = billing(&pool, &server).await;
-    let why = second.ask(&uid("boss"), ask_for()).await.unwrap_err();
-
+    let answer = answer.unwrap();
+    assert_eq!(answer.record, Record::Settled(Settled::default()));
+    assert_eq!(recorded(&pool).await, 2);
+    assert_eq!(spent(&pool).await, 2);
+    // What is now spent leaves one millionth too little for the next call.
+    cap(&pool, bound + 1).await;
+    let why = billing.ask(&worker, ask_for()).await.unwrap_err();
     assert!(matches!(why, Refusal::NoRoomUnderCap), "{why:?}");
     assert_eq!(server.messages().len(), 1);
-    assert_eq!(open(&pool).await, 1);
-    assert_eq!(spent(&pool).await, bound);
 }
 
 /// A subscriber that panics takes the callback down, and the client counts the charge lost.
@@ -219,7 +158,6 @@ struct Broken;
 impl tracing::Subscriber for Broken {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         metadata.target().starts_with("geekofio_billing")
-            && metadata.fields().field("above_reservation").is_none()
             && *metadata.level() == tracing::Level::ERROR
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -238,14 +176,16 @@ impl tracing::Subscriber for Broken {
 async fn a_charge_the_client_counts_lost_stops_every_call(pool: PgPool) {
     prepare(&pool).await;
     let server = Server::start().await;
-    let billing = billing_with(&pool, &server, NO_WRITES, PATIENCE).await;
+    // With no patience the callback logs that it has not heard, and the subscriber panics.
+    let billing = billing_with(&pool, &server, AS_GATEWAY, Duration::ZERO).await;
     server.answer(slow(10));
     let _broken = tracing::subscriber::set_default(Broken);
 
     leave(&billing).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    until(async || open(&pool).await == 0).await;
+    until(async || billing.unwritten() == Unwritten::default()).await;
     let why = billing.ask(&uid("worker"), ask_for()).await.unwrap_err();
 
     assert!(matches!(why, Refusal::LedgerShort), "{why:?}");
-    assert_eq!(billing.shortfall(), Shortfall::default());
+    assert_eq!(server.messages().len(), 1);
 }

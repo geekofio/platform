@@ -1,17 +1,22 @@
-//! One thread, with a runtime and a database connection of its own, writes every settlement.
-//! A settlement handed to it is written whether or not anyone is left to hear of it, and a
-//! callback that has no runtime, or is running one down, can wait for it.
+//! One thread, with a runtime and a database connection of its own, writes what every call was
+//! billed. A charge handed to it is tried until the ledger takes it, whether or not anyone is
+//! left to hear of it, and a callback that has no runtime, or is running one down, can wait.
 
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use geekofio_store::reservation::{self, Charge, ReservationError, ReservationId, Settled};
+use geekofio_store::reservation::{self, Charge, ReservationId, Settled};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
-/// The tries at one settlement, and the pause before each further one.
-const PAUSES: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(500)];
+const FIRST_PAUSE: Duration = Duration::from_millis(100);
+/// The pause doubles after each failed try, up to this.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 /// The longest one try may take, past which the connection is taken to be stuck.
 const ATTEMPT: Duration = Duration::from_secs(20);
 
@@ -20,7 +25,10 @@ pub struct Settlement {
     /// What each new connection does first. The thread keeps one connection.
     pub pool: PgPoolOptions,
     pub connect: PgConnectOptions,
-    /// How long a caller, or the callback of one that left, waits to hear of the write.
+    /// How long a caller, or the callback of one that left, waits to hear of the write. The
+    /// callback blocks the runtime thread it is on for that long. On a current-thread runtime
+    /// nothing else runs meanwhile, so a write that waits for a lock held by work on that
+    /// runtime times out. It is tried again once the callback has returned.
     pub patience: Duration,
 }
 
@@ -32,38 +40,100 @@ pub enum StartError {
     Database(#[source] sqlx::Error),
 }
 
-/// Whether a charge is known to be in the ledger.
+/// Whether the ledger is known to hold a call's charge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record {
+    /// It holds at least the charge.
     Settled(Settled),
-    /// Not known to be written. The reservation counts as spent until it is.
+    /// Not yet. It is still being tried, and the reservation counts as spent until it is.
     Unconfirmed,
 }
 
-/// Charges above their reservation that could not be written. The ledger is short by
-/// `micro_usd`, the part above the reservations.
+/// Charges not yet written: every one above its reservation, and every other that has failed
+/// a try. While there is any, nothing more is sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Shortfall {
+pub struct Unwritten {
     pub calls: u64,
-    pub micro_usd: u64,
+    /// The part of them above their reservations, which no open reservation counts.
+    pub above_reservation_micro_usd: u64,
 }
 
 struct Job {
     id: ReservationId,
     reserved: u64,
     charge: Charge,
-    done: Box<dyn FnOnce(Record) + Send>,
+    counted: bool,
+    done: Box<dyn FnOnce(Settled) + Send>,
+}
+
+impl Job {
+    fn charged(&self) -> u64 {
+        u64::try_from(self.charge.micro_usd).unwrap_or(0)
+    }
+
+    fn above(&self) -> u64 {
+        self.charged().saturating_sub(self.reserved)
+    }
+}
+
+#[derive(Default)]
+struct Tally(Mutex<Unwritten>);
+
+impl Tally {
+    fn read(&self) -> MutexGuard<'_, Unwritten> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn count(&self, job: &mut Job) {
+        if job.counted {
+            return;
+        }
+        job.counted = true;
+        let mut held = self.read();
+        held.calls = held.calls.saturating_add(1);
+        held.above_reservation_micro_usd =
+            held.above_reservation_micro_usd.saturating_add(job.above());
+    }
+
+    fn clear(&self, job: &Job) {
+        if !job.counted {
+            return;
+        }
+        let mut held = self.read();
+        held.calls = held.calls.saturating_sub(1);
+        held.above_reservation_micro_usd =
+            held.above_reservation_micro_usd.saturating_sub(job.above());
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Settler {
     jobs: mpsc::Sender<Job>,
-    short: Arc<Mutex<Shortfall>>,
+    tally: Arc<Tally>,
     patience: Duration,
 }
 
+/// The thread, which ends once every [`Settler`] is dropped and nothing is left to write.
+pub(crate) struct Writer {
+    finished: oneshot::Receiver<()>,
+    thread: JoinHandle<()>,
+    tally: Arc<Tally>,
+}
+
+impl Writer {
+    /// Waits up to `limit` for the thread to end, and says what is unwritten if it does not.
+    pub(crate) async fn join(self, limit: Duration) -> Result<(), Unwritten> {
+        let finished = tokio::time::timeout(limit, self.finished).await;
+        if matches!(finished, Ok(Ok(()))) && self.thread.join().is_ok() {
+            Ok(())
+        } else {
+            Err(*self.tally.read())
+        }
+    }
+}
+
 impl Settler {
-    pub(crate) async fn start(settlement: Settlement) -> Result<Self, StartError> {
+    pub(crate) async fn start(settlement: Settlement) -> Result<(Self, Writer), StartError> {
         let Settlement {
             pool,
             connect,
@@ -71,22 +141,32 @@ impl Settler {
         } = settlement;
         let (jobs, taken) = mpsc::channel();
         let (ready, started) = oneshot::channel();
-        let short = Arc::new(Mutex::new(Shortfall::default()));
-        let lost = short.clone();
-        std::thread::Builder::new()
+        let (finish, finished) = oneshot::channel();
+        let tally = Arc::new(Tally::default());
+        let kept = tally.clone();
+        let thread = std::thread::Builder::new()
             .name("settlement".to_owned())
-            .spawn(move || run(pool.max_connections(1), connect, taken, ready, &lost))
+            .spawn(move || {
+                run(pool.max_connections(1), connect, &taken, ready, &kept);
+                let _ = finish.send(());
+            })
             .map_err(|_| StartError::Thread)?;
         started.await.map_err(|_| StartError::Thread)??;
-        Ok(Self {
+        let writer = Writer {
+            finished,
+            thread,
+            tally: tally.clone(),
+        };
+        let settler = Self {
             jobs,
-            short,
+            tally,
             patience,
-        })
+        };
+        Ok((settler, writer))
     }
 
-    pub(crate) fn shortfall(&self) -> Shortfall {
-        *self.short.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn unwritten(&self) -> Unwritten {
+        *self.tally.read()
     }
 
     /// Hands the charge over at once and waits for it to be written.
@@ -97,74 +177,109 @@ impl Settler {
         charge: Charge,
     ) -> impl Future<Output = Record> + use<> {
         let (heard, written) = oneshot::channel();
-        self.hand_over(Job {
-            id,
-            reserved,
-            charge,
-            done: Box::new(move |record| {
-                // Nobody is left to hear it if the caller has gone.
-                let _ = heard.send(record);
-            }),
+        self.hand_over(id, reserved, charge, move |settled| {
+            // Nobody is left to hear it if the caller has gone.
+            let _ = heard.send(settled);
         });
         let patience = self.patience;
         async move {
-            let answer = tokio::time::timeout(patience, written).await;
-            answer
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(Record::Unconfirmed)
+            match tokio::time::timeout(patience, written).await {
+                Ok(Ok(settled)) => Record::Settled(settled),
+                _ => Record::Unconfirmed,
+            }
         }
     }
 
     /// `settle` for a thread that may have no runtime.
     pub(crate) fn settle_blocking(&self, id: ReservationId, reserved: u64, charge: Charge) {
         let (heard, written) = mpsc::sync_channel(1);
-        self.hand_over(Job {
-            id,
-            reserved,
-            charge,
-            done: Box::new(move |record| {
-                let _ = heard.send(record);
-            }),
+        self.hand_over(id, reserved, charge, move |settled| {
+            let _ = heard.send(settled);
         });
-        if !matches!(written.recv_timeout(self.patience), Ok(Record::Settled(_))) {
+        if written.recv_timeout(self.patience).is_err() {
             tracing::error!(
                 reservation = id.0,
-                "an abandoned call's settlement is not confirmed, and its reservation may stay open"
+                "an abandoned call's settlement is not confirmed yet"
             );
         }
     }
 
-    fn hand_over(&self, job: Job) {
-        if let Err(mpsc::SendError(job)) = self.jobs.send(job) {
-            lose(&self.short, &job);
-            (job.done)(Record::Unconfirmed);
+    fn hand_over(
+        &self,
+        id: ReservationId,
+        reserved: u64,
+        charge: Charge,
+        done: impl FnOnce(Settled) + Send + 'static,
+    ) {
+        let mut job = Job {
+            id,
+            reserved,
+            charge,
+            counted: false,
+            done: Box::new(done),
+        };
+        if job.above() > 0 {
+            self.tally.count(&mut job);
+        }
+        if let Err(mpsc::SendError(mut job)) = self.jobs.send(job) {
+            if job.charged() > 0 {
+                self.tally.count(&mut job);
+            }
+            tracing::error!(
+                reservation = job.id.0,
+                micro_usd = job.charge.micro_usd,
+                "the settlement thread is gone, and a charge is not written"
+            );
         }
     }
 }
 
-fn lose(short: &Mutex<Shortfall>, job: &Job) {
-    let charged = u64::try_from(job.charge.micro_usd).unwrap_or(0);
-    let above = charged.saturating_sub(job.reserved);
-    tracing::error!(
-        reservation = job.id.0,
-        micro_usd = charged,
-        above_reservation = above,
-        "a settlement was not written"
-    );
-    if above > 0 {
-        let mut short = short.lock().unwrap_or_else(PoisonError::into_inner);
-        short.calls = short.calls.saturating_add(1);
-        short.micro_usd = short.micro_usd.saturating_add(above);
+struct Waiting {
+    job: Job,
+    due: Instant,
+    pause: Duration,
+}
+
+struct Ledger<'a> {
+    runtime: Runtime,
+    pool: PgPool,
+    tally: &'a Tally,
+}
+
+impl Ledger<'_> {
+    /// Tries one job, and keeps it for later if the ledger did not take it.
+    fn attempt(&self, mut job: Job, pause: Duration, waiting: &mut Vec<Waiting>) {
+        let written = catch_unwind(AssertUnwindSafe(|| {
+            self.runtime
+                .block_on(write(&self.pool, job.id, &job.charge))
+        }));
+        if let Ok(Some(settled)) = written {
+            self.tally.clear(&job);
+            (job.done)(settled);
+            return;
+        }
+        if job.charged() > 0 {
+            self.tally.count(&mut job);
+        }
+        tracing::warn!(
+            reservation = job.id.0,
+            micro_usd = job.charge.micro_usd,
+            "a charge is not written, and will be tried again"
+        );
+        waiting.push(Waiting {
+            job,
+            due: Instant::now() + pause,
+            pause: pause.saturating_mul(2).min(LONGEST_PAUSE),
+        });
     }
 }
 
 fn run(
     options: PgPoolOptions,
     connect: PgConnectOptions,
-    jobs: mpsc::Receiver<Job>,
+    jobs: &mpsc::Receiver<Job>,
     ready: oneshot::Sender<Result<(), StartError>>,
-    short: &Mutex<Shortfall>,
+    tally: &Tally,
 ) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -181,40 +296,53 @@ fn run(
         }
     };
     drop(ready.send(Ok(())));
-    for job in jobs {
-        let record = runtime.block_on(write(&pool, job.id, &job.charge));
-        if record == Record::Unconfirmed {
-            lose(short, &job);
+    let ledger = Ledger {
+        runtime,
+        pool,
+        tally,
+    };
+    let mut waiting: Vec<Waiting> = Vec::new();
+    let mut open = true;
+    while open || !waiting.is_empty() {
+        let next = waiting.iter().map(|one| one.due).min();
+        let wait = next.map(|due| due.saturating_duration_since(Instant::now()));
+        let taken = match wait {
+            Some(wait) if open => jobs.recv_timeout(wait),
+            Some(wait) => {
+                std::thread::sleep(wait);
+                Err(RecvTimeoutError::Timeout)
+            }
+            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match taken {
+            Ok(job) => ledger.attempt(job, FIRST_PAUSE, &mut waiting),
+            Err(RecvTimeoutError::Disconnected) => open = false,
+            Err(RecvTimeoutError::Timeout) => {}
         }
-        (job.done)(record);
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|one| one.due <= now);
+        waiting = later;
+        for one in due {
+            ledger.attempt(one.job, one.pause, &mut waiting);
+        }
     }
 }
 
-async fn write(pool: &PgPool, id: ReservationId, charge: &Charge) -> Record {
-    let mut pauses = PAUSES.into_iter();
-    let mut tried = false;
-    loop {
-        let settling = reservation::settle(pool, id, charge);
-        match tokio::time::timeout(ATTEMPT, settling).await {
-            Ok(Ok(settled)) => {
-                flag(id, charge, settled);
-                return Record::Settled(settled);
-            }
-            // Only this thread settles, so an earlier try committed and its answer was lost.
-            Ok(Err(ReservationError::AlreadySettled)) if tried => {
-                return Record::Settled(Settled::default());
-            }
-            Ok(Err(ReservationError::AlreadySettled | ReservationError::Unknown)) => {
-                return Record::Unconfirmed;
-            }
-            Ok(Err(error)) => tracing::warn!(reservation = id.0, %error, "a settlement failed"),
-            Err(_) => tracing::warn!(reservation = id.0, "a settlement timed out"),
+async fn write(pool: &PgPool, id: ReservationId, charge: &Charge) -> Option<Settled> {
+    let writing = reservation::record(pool, id, charge);
+    match tokio::time::timeout(ATTEMPT, writing).await {
+        Ok(Ok(settled)) => {
+            flag(id, charge, settled);
+            Some(settled)
         }
-        let Some(pause) = pauses.next() else {
-            return Record::Unconfirmed;
-        };
-        tried = true;
-        tokio::time::sleep(pause).await;
+        Ok(Err(error)) => {
+            tracing::warn!(reservation = id.0, %error, "a settlement failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(reservation = id.0, "a settlement timed out");
+            None
+        }
     }
 }
 
@@ -228,5 +356,59 @@ fn flag(id: ReservationId, charge: &Charge, settled: Settled) {
             over_balance = settled.over_balance,
             "a model call cost more than the room held for it"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A settler whose thread has ended, so that nothing takes its jobs.
+    fn dead() -> Settler {
+        let (jobs, taken) = mpsc::channel();
+        drop(taken);
+        Settler {
+            jobs,
+            tally: Arc::default(),
+            patience: Duration::from_secs(60),
+        }
+    }
+
+    fn charge(micro_usd: i64) -> Charge {
+        Charge {
+            micro_usd,
+            model: None,
+            tokens: None,
+        }
+    }
+
+    #[test]
+    fn a_charge_nothing_can_take_is_counted_as_unwritten() {
+        let settler = dead();
+        let started = Instant::now();
+
+        settler.settle_blocking(ReservationId(1), 10, charge(25));
+        settler.settle_blocking(ReservationId(2), 10, charge(4));
+        // A release owes nothing.
+        settler.settle_blocking(ReservationId(3), 10, charge(0));
+
+        let unwritten = Unwritten {
+            calls: 2,
+            above_reservation_micro_usd: 15,
+        };
+        assert_eq!(settler.unwritten(), unwritten);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_caller_hears_at_once_that_nothing_will_write() {
+        let settler = dead();
+        let started = Instant::now();
+
+        let record = settler.settle(ReservationId(1), 10, charge(25)).await;
+
+        assert_eq!(record, Record::Unconfirmed);
+        assert_eq!(settler.unwritten().calls, 1);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

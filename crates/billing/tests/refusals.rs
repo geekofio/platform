@@ -1,4 +1,5 @@
-//! Every way to be turned down sends nothing and leaves nothing held.
+//! Every way to be turned down sends nothing. It leaves nothing held either, unless the
+//! answer to the reservation was lost, or the release after a late refusal was not written.
 
 mod common;
 
@@ -177,6 +178,89 @@ async fn a_held_total_or_registry_is_busy(pool: PgPool) {
     assert!(matches!(why, Refusal::Busy), "{why:?}");
     held.rollback().await.unwrap();
     assert_untouched(&pool, &server).await;
+}
+
+/// Replaces the built-in clock in this test's own database with a table the test sets.
+const CLOCK: &str = "
+    create table public.fake_clock (at timestamptz not null);
+    insert into public.fake_clock values (pg_catalog.now() + interval '1 minute');
+    grant select on public.fake_clock to public;
+    alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
+    create function pg_catalog.clock_timestamp() returns timestamptz
+      language sql as $$ select at from public.fake_clock $$
+";
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_refuses_from_the_instant_it_expires(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    run(&pool, CLOCK).await;
+    run(
+        &pool,
+        "insert into geekofio.steward_check_in (expires_at) select at from public.fake_clock",
+    )
+    .await;
+
+    let why = refused(&billing, "worker", ask_for()).await;
+
+    assert!(matches!(why, Refusal::LeaseNotCurrent), "{why:?}");
+    assert_untouched(&pool, &server).await;
+}
+
+/// Asks, and does `meanwhile` while the reservation waits for the month's total.
+async fn overtaken(pool: &PgPool, billing: &Billing, meanwhile: impl AsyncFnOnce()) -> Refusal {
+    let held = hold_total(pool).await;
+    let changing = async {
+        until(async || {
+            sqlx::query_scalar(
+                "select exists (select from pg_stat_activity
+                  where datname = current_database() and wait_event_type = 'Lock')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        })
+        .await;
+        meanwhile().await;
+        held.rollback().await.unwrap();
+    };
+    let (why, ()) = tokio::join!(refused(billing, "worker", ask_for()), changing);
+    why
+}
+
+/// Nothing is sent, and the reservation that was made is released.
+async fn assert_released(pool: &PgPool, server: &Server) {
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(pool).await, 1);
+    assert_eq!(charges(pool).await, (vec![0], vec![]));
+    assert_eq!(spent(pool).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_that_lapses_while_the_reservation_waits_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+
+    let why = overtaken(&pool, &billing, async || {
+        lease::check_in(&pool, Duration::from_micros(1))
+            .await
+            .unwrap();
+    })
+    .await;
+
+    assert!(matches!(why, Refusal::LeaseNotCurrent), "{why:?}");
+    assert_released(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_retired_while_the_reservation_waits_refuses(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+
+    let why = overtaken(&pool, &billing, async || {
+        agents::retire(&pool, &uid("lead")).await.unwrap();
+    })
+    .await;
+
+    assert!(matches!(why, Refusal::AgentNotActive(_)), "{why:?}");
+    assert_released(&pool, &server).await;
 }
 
 #[sqlx::test(migrations = false)]

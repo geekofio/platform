@@ -20,6 +20,8 @@
 mod refusal;
 mod settler;
 
+use std::time::Duration;
+
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_model::{Abandoned, Client, ModelError, Recorded, Reply, Request};
 use geekofio_store::lease::{self, LeaseReading};
@@ -28,10 +30,10 @@ use geekofio_store::reservation::{self, Charge, Token, Tokens};
 use geekofio_store::{StoreError, agents};
 use sqlx::PgPool;
 
-use settler::Settler;
+use settler::{Settler, Writer};
 
 pub use refusal::Refusal;
-pub use settler::{Record, Settlement, Shortfall, StartError};
+pub use settler::{Record, Settlement, StartError, Unwritten};
 
 /// A reply and what it cost.
 ///
@@ -50,6 +52,7 @@ pub struct Billing {
     pool: PgPool,
     client: Client,
     settler: Settler,
+    writer: Writer,
 }
 
 impl Billing {
@@ -60,27 +63,47 @@ impl Billing {
         settlement: Settlement,
         client: Client,
     ) -> Result<Self, StartError> {
-        let settler = Settler::start(settlement).await?;
+        let (settler, writer) = Settler::start(settlement).await?;
         Ok(Self {
             pool,
             client,
             settler,
+            writer,
         })
     }
 
-    /// What settlements above their reservation failed to record since the start. While there
-    /// is any, every call is refused.
-    pub fn shortfall(&self) -> Shortfall {
-        self.settler.shortfall()
+    /// The charges not yet written. While there is any, every call is refused.
+    pub fn unwritten(&self) -> Unwritten {
+        self.settler.unwritten()
+    }
+
+    /// Takes no more calls, waits up to `within` for the calls still in flight and for every
+    /// charge to be written, and ends the settlement thread.
+    ///
+    /// On an error the thread is still trying, for as long as the process lives. The counts are
+    /// what is known to be unwritten, without the calls still in flight.
+    pub async fn shutdown(self, within: Duration) -> Result<(), Unwritten> {
+        let Self {
+            client,
+            settler,
+            writer,
+            ..
+        } = self;
+        // Calls in flight hold settlers of their own, and the thread ends after the last.
+        drop(client);
+        drop(settler);
+        writer.join(within).await
     }
 
     /// Reserves the most `request` can cost, sends it, and charges what it did cost. Nothing is
     /// sent unless the reservation is on disk.
     ///
     /// Dropped part way, it still charges the call, or leaves the reservation open, which counts
-    /// as spent. The lease is not read again after the call: the money is spent either way.
+    /// as spent. A reservation whose answer is lost on the way back is left open for a call
+    /// that was never sent. The lease is not read after the call: the money is spent either
+    /// way.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
-        if self.shortfall().calls > 0 || self.client.unrecorded().calls > 0 {
+        if self.unwritten().calls > 0 || self.client.unrecorded().calls > 0 {
             return Err(Refusal::LedgerShort);
         }
         self.current(agent).await?;
@@ -91,8 +114,28 @@ impl Billing {
             .ok_or(Refusal::NoRoomUnderCap)?;
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(|error| Refusal::Unavailable(error.to_string()))?;
-        let agent = agent.to_string();
-        let id = reservation::reserve(&self.pool, &agent, Token(token), amount).await?;
+        let name = agent.to_string();
+        let id = reservation::reserve(&self.pool, &name, Token(token), amount)
+            .await
+            .inspect_err(|error| {
+                // With the answer lost, the reservation may be there. This is how to find it.
+                tracing::warn!(
+                    agent = %name,
+                    token = %format_args!("{:032x}", u128::from_be_bytes(token)),
+                    %error,
+                    "a reservation was refused or not confirmed"
+                );
+            })?;
+        // The waits for a connection and for the month's total can be long.
+        if let Err(refusal) = self.current(agent).await {
+            let nothing = Charge {
+                micro_usd: 0,
+                model: None,
+                tokens: None,
+            };
+            self.settler.settle(id, bound, nothing).await;
+            return Err(refusal);
+        }
 
         let settler = self.settler.clone();
         let on_abandoned = move |call: Abandoned| {

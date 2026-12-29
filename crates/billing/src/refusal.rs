@@ -27,7 +27,7 @@ pub enum Refusal {
     Busy,
     #[error("the records could not be read or written: {0}")]
     Unavailable(String),
-    #[error("an earlier call's cost could not be recorded, so the ledger is short")]
+    #[error("an earlier call's cost is not in the ledger yet, so nothing more is sent")]
     LedgerShort,
     /// The request was reserved for, and the call gave no usable reply.
     #[error("the model call failed, charged {charged_micro_usd}: {error}")]
