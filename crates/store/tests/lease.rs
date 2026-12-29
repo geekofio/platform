@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::{DAY, LAPSED, check_in, code, decide, migrate, near, reading_code, run, session};
 use geekofio_gateway::Decision;
 use geekofio_store::StoreError;
-use geekofio_store::lease::{self, LeaseReading};
+use geekofio_store::lease::{self, LeaseReading, LeaseState};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
@@ -382,4 +382,19 @@ async fn an_unreachable_database_denies(pool: PgPool) {
         reading.error
     );
     assert_refuses(&reading);
+}
+
+#[test]
+fn a_lease_is_over_at_its_expiry_and_not_before() {
+    let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+    for (now, current) in [(99, true), (100, false), (101, false)] {
+        let reading = LeaseReading {
+            now: at(now),
+            expires_at: at(100),
+            error: None,
+        };
+        let state = reading.state();
+        assert_eq!(matches!(state, LeaseState::Current), current, "{now}");
+        assert_eq!(matches!(state, LeaseState::Lapsed), !current, "{now}");
+    }
 }

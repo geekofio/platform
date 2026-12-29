@@ -139,6 +139,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lapse_names_a_stop_only_where_the_reading_holds_no_time() {
+        let (lapsed, _) = describe(&reading(101, 100)).unwrap();
+        assert_eq!(lapsed, "lapsed at 1970-01-01 00:01:40 UTC");
+        let (stopped, _) = describe(&reading(101, 0)).unwrap();
+        assert_eq!(stopped, "lapsed: no check-in since the last stop");
+    }
+
+    #[test]
     fn only_an_earlier_end_shortens_the_lease() {
         let held = reading(100, 160);
         for (seconds, expected) in [(59, true), (60, false), (61, false)] {
