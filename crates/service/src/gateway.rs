@@ -49,6 +49,9 @@ impl Gateway {
     /// - a filed request whose id the agent never gets, which the steward may still approve
     /// - an `allow` entry with no permit
     /// - a refused proposal not yet retired
+    ///
+    /// An `allow` also stays uncancelled when the `overtaken` entry cannot be written. The
+    /// log then says more was permitted than was, never less.
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
         let logged = self.decide(agent, &call, Stage::Call).await?;
         let registered = logged.registered.as_ref();
@@ -87,13 +90,19 @@ impl Gateway {
     /// agent and call. Everything is read and decided again first. A call that needs no
     /// approval is refused here: ask it with [`Gateway::call`].
     ///
-    /// The approval is used up before the permit's entry is written, so an error after that
-    /// spends it and permits nothing. Dropped part way, or cut off from the database, a
-    /// claim can leave any of these:
+    /// The approval is used up before the permit's entry is written, so an error or an
+    /// `overtaken` refusal after that spends it and permits nothing: it cannot be claimed
+    /// again. Dropped part way, or cut off from the database, a claim can leave any of
+    /// these:
+    /// - the policies' answer with no entry after it
+    /// - a spent approval with no entry naming it
     /// - a spent approval with no permit
     /// - for a create, a proposed subordinate that can then never start
     /// - an `allow` entry with no permit
     /// - a refused or expired proposal not yet retired
+    ///
+    /// As on [`Gateway::call`], an `allow` stays uncancelled when the `overtaken` entry
+    /// cannot be written.
     pub async fn claim(
         &self,
         agent: &EntityUid,

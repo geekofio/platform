@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, Outcome, ServiceError};
+use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
 use geekofio_store::approval::RequestId;
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
@@ -339,7 +339,7 @@ async fn an_agent_retired_while_a_claim_waits_stops_the_permit(pool: PgPool) {
 }
 
 /// Claims an approved request and stops the lease between the claim's two entries.
-async fn stopped_between_entries(world: &World, agent: &str, call: Call) -> Outcome {
+async fn stopped_between_entries(world: &World, agent: &str, call: Call) -> (RequestId, Outcome) {
     let id = approved(world, agent, call.clone()).await;
     let row = world.hold(row_of(id)).await;
     let agent = uid(agent);
@@ -352,13 +352,13 @@ async fn stopped_between_entries(world: &World, agent: &str, call: Call) -> Outc
         stop(world).await;
         log.commit().await.unwrap();
     });
-    outcome.unwrap()
+    (id, outcome.unwrap())
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
-    let outcome = stopped_between_entries(&world, "worker", publish()).await;
+    let (id, outcome) = stopped_between_entries(&world, "worker", publish()).await;
     assert_eq!(denied(outcome), lapsed());
     world.tally(3).await;
     assert_eq!(
@@ -370,6 +370,10 @@ async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgP
         panic!("{log:?}");
     };
     assert!(cancels(last, claimed), "{last:?}");
+    // The approval went with it.
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    let again = world.claim("worker", publish(), id).await;
+    assert_eq!(unclaimed(again), ApprovalRefusal::AlreadyUsed);
     world.finish().await;
 }
 
@@ -377,7 +381,7 @@ async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgP
 async fn a_create_overtaken_while_its_claim_is_logged_never_starts(pool: PgPool) {
     let world = World::new(pool).await;
     let call = create("new", THRESHOLD + 1);
-    let outcome = stopped_between_entries(&world, "lead", call).await;
+    let (_, outcome) = stopped_between_entries(&world, "lead", call).await;
     assert_eq!(denied(outcome), lapsed());
     world.tally(3).await;
     assert_never_starts(&world, "new").await;
@@ -492,7 +496,7 @@ async fn two_claims_of_a_refused_create_both_answer(pool: PgPool) {
     );
     for outcome in [first, second] {
         let refusal = unclaimed(outcome.unwrap());
-        assert_eq!(refusal, geekofio_service::ApprovalRefusal::Refused);
+        assert_eq!(refusal, ApprovalRefusal::Refused);
     }
     world.tally(4).await;
     assert_never_starts(&world, "new").await;
