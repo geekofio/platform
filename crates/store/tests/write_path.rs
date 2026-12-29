@@ -217,6 +217,7 @@ fn every_write_goes_through_durable() {
 
     assert_eq!(found, [""; 0]);
     for name in [
+        "action.rs",
         "agents.rs",
         "approval.rs",
         "audit.rs",

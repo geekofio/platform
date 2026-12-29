@@ -14,6 +14,7 @@ use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
 use geekofio_audit::Outcome;
+use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::{agents, audit, ledger, stop, transaction};
@@ -32,6 +33,8 @@ const WATCH: &str = "
           from pg_catalog.pg_settings s where s.name = 'synchronous_commit';
         return new;
     end $$;
+    create trigger note after insert on geekofio.action
+      for each row execute function public.note();
     create trigger note after insert on geekofio.steward_check_in
       for each row execute function public.note();
     create trigger note after insert on geekofio.steward_stop
@@ -68,7 +71,10 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 26] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 27] {
+    action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
+        .await
+        .unwrap();
     check_in(pool, DAY).await;
     ledger::fund(pool, "root", micros(100), "month")
         .await
@@ -119,6 +125,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 26] {
     };
     reservation::record(pool, held, &more).await.unwrap();
     [
+        "action",
         "steward_check_in",
         "ledger_transaction",
         "spending_cap",

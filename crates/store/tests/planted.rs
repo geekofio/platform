@@ -18,6 +18,7 @@ use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
 use common::{DAY, check_in, code, decide, migrate, run, session};
 use geekofio_audit::{Anchor, Outcome};
 use geekofio_gateway::Decision;
+use geekofio_store::action::{self, ActionError, Begun, Caller, Key, State};
 use geekofio_store::agents;
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
@@ -169,6 +170,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_audit_log(&gateway, &auditor).await;
     use_stop(&gateway, &steward, &auditor).await;
     use_transaction(&gateway, &steward).await;
+    use_actions(&gateway, &steward).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -284,6 +286,20 @@ async fn a_planted_name_that_is_used_is_seen(pool: PgPool) {
         .await
         .expect_err("now() was not planted");
     assert!(called(&pool).await);
+}
+
+/// A key begun, seen and in conflict.
+async fn use_actions(gateway: &PgPool, steward: &PgPool) {
+    let key = Key::new("k").unwrap();
+    let begun = action::begin(steward, Caller::Steward, &key, &[1; 32]).await;
+    let Ok(Begun::New(id)) = begun else {
+        panic!("{begun:?}");
+    };
+    let again = action::begin(steward, Caller::Steward, &key, &[1; 32]).await;
+    assert_eq!(again.unwrap(), Begun::Seen(id, State::Begun));
+    let other = action::begin(steward, Caller::Steward, &key, &[2; 32]).await;
+    assert!(matches!(other, Err(ActionError::Conflict)), "{other:?}");
+    assert_eq!(action::state(gateway, id).await.unwrap(), State::Begun);
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {
