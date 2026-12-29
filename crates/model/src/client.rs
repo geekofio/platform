@@ -193,6 +193,9 @@ impl Client {
     ///   holds text and earlier replies, never an image or a link that the API expands.
     /// - An assumption the vendor does not state: thinking sent back, whose bytes need not show
     ///   its length, is never billed above the output tokens of the reply that wrote it.
+    /// - Each count carried is the value this crate gave for that exact content, kept in the
+    ///   caller's own record and never taken from an agent or anything an agent can write. A lower
+    ///   number lowers the bound and can break a cap.
     /// - No reply is longer than [`Config::largest_output_tokens`].
     /// - The API adds at most 1,000 tokens of its own. Its published tool prompt is under 700.
     /// - One attempt writes at most `max_tokens`, thinking included.

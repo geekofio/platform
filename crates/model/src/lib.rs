@@ -33,5 +33,5 @@ pub use cost::{Cost, EstimateReason, Usage};
 pub use error::{ModelError, Refused};
 pub use identity::{IdentityError, IdentitySource, IdentityToken};
 pub use reply::{Reply, StopReason};
-pub use request::{Effort, Message, Request, Tool, UserBlock};
+pub use request::{Effort, Message, ReportedOutput, Request, Tool, UserBlock};
 pub use sts::StsIdentity;

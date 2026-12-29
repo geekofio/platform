@@ -61,7 +61,8 @@ fn priced(usage: Value, model: &str, asked_global: bool, bound: u64) -> (Cost, U
     let table = table();
     let mut tariff = tariff(&table, HIGHEST * 1_000_000, bound);
     tariff.asked_global = asked_global;
-    price(&usage, model, tariff).unwrap()
+    let (cost, used, _) = price(&usage, model, tariff).unwrap();
+    (cost, used)
 }
 
 fn of(usage: Value, model: &str) -> (Cost, Usage) {

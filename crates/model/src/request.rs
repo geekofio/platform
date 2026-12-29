@@ -38,6 +38,44 @@ pub enum UserBlock {
     },
 }
 
+/// The output tokens a reply reported, which its thinking is part of. It lowers
+/// [`Client::cost_bound`](crate::Client::cost_bound), so it is not a bare number.
+///
+/// ```
+/// use geekofio_model::{Message, ReportedOutput};
+///
+/// let kept = ReportedOutput::from_own_record(700);
+/// let _ = Message::Assistant { content: Vec::new(), output_tokens: Some(kept) };
+/// ```
+///
+/// ```compile_fail,E0308
+/// use geekofio_model::Message;
+///
+/// let _ = Message::Assistant { content: Vec::new(), output_tokens: Some(700) };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedOutput(u64);
+
+impl ReportedOutput {
+    /// For a caller restoring a conversation from its own durable record.
+    ///
+    /// It must be the value this crate gave for this exact content, kept in the caller's own
+    /// record and never taken from an agent or anything an agent can write. A lower number lowers
+    /// the bound and can break a cap. When in doubt pass none.
+    pub fn from_own_record(tokens: u64) -> Self {
+        Self(tokens)
+    }
+
+    /// The number to keep in that record.
+    pub fn tokens(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn of_reply(tokens: u64) -> Self {
+        Self(tokens)
+    }
+}
+
 #[derive(Clone)]
 pub enum Message {
     User(Vec<UserBlock>),
@@ -45,18 +83,16 @@ pub enum Message {
     Assistant {
         /// The reply's content, unchanged.
         content: Vec<BetaContentBlock>,
-        /// The output tokens its usage reported, which its thinking is part of. Without it,
+        /// [`Reply::reported_output`] for this content. Without it,
         /// [`Client::cost_bound`](crate::Client::cost_bound) allows the largest output there is.
-        output_tokens: Option<u64>,
+        output_tokens: Option<ReportedOutput>,
     },
 }
 
 impl From<Reply> for Message {
     fn from(reply: Reply) -> Self {
-        // The counts of an estimated reply are not ones to lean on.
-        let exact = !reply.cost.is_upper_estimate();
         Self::Assistant {
-            output_tokens: exact.then_some(reply.usage.output),
+            output_tokens: reply.reported_output(),
             content: reply.content,
         }
     }
@@ -180,7 +216,9 @@ impl Request {
                 output_tokens,
             } if content.iter().any(thinks) => {
                 // A reply that thought wrote something, so a count of zero is not one.
-                let reported = output_tokens.filter(|&tokens| tokens > 0);
+                let reported = output_tokens
+                    .map(ReportedOutput::tokens)
+                    .filter(|&tokens| tokens > 0);
                 reported.map_or(largest, |tokens| tokens.min(largest))
             }
             _ => 0,

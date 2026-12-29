@@ -288,8 +288,13 @@ pub(crate) struct Tariff<'a> {
     pub(crate) bound: u64,
 }
 
-/// Prices a reply from the model the API says answered it. `None` means the figure overflows.
-pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Option<(Cost, Usage)> {
+/// Prices a reply from the model the API says answered it, and gives the most output either
+/// account reports, if the counts are known. `None` means the figure overflows.
+pub(crate) fn price(
+    usage: &BetaUsage,
+    named: &str,
+    tariff: Tariff<'_>,
+) -> Option<(Cost, Usage, Option<u64>)> {
     let Tariff {
         table,
         ceiling,
@@ -378,11 +383,15 @@ pub(crate) fn price(usage: &BetaUsage, named: &str, tariff: Tariff<'_>) -> Optio
     if unpriceable {
         micro_usd = micro_usd.max(bound);
     }
+    // A price can be an estimate while the counts are not. These two reasons are about counts.
+    let counted = !reasons.0.contains(&EstimateReason::NegativeCount)
+        && !reasons.0.contains(&EstimateReason::UnknownIteration);
+    let output = counted.then(|| top.output.max(summed.output));
     let cost = Cost {
         micro_usd,
         upper_estimate: reasons.0,
     };
-    Some((cost, used))
+    Some((cost, used, output))
 }
 
 #[cfg(test)]

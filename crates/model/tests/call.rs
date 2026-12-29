@@ -3,8 +3,8 @@ mod common;
 use common::*;
 use geekofio_model::anthropic::types::beta::messages::BetaContentBlock;
 use geekofio_model::{
-    Effort, EstimateReason, Message, ModelError, Refused, ServiceTier, StopReason, Tool, Usage,
-    UserBlock,
+    Config, Effort, EstimateReason, Message, ModelError, Refused, ReportedOutput, ServiceTier,
+    StopReason, Tool, Usage, UserBlock,
 };
 use serde_json::{Value, json};
 
@@ -231,7 +231,7 @@ async fn the_bound_allows_each_thinking_reply_what_it_reported_writing() {
     ] {
         asked.messages.push(Message::Assistant {
             content,
-            output_tokens,
+            output_tokens: output_tokens.map(ReportedOutput::from_own_record),
         });
         asked.messages.push(again.clone());
     }
@@ -244,24 +244,57 @@ async fn the_bound_allows_each_thinking_reply_what_it_reported_writing() {
     assert_eq!(bound, (bytes + 1_000 + replayed + 1_000) * 20);
 }
 
-#[tokio::test]
-async fn a_reply_carries_its_output_count_unless_it_is_an_estimate() {
+/// The count that a reply to a request under `config` is sent back with.
+async fn carried(config: Config, used: Value) -> Option<u64> {
     let server = Server::start().await;
-    let client = client(&server);
-    let mut estimated = usage(10, 700);
-    estimated["speed"] = json!("fast");
-    for (used, carried) in [(usage(10, 700), Some(700)), (estimated, None)] {
-        server.answer(Answer::ok(&reply("claude-haiku-5-5", used)));
-        let reply = client.ask(request("claude-haiku-5-5")).await.unwrap();
-        let Message::Assistant {
-            content,
-            output_tokens,
-        } = Message::from(reply)
-        else {
-            panic!("not an assistant message");
-        };
-        assert_eq!((content.len(), output_tokens), (1, carried));
-    }
+    server.answer(Answer::ok(&reply("claude-haiku-5-5", used)));
+    let client = with(&server, config, Tokens::default());
+    let reply = client.ask(request("claude-haiku-5-5")).await.unwrap();
+    let kept = reply.reported_output();
+    let Message::Assistant {
+        content,
+        output_tokens,
+    } = Message::from(reply)
+    else {
+        panic!("not an assistant message");
+    };
+    assert_eq!((content.len(), output_tokens), (1, kept));
+    output_tokens.map(ReportedOutput::tokens)
+}
+
+fn attempt(kind: &str, input: i64, output: i64) -> Value {
+    json!({"type": kind, "model": "claude-haiku-5-5", "input_tokens": input,
+        "output_tokens": output, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})
+}
+
+#[tokio::test]
+async fn a_reply_whose_price_alone_is_an_estimate_keeps_its_output_count() {
+    let mut fast = usage(10, 700);
+    fast["speed"] = json!("fast");
+    assert_eq!(carried(config(), usage(10, 700)).await, Some(700));
+    assert_eq!(carried(config(), fast).await, Some(700));
+    let mut abroad = config();
+    abroad.inference_geo = "us".into();
+    assert_eq!(carried(abroad, usage(10, 700)).await, Some(700));
+}
+
+#[tokio::test]
+async fn a_reply_whose_counts_are_unknown_carries_none() {
+    assert_eq!(carried(config(), usage(-1, 700)).await, None);
+    let mut compacted = usage(10, 700);
+    compacted["iterations"] = json!([attempt("compaction", 1, 1)]);
+    assert_eq!(carried(config(), compacted).await, None);
+}
+
+#[tokio::test]
+async fn the_larger_output_of_the_two_accounts_is_carried() {
+    // The list has the larger output and the top level the larger total.
+    let mut listed = usage(1_000, 10);
+    listed["iterations"] = json!([attempt("message", 10, 700)]);
+    assert_eq!(carried(config(), listed).await, Some(700));
+    let mut topped = usage(10, 700);
+    topped["iterations"] = json!([attempt("message", 1_000, 10)]);
+    assert_eq!(carried(config(), topped).await, Some(700));
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use anthropic::types::beta::messages::{BetaContentBlock, BetaMessage, BetaStopRe
 use serde_json::Value;
 
 use crate::cost::{self, Tariff};
-use crate::{Config, Cost, ModelError, Usage};
+use crate::{Config, Cost, ModelError, ReportedOutput, Usage};
 
 /// Why the model stopped. `Other` must be handled: it is never a finished answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +47,15 @@ pub struct Reply {
     pub usage: Usage,
     pub cost: Cost,
     pub request_id: Option<String>,
+    reported_output: Option<ReportedOutput>,
+}
+
+impl Reply {
+    /// The count to send back with this content, and to keep with it in a durable record, not
+    /// `usage.output`. None when the token counts are not known well enough.
+    pub fn reported_output(&self) -> Option<ReportedOutput> {
+        self.reported_output
+    }
 }
 
 impl fmt::Debug for Reply {
@@ -127,7 +136,7 @@ pub(crate) fn read(
         fast_factor: config.fast_mode_factor,
         bound,
     };
-    let (cost, usage) = cost::price(&message.usage, message.model.as_str(), tariff)
+    let (cost, usage, output) = cost::price(&message.usage, message.model.as_str(), tariff)
         .ok_or(ModelError::CostOverflow)?;
     let Some(reason) = message.stop_reason.as_ref().map(stop_reason) else {
         return Err(ModelError::Unusable {
@@ -162,6 +171,7 @@ pub(crate) fn read(
         usage,
         cost,
         request_id,
+        reported_output: output.map(ReportedOutput::of_reply),
     })
 }
 
