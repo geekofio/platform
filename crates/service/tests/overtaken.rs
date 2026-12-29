@@ -12,8 +12,6 @@ use geekofio_store::approval::RequestId;
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
-const SHORT: Duration = Duration::from_millis(2000);
-const PAST_SHORT: Duration = Duration::from_millis(2100);
 /// The word every statement that takes the log's lock has.
 const LOG: &str = "pg_advisory_xact_lock";
 
@@ -70,9 +68,11 @@ async fn call_around(
     outcome
 }
 
-/// Waits out a lease of `SHORT`.
-async fn lease_lapses() {
-    tokio::time::sleep(PAST_SHORT).await;
+/// The steward's stop: a check-in that is over by the next read. No test waits for a lease.
+async fn stop(world: &World) {
+    lease::check_in(&world.steward, Duration::from_micros(1))
+        .await
+        .unwrap();
 }
 
 async fn retire_now(world: &World, name: &str) {
@@ -83,8 +83,8 @@ async fn retire_now(world: &World, name: &str) {
 async fn a_lease_that_lapses_while_the_log_is_held_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     for (call, name) in [(read_task(), None), (create("new", 1), Some("new"))] {
-        lease::check_in(&world.steward, SHORT).await.unwrap();
-        let outcome = call_around(&world, "lead", call, lease_lapses()).await;
+        lease::check_in(&world.steward, DAY).await.unwrap();
+        let outcome = call_around(&world, "lead", call, stop(&world)).await;
         assert_eq!(denied(outcome.unwrap()), lapsed());
         world.tally(2).await;
         assert_eq!(last_outcomes(&world, 2).await, ["allow", "overtaken"]);
@@ -123,13 +123,24 @@ async fn an_agent_retired_while_the_log_is_held_stops_the_permit(pool: PgPool) {
     world.finish().await;
 }
 
+/// Returns once the database's clock is past the agent's expiry.
+async fn until_expired(world: &World, name: &str) {
+    let past = format!(
+        "geekofio.agent where uid = '{}' and expires_at < clock_timestamp()",
+        text(name)
+    );
+    while world.count(&past).await == 0 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[sqlx::test(migrations = false)]
 async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: PgPool) {
     let world = World::new(pool).await;
     world
         .sql(format!(
             "alter table geekofio.agent disable trigger agent_is_final;
-             update geekofio.agent set expires_at = clock_timestamp() + interval '2 seconds'
+             update geekofio.agent set expires_at = clock_timestamp() + interval '4 seconds'
               where uid = '{}';
              alter table geekofio.agent enable always trigger agent_is_final",
             text("worker")
@@ -145,7 +156,7 @@ async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: P
         log.commit().await.unwrap();
         // The chain has been read again by now, and the lease has not.
         world.until_waiting(1, "steward_check_in").await;
-        tokio::time::sleep(PAST_SHORT).await;
+        until_expired(&world, "worker").await;
         lease.commit().await.unwrap();
     });
     let reason = denied(outcome.unwrap());
@@ -260,8 +271,7 @@ async fn a_claim_that_waits_past_the_lease_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     let big = THRESHOLD + 1;
     let id = approved(&world, "lead", create("new", big)).await;
-    lease::check_in(&world.steward, SHORT).await.unwrap();
-    let change = lease_lapses();
+    let change = stop(&world);
     let outcome = claim_around(&world, "lead", create("new", big), id, change).await;
     assert_eq!(denied(outcome), lapsed());
     world.tally(2).await;
@@ -296,7 +306,6 @@ async fn an_agent_retired_while_a_claim_waits_stops_the_permit(pool: PgPool) {
 async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     let id = approved(&world, "worker", publish()).await;
-    lease::check_in(&world.steward, SHORT).await.unwrap();
     let row = world.hold(row_of(id)).await;
     let worker = uid("worker");
     let (outcome, ()) = tokio::join!(world.gateway.claim(&worker, publish(), id), async {
@@ -305,7 +314,7 @@ async fn a_lease_that_lapses_while_the_claim_is_logged_permits_nothing(pool: PgP
         let log = world.hold_log().await;
         row.commit().await.unwrap();
         world.until_waiting(1, LOG).await;
-        lease_lapses().await;
+        stop(&world).await;
         log.commit().await.unwrap();
     });
     assert_eq!(denied(outcome.unwrap()), lapsed());
