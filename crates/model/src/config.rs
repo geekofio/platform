@@ -19,8 +19,8 @@ pub struct Config {
     pub max_retries: u32,
     pub max_output_tokens: u32,
     /// The most output any listed model can write in one reply, at least `max_output_tokens`.
-    /// [`Client::cost_bound`](crate::Client::cost_bound) allows this much for each earlier reply
-    /// whose thinking is sent back.
+    /// [`Client::cost_bound`](crate::Client::cost_bound) allows at most this much for each earlier
+    /// reply whose thinking is sent back, and this much for one that carries no count.
     pub largest_output_tokens: u32,
     /// The largest request body, in bytes.
     pub max_request_bytes: usize,
