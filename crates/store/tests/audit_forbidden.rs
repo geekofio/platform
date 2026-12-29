@@ -308,6 +308,40 @@ async fn the_lists_read_the_partial_indexes(pool: PgPool) {
     assert!(scans(by_sequence).await > paged, "the forward page");
 }
 
+// Rows handed back by any scan of the log.
+const ROWS_READ: &str = "
+    select (coalesce((select sum(idx_tup_read) from pg_stat_user_indexes
+                       where relname = 'audit_entry'), 0)
+            + (select seq_tup_read from pg_stat_user_tables
+                where relname = 'audit_entry'))::bigint
+";
+
+#[sqlx::test(migrations = false)]
+async fn a_page_reads_no_more_than_it_counts(pool: PgPool) {
+    migrate(&pool).await;
+    seed(&pool, 0, 20_000, None).await;
+    seed(&pool, 20_000, 25_000, Some("forbidden_action")).await;
+    run(&pool, "analyze geekofio.audit_entry").await;
+    let reader = session(&pool, AS_STEWARD).await;
+    let read = || async {
+        run(&reader, "select pg_stat_force_next_flush()").await;
+        sqlx::query_scalar::<_, i64>(ROWS_READ)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // The page, the rows counted past it and the one that opens the window, twice over.
+    let most = 2 * (50 + 1000 + 1) + 10;
+
+    let start = read().await;
+    since(&reader, UNIX_EPOCH).await;
+    let windowed = read().await;
+    assert!(windowed - start <= most, "{}", windowed - start);
+    after(&reader, None).await;
+    let forward = read().await - windowed;
+    assert!(forward > 0 && forward <= most, "{forward}");
+}
+
 #[sqlx::test(migrations = false)]
 async fn only_a_role_that_reads_the_log_gets_the_lists(pool: PgPool) {
     migrate(&pool).await;
