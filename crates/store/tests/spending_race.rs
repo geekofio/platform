@@ -15,11 +15,11 @@ use sqlx::{AssertSqlSafe, PgPool};
 
 const SERIALIZATION_FAILURE: &str = "40001";
 
-/// `root` and `other` hold a million cents each.
+/// `root` and `other` hold a million micros each.
 async fn two_spenders(pool: PgPool) -> Books {
     let books = tree(pool).await;
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, cents(1_000_000), "")
+        ledger::fund(&books.steward, agent, micros(1_000_000), "")
             .await
             .unwrap();
     }
@@ -38,7 +38,7 @@ async fn a_second_cost_waits_for_the_first_and_is_judged_after_it(pool: PgPool) 
             .execute(&mut *first)
             .await
             .unwrap();
-        let second = ledger::record_cost(&spenders, "other", cents(60), "");
+        let second = ledger::record_cost(&spenders, "other", micros(60), "");
         let end = async {
             until_blocked(&books.owner).await;
             if commits {
@@ -87,8 +87,8 @@ async fn exactly_one_of_two_racing_costs_commits(pool: PgPool) {
         let room = mine.max(theirs) + upto(mine.min(theirs)) - 1;
         cap(&books, expected + room).await;
 
-        let first = ledger::record_cost(&spenders, "root", cents(mine), "");
-        let second = ledger::record_cost(&spenders, "other", cents(theirs), "");
+        let first = ledger::record_cost(&spenders, "root", micros(mine), "");
+        let second = ledger::record_cost(&spenders, "other", micros(theirs), "");
         let (first, second) = if upto(2) == 1 {
             tokio::join!(first, second)
         } else {
@@ -113,7 +113,7 @@ async fn a_crowd_takes_only_what_the_cap_leaves(pool: PgPool) {
     let books = two_spenders(pool).await;
     let spenders = pool_of(&books.owner, AS_GATEWAY, 4).await;
     cap(&books, 100).await;
-    let spend = |agent| ledger::record_cost(&spenders, agent, cents(30), "");
+    let spend = |agent| ledger::record_cost(&spenders, agent, micros(30), "");
 
     let results = tokio::join!(
         spend("root"),
@@ -156,7 +156,7 @@ async fn an_old_snapshot_fails_to_serialize(pool: PgPool) {
             if lowered {
                 cap(&books, 0).await;
             } else {
-                ledger::record_cost(&spenders, "other", cents(60), "")
+                ledger::record_cost(&spenders, "other", micros(60), "")
                     .await
                     .unwrap();
             }
@@ -186,11 +186,11 @@ async fn a_second_cap_waits_for_the_first_before_it_takes_an_id(pool: PgPool) {
     let stewards = pool_of(&books.owner, AS_STEWARD, 2).await;
 
     let mut first = stewards.begin().await.unwrap();
-    sqlx::raw_sql("insert into geekofio.spending_cap (cents) values (10)")
+    sqlx::raw_sql("insert into geekofio.spending_cap (micros) values (10)")
         .execute(&mut *first)
         .await
         .unwrap();
-    let second = ledger::set_cap(&stewards, cents(20));
+    let second = ledger::set_cap(&stewards, micros(20));
     let end = async {
         until_blocked(&books.owner).await;
         // A second that had drawn an id would have moved the sequence past the first's.
@@ -206,11 +206,11 @@ async fn a_second_cap_waits_for_the_first_before_it_takes_an_id(pool: PgPool) {
     second.unwrap();
 
     let latest: i64 =
-        sqlx::query_scalar("select cents from geekofio.spending_cap order by id desc limit 1")
+        sqlx::query_scalar("select micros from geekofio.spending_cap order by id desc limit 1")
             .fetch_one(&books.gateway)
             .await
             .unwrap();
-    let in_force = ledger::spending(&books.gateway).await.unwrap().cap;
+    let in_force = ledger::spending(&books.gateway).await.unwrap().cap_micros;
     assert_eq!((latest, in_force), (20, 20));
 }
 
@@ -229,8 +229,8 @@ async fn a_cost_and_a_cap_give_up_on_a_lock_that_is_held(pool: PgPool) {
         .unwrap();
     let waits = async {
         tokio::join!(
-            ledger::record_cost(&spender, "other", cents(1), ""),
-            ledger::set_cap(&steward, cents(1)),
+            ledger::record_cost(&spender, "other", micros(1), ""),
+            ledger::set_cap(&steward, micros(1)),
         )
     };
     let (cost, lowered) = tokio::time::timeout(Duration::from_secs(20), waits)
@@ -241,11 +241,11 @@ async fn a_cost_and_a_cap_give_up_on_a_lock_that_is_held(pool: PgPool) {
     holder.commit().await.unwrap();
 
     let spending = ledger::spending(&books.gateway).await.unwrap();
-    assert_eq!((spending.cap, spending.spent), (100, 1));
-    ledger::record_cost(&spender, "other", cents(1), "")
+    assert_eq!((spending.cap_micros, spending.spent_micros), (100, 1));
+    ledger::record_cost(&spender, "other", micros(1), "")
         .await
         .unwrap();
-    ledger::set_cap(&steward, cents(1)).await.unwrap();
+    ledger::set_cap(&steward, micros(1)).await.unwrap();
     // A rollback undoes a plain `set` too, so only a commit shows whether the setting stayed.
     for pool in [&spender, &steward] {
         let left: String = sqlx::query_scalar("show lock_timeout")

@@ -134,7 +134,7 @@ pub(crate) struct Funding {
     #[arg(value_parser = parse::name)]
     pub agent: String,
     /// Dollars, with at most two decimal places, such as 25 or 25.50.
-    #[arg(value_parser = parse::cents, allow_negative_numbers = true)]
+    #[arg(value_parser = parse::dollars, allow_negative_numbers = true)]
     pub amount: i64,
     /// What the ledger records about it, at most 200 characters.
     #[arg(long, default_value = "steward funding")]

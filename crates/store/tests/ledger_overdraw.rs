@@ -10,7 +10,7 @@ use geekofio_store::ledger::{self, LedgerError};
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
-async fn one_cent_over_is_refused_on_every_way_out(pool: PgPool) {
+async fn one_millionth_over_is_refused_on_every_way_out(pool: PgPool) {
     let books = funded(pool).await;
     ok(&books.gateway, insert("delegate", "root", "a", "40")).await;
 
@@ -45,22 +45,26 @@ async fn a_grandchild_is_bounded_by_what_its_parent_was_given(pool: PgPool) {
     let books = funded(pool).await;
     let pool = &books.gateway;
 
-    assert_overdraws(ledger::delegate(pool, "root", "a", cents(101), "").await);
-    ledger::delegate(pool, "root", "a", cents(60), "")
+    assert_overdraws(ledger::delegate(pool, "root", "a", micros(101), "").await);
+    ledger::delegate(pool, "root", "a", micros(60), "")
         .await
         .unwrap();
-    assert_overdraws(ledger::delegate(pool, "a", "b", cents(61), "").await);
-    ledger::delegate(pool, "a", "b", cents(40), "")
+    assert_overdraws(ledger::delegate(pool, "a", "b", micros(61), "").await);
+    ledger::delegate(pool, "a", "b", micros(40), "")
         .await
         .unwrap();
 
-    assert_overdraws(ledger::record_cost(pool, "b", cents(41), "").await);
-    assert_overdraws(ledger::record_simulated_pay(pool, "b", cents(41), "").await);
-    assert_overdraws(ledger::give_back(pool, "b", "a", cents(41), "").await);
-    assert_overdraws(ledger::delegate(pool, "a", "b", cents(21), "").await);
-    assert_overdraws(ledger::record_cost(pool, "a", cents(21), "").await);
-    ledger::record_cost(pool, "b", cents(40), "").await.unwrap();
-    ledger::record_cost(pool, "a", cents(20), "").await.unwrap();
+    assert_overdraws(ledger::record_cost(pool, "b", micros(41), "").await);
+    assert_overdraws(ledger::record_simulated_pay(pool, "b", micros(41), "").await);
+    assert_overdraws(ledger::give_back(pool, "b", "a", micros(41), "").await);
+    assert_overdraws(ledger::delegate(pool, "a", "b", micros(21), "").await);
+    assert_overdraws(ledger::record_cost(pool, "a", micros(21), "").await);
+    ledger::record_cost(pool, "b", micros(40), "")
+        .await
+        .unwrap();
+    ledger::record_cost(pool, "a", micros(20), "")
+        .await
+        .unwrap();
 
     assert_eq!(held(pool, "root").await, 40);
     assert_eq!(held(pool, "cost").await, 60);
@@ -87,7 +91,7 @@ async fn a_second_spend_waits_for_the_first_and_then_overdraws(pool: PgPool) {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
     };
-    let second = ledger::record_simulated_pay(&spenders, "root", cents(60), "");
+    let second = ledger::record_simulated_pay(&spenders, "root", micros(60), "");
     let (second, ()) = tokio::join!(second, commit);
 
     assert_overdraws(second);
@@ -118,7 +122,7 @@ async fn a_serializable_default_still_lets_one_of_two_spends_through(pool: PgPoo
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();
     };
-    let second = ledger::record_simulated_pay(&spenders, "root", cents(60), "");
+    let second = ledger::record_simulated_pay(&spenders, "root", micros(60), "");
     let (second, ()) = tokio::join!(second, commit);
 
     // Not a failure to serialize, which would say nothing about the budget.
@@ -177,13 +181,13 @@ async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
     let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
 
     for round in 0..200 {
-        ledger::fund(&books.steward, "root", cents(100), "")
+        ledger::fund(&books.steward, "root", micros(100), "")
             .await
             .unwrap();
 
         let (first, second) = tokio::join!(
-            ledger::record_cost(&spenders, "root", cents(60), ""),
-            ledger::delegate(&spenders, "root", "a", cents(60), ""),
+            ledger::record_cost(&spenders, "root", micros(60), ""),
+            ledger::delegate(&spenders, "root", "a", micros(60), ""),
         );
 
         let (won, lost) = if first.is_ok() {
@@ -194,7 +198,7 @@ async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
         assert!(won.is_ok(), "round {round}: {won:?}");
         assert_overdraws(lost);
         assert_eq!(held(&books.owner, "root").await, 40, "round {round}");
-        ledger::record_cost(&spenders, "root", cents(40), "")
+        ledger::record_cost(&spenders, "root", micros(40), "")
             .await
             .unwrap();
     }
@@ -205,7 +209,7 @@ async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
 async fn a_crowd_of_spends_takes_only_what_is_there(pool: PgPool) {
     let books = funded(pool).await;
     let spenders = pool_of(&books.owner, AS_GATEWAY, 8).await;
-    let spend = || ledger::record_simulated_pay(&spenders, "root", cents(30), "");
+    let spend = || ledger::record_simulated_pay(&spenders, "root", micros(30), "");
 
     let results = tokio::join!(
         spend(),
@@ -274,7 +278,7 @@ async fn a_return_locks_the_older_account_first(pool: PgPool) {
             .unwrap();
         holder.commit().await.unwrap();
     };
-    let back = ledger::give_back(&scanning, "a", "root", cents(1), "");
+    let back = ledger::give_back(&scanning, "a", "root", micros(1), "");
     let (back, ()) = tokio::join!(back, probe);
 
     back.unwrap();

@@ -19,9 +19,9 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             "what happened",
         ),
         (
-            DenyReason::InvalidAmount { cents: -3 },
+            DenyReason::InvalidAmount { micros: -3 },
             ReasonCode::InvalidAmount,
-            "-3 cents",
+            "-3 micros",
         ),
         (
             DenyReason::UnknownAgent { agent: text() },
@@ -64,9 +64,9 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             "what happened",
         ),
         (
-            DenyReason::OverBudget { cents: 9, held: 4 },
+            DenyReason::OverBudget { micros: 9, held: 4 },
             ReasonCode::OverBudget,
-            "9 cents, the parent holds 4",
+            "9 micros, the parent holds 4",
         ),
         (
             DenyReason::Overtaken { message: text() },

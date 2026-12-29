@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::agents;
-use geekofio_store::ledger::{self, Account, Cents, LedgerError};
+use geekofio_store::ledger::{self, Account, LedgerError, Micros};
 use sqlx::PgPool;
 
 use crate::cli::{Funding, NewRoot};
@@ -74,10 +74,10 @@ async fn all(pool: &PgPool) -> Result<Vec<Agent>, Failure> {
     Ok(sqlx::query_as(AGENTS).fetch_all(pool).await?)
 }
 
-/// The account's balance, or none if the gateway has not opened it.
+/// The account's balance, or none if the agent has no account.
 async fn balance(pool: &PgPool, uid: &str) -> Result<Option<i64>, Failure> {
     match ledger::balance(pool, Account::Agent(uid)).await {
-        Ok(cents) => Ok(Some(cents)),
+        Ok(micros) => Ok(Some(micros)),
         Err(LedgerError::UnknownAccount) => Ok(None),
         // A read, so it says nothing of what was written.
         Err(LedgerError::Busy) => Err(Failure::Refused(
@@ -192,7 +192,7 @@ pub(crate) async fn fund(
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let agent = uid(&funding.agent)?.to_string();
-    let amount = Cents::new(funding.amount)?;
+    let amount = Micros::new(funding.amount)?;
     let registered = all(pool)
         .await?
         .into_iter()
@@ -208,9 +208,7 @@ pub(crate) async fn fund(
         return Err(Failure::Refused(format!("{agent} is {}", status.word())));
     }
     let Some(before) = balance(pool, &agent).await? else {
-        return Err(Failure::Refused(format!(
-            "{agent} has no ledger account yet. The gateway opens it: the steward's role cannot."
-        )));
+        return Err(Failure::Refused(format!("{agent} has no ledger account")));
     };
     say!(out, "fund {agent} with {}", money(amount.get()));
     say!(out, "balance before: {}", money(before));

@@ -5,13 +5,13 @@ use std::fmt::Write as _;
 
 use geekofio_store::StoreError;
 use geekofio_store::agents::MAX_CHAIN;
-use geekofio_store::approval::{self, Filed, Pending, RequestId};
+use geekofio_store::approval::{self, AMOUNT_MICROS, BUDGET_MICROS, Filed, Pending, RequestId};
 use sqlx::PgPool;
 
 use crate::cli::Decision;
 use crate::failure::{Failure, confirmed, unsure};
 use crate::report::Report;
-use crate::text::{SHOWN, escape, printable, say, utc};
+use crate::text::{SHOWN, escape, money, printable, say, utc};
 
 // Why a request is not in the pending list.
 const STATE: &str = "
@@ -26,6 +26,17 @@ fn hex(digest: &[u8; 32]) -> String {
         let _ = write!(out, "{byte:02x}");
         out
     })
+}
+
+/// Each sum of money in the context, in dollars and as stored. The dollars come first, so that
+/// no terminal wraps inside the figure.
+fn sums(filed: &Filed) -> impl Iterator<Item = String> {
+    [AMOUNT_MICROS, BUDGET_MICROS]
+        .into_iter()
+        .filter_map(|name| {
+            let micros = *filed.numbers.get(name)?;
+            Some(format!("{} is {name} {micros} millionths", money(micros)))
+        })
 }
 
 fn request(out: &mut Report<'_>, entry: &Pending, full: bool) {
@@ -67,6 +78,9 @@ fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool)
     cut |= out.field("action", &escape(&filed.action), limit);
     cut |= out.field("resource", &escape(&filed.resource), limit);
     cut |= out.field("context", &printable(&filed.context), limit);
+    for sum in sums(filed) {
+        out.field("money", &escape(&sum), None);
+    }
     again(out, filed);
     if !intact {
         say!(
@@ -99,6 +113,9 @@ fn again(out: &mut Report<'_>, filed: &Filed) {
     repeated(out, "acting", &escape(acting));
     repeated(out, "action", &escape(&filed.action));
     repeated(out, "resource", &escape(&filed.resource));
+    for sum in sums(filed) {
+        repeated(out, "money", &escape(&sum));
+    }
     let lines = printable(&filed.context).len().div_ceil(out.width());
     say!(out, "  context   {lines} lines in all");
 }

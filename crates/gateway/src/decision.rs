@@ -69,9 +69,9 @@ pub enum DenyReason {
     InvalidIdentifier {
         message: String,
     },
-    /// An amount of money under one cent.
+    /// An amount of money under one millionth of a US dollar.
     InvalidAmount {
-        cents: i64,
+        micros: i64,
     },
     /// The registry holds no such agent.
     UnknownAgent {
@@ -103,7 +103,7 @@ pub enum DenyReason {
     },
     /// A subordinate's budget is more than its parent holds.
     OverBudget {
-        cents: i64,
+        micros: i64,
         held: i64,
     },
     /// After the decision was logged, the lease or an agent stopped being current, or the

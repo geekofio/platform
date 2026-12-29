@@ -5,7 +5,6 @@ mod common;
 use common::store::approval::{AS_GATEWAY, file, publish};
 use common::*;
 use geekofio_steward::REFUSED;
-use geekofio_store::ledger;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -14,9 +13,6 @@ async fn a_write_kept_waiting_is_reported_as_not_written(pool: PgPool) {
     let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     let gateway = session(&pool, AS_GATEWAY).await;
-    ledger::open_account(&gateway, r#"Geekofio::Agent::"boss""#)
-        .await
-        .unwrap();
     let first = file(&gateway, &publish()).await.0.to_string();
     let second = file(&gateway, &publish()).await.0.to_string();
     let shown = done(&pool, &["show", &first]).await;

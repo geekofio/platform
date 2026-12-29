@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use common::store::approval::{AS_GATEWAY, file, publish};
 use common::*;
 use geekofio_steward::{DONE, REFUSED, Setup, UNCONFIRMED, UNTRUSTED, run, run_into, run_with};
-use geekofio_store::ledger;
 use sqlx::{AssertSqlSafe, PgPool};
 
 // Past the time a debug build takes to sign in.
@@ -169,9 +168,6 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
     let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     let gateway = session(&pool, AS_GATEWAY).await;
-    ledger::open_account(&gateway, r#"Geekofio::Agent::"boss""#)
-        .await
-        .unwrap();
     let id = file(&gateway, &publish()).await.0.to_string();
     let shown = done(&pool, &["show", &id]).await;
     let digest = value(&shown, "  digest    ").to_owned();
@@ -226,10 +222,6 @@ async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
     migrate(&pool).await;
     let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
-    let gateway = session(&pool, AS_GATEWAY).await;
-    ledger::open_account(&gateway, r#"Geekofio::Agent::"boss""#)
-        .await
-        .unwrap();
     // The balance is read at once before the transfer, and slowly after it.
     execute(
         &pool,

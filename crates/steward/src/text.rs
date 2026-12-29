@@ -45,11 +45,18 @@ pub(crate) fn escape(text: &str) -> String {
     )
 }
 
-/// Cents as dollars.
-pub(crate) fn money(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let cents = cents.unsigned_abs();
-    format!("{sign}${}.{:02}", cents / 100, cents % 100)
+/// Millionths of a dollar as dollars, with at least the cents and no other trailing zero.
+pub(crate) fn money(micros: i64) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let micros = micros.unsigned_abs();
+    let mut text = format!("{sign}${}.{:06}", micros / 1_000_000, micros % 1_000_000);
+    for _ in 0..4 {
+        if !text.ends_with('0') {
+            break;
+        }
+        text.pop();
+    }
+    text
 }
 
 pub(crate) fn utc(time: SystemTime) -> String {
@@ -103,14 +110,19 @@ mod tests {
 
     #[test]
     fn money_times_and_spans_read_exactly() {
-        for (cents, text) in [
+        for (micros, text) in [
             (0, "$0.00"),
-            (5, "$0.05"),
-            (12_345, "$123.45"),
-            (-101, "-$1.01"),
-            (i64::MIN, "-$92233720368547758.08"),
+            (1, "$0.000001"),
+            (50_000, "$0.05"),
+            (100_000, "$0.10"),
+            (290_001, "$0.290001"),
+            (1_000_500, "$1.0005"),
+            (10_000_000, "$10.00"),
+            (123_450_000, "$123.45"),
+            (-1_010_000, "-$1.01"),
+            (i64::MIN, "-$9223372036854.775808"),
         ] {
-            assert_eq!(money(cents), text);
+            assert_eq!(money(micros), text);
         }
         // `date -u -d @1835481599` is 2028-02-29 23:59:59.
         let time = UNIX_EPOCH + Duration::from_secs(1_835_481_599);

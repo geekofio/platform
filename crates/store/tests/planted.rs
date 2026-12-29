@@ -11,7 +11,7 @@ use std::fs;
 use std::time::Duration;
 
 use agent::{tomorrow, uid};
-use books::{assert_overdraws, cents};
+use books::{assert_overdraws, micros};
 use common::approval::{claim, file, intact, publish};
 use common::audit::{append, assert_sound, raw_insert, try_append};
 use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
@@ -327,32 +327,29 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
 
     let (boss_text, lead_text) = (agent::text("boss"), agent::text("lead"));
     let peer_text = agent::text("peer");
-    ledger::open_account(gateway, &boss_text).await.unwrap();
-    ledger::open_account(gateway, &lead_text).await.unwrap();
-    ledger::open_account(gateway, &peer_text).await.unwrap();
-    ledger::set_cap(steward, cents(100)).await.unwrap();
-    ledger::fund(steward, &boss_text, cents(100), "")
+    ledger::set_cap(steward, micros(100)).await.unwrap();
+    ledger::fund(steward, &boss_text, micros(100), "")
         .await
         .unwrap();
-    ledger::delegate(gateway, &boss_text, &lead_text, cents(40), "")
+    ledger::delegate(gateway, &boss_text, &lead_text, micros(40), "")
         .await
         .unwrap();
-    ledger::give_back(gateway, &lead_text, &boss_text, cents(10), "")
+    ledger::give_back(gateway, &lead_text, &boss_text, micros(10), "")
         .await
         .unwrap();
-    assert_overdraws(ledger::record_cost(gateway, &lead_text, cents(31), "").await);
-    ledger::record_cost(gateway, &lead_text, cents(30), "")
+    assert_overdraws(ledger::record_cost(gateway, &lead_text, micros(31), "").await);
+    ledger::record_cost(gateway, &lead_text, micros(30), "")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, &boss_text, cents(5), "")
+    ledger::record_simulated_pay(gateway, &boss_text, micros(5), "")
         .await
         .unwrap();
     assert!(
-        ledger::fund(gateway, &boss_text, cents(1), "")
+        ledger::fund(gateway, &boss_text, micros(1), "")
             .await
             .is_err()
     );
-    let sideways = ledger::delegate(gateway, &lead_text, &peer_text, cents(1), "").await;
+    let sideways = ledger::delegate(gateway, &lead_text, &peer_text, micros(1), "").await;
     assert!(sideways.is_err(), "{sideways:?}");
     for (account, held) in [
         (Account::Agent(&boss_text), 65),
@@ -362,7 +359,7 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
         assert_eq!(ledger::balance(gateway, account).await.unwrap(), held);
     }
     let spending = ledger::spending(gateway).await.unwrap();
-    assert_eq!((spending.cap, spending.spent), (100, 30));
+    assert_eq!((spending.cap_micros, spending.spent_micros), (100, 30));
     assert_eq!(books::assert_balanced(owner).await, 5);
 
     agents::retire(gateway, &boss).await.unwrap();

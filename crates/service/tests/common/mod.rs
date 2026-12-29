@@ -14,7 +14,7 @@ use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{DenyReason, Engine};
 use geekofio_service::{ApprovalRefusal, Call, Config, Gateway, Outcome, Permit, Refusal};
 use geekofio_store::approval::{self, Filed, Pending, RequestId};
-use geekofio_store::ledger::{self, Account, Cents};
+use geekofio_store::ledger::{self, Account, Micros};
 use geekofio_store::{agents, audit, lease};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
@@ -104,7 +104,7 @@ pub async fn session(pool: &PgPool, role: &'static str, connections: u32) -> PgP
 
 fn config() -> Config {
     Config {
-        approval_threshold_cents: THRESHOLD,
+        approval_threshold_micros: THRESHOLD,
         approval_wait: DAY,
     }
 }
@@ -138,13 +138,11 @@ impl World {
         agents::create_root(&world.steward, &uid("boss"), true, SystemTime::now() + DAY)
             .await
             .unwrap();
-        world.open("boss").await;
         for (agent, parent) in [("lead", "boss"), ("worker", "lead"), ("peer", "boss")] {
             world.join(parent, agent).await;
-            world.open(agent).await;
         }
-        let cents = |amount| Cents::new(amount).unwrap();
-        ledger::fund(&world.steward, &text("boss"), cents(10_000), "month")
+        let micros = |amount| Micros::new(amount).unwrap();
+        ledger::fund(&world.steward, &text("boss"), micros(10_000), "month")
             .await
             .unwrap();
         for (parent, child, amount) in [
@@ -155,7 +153,7 @@ impl World {
                 &world.books,
                 &text(parent),
                 &text(child),
-                cents(amount),
+                micros(amount),
                 "budget",
             )
             .await
@@ -169,12 +167,6 @@ impl World {
             .await
             .unwrap();
         agents::activate(&self.books, &uid(agent)).await.unwrap();
-    }
-
-    pub async fn open(&self, agent: &str) {
-        ledger::open_account(&self.books, &text(agent))
-            .await
-            .unwrap();
     }
 
     pub async fn holds(&self, agent: &str) -> i64 {
@@ -401,18 +393,18 @@ pub fn read_task() -> Call {
     }
 }
 
-pub fn create(agent: &str, budget_cents: i64) -> Call {
+pub fn create(agent: &str, budget_micros: i64) -> Call {
     Call::CreateSubordinate {
         agent: agent.to_owned(),
         expires_at: soon(),
-        budget_cents,
+        budget_micros,
     }
 }
 
-pub fn fund(agent: &str, amount_cents: i64) -> Call {
+pub fn fund(agent: &str, amount_micros: i64) -> Call {
     Call::FundSubordinate {
         agent: agent.to_owned(),
-        amount_cents,
+        amount_micros,
     }
 }
 

@@ -34,13 +34,6 @@ async fn balance(pool: &PgPool, name: &str) -> i64 {
     ledger::balance(pool, Account::Agent(&name)).await.unwrap()
 }
 
-async fn open(pool: &PgPool, name: &str) {
-    let gateway = session(pool, AS_GATEWAY).await;
-    ledger::open_account(&gateway, &uid(name).to_string())
-        .await
-        .unwrap();
-}
-
 #[sqlx::test(migrations = false)]
 async fn a_root_is_created_as_asked(pool: PgPool) {
     migrate(&pool).await;
@@ -138,7 +131,6 @@ async fn the_tree_shows_who_may_act(pool: PgPool) {
          alter table geekofio.agent enable always trigger agent_is_final",
     )
     .await;
-    open(&pool, "boss").await;
 
     let out = done(&pool, &["agents"]).await;
     assert_eq!(
@@ -155,7 +147,7 @@ async fn the_tree_shows_who_may_act(pool: PgPool) {
         "{out}"
     );
     assert!(out.contains("active, until 2100-01-01 00:00:00 UTC, $0.00\n"));
-    assert!(out.contains("retired, until 2100-01-01 00:00:00 UTC, no account\n"));
+    assert!(out.contains("retired, until 2100-01-01 00:00:00 UTC, $0.00\n"));
 
     let status = done(&pool, &["status"]).await;
     let roots = status.split_once("root agents\n").unwrap().1;
@@ -193,7 +185,6 @@ async fn an_agent_cut_off_from_every_root_is_not_trusted(pool: PgPool) {
 async fn funding_moves_exactly_that_much(pool: PgPool) {
     migrate(&pool).await;
     create(&pool, "boss").await;
-    open(&pool, "boss").await;
 
     let before = rows(&pool).await;
     let output = refused(&pool, &["fund", "boss", "0.29"], "add --yes").await;
@@ -205,13 +196,13 @@ async fn funding_moves_exactly_that_much(pool: PgPool) {
 
     let out = done(&pool, &["fund", "boss", "0.29", "--yes"]).await;
     assert!(out.ends_with("funded. balance after: $0.29\n"), "{out}");
-    assert_eq!(balance(&pool, "boss").await, 29);
+    assert_eq!(balance(&pool, "boss").await, 290_000);
     let line = ["fund", "boss", "300", "--memo", "january", "--yes"];
     let out = done(&pool, &line).await;
     assert!(out.contains("balance before: $0.29\n"), "{out}");
-    assert_eq!(balance(&pool, "boss").await, 30_029);
+    assert_eq!(balance(&pool, "boss").await, 300_290_000);
     let funding = ledger::balance(&pool, Account::Funding).await.unwrap();
-    assert_eq!(funding, -30_029);
+    assert_eq!(funding, -300_290_000);
     let memos: Vec<String> =
         sqlx::query_scalar("select memo from geekofio.ledger_transaction order by id")
             .fetch_all(&pool)
@@ -226,14 +217,20 @@ async fn only_an_active_root_with_an_account_is_funded(pool: PgPool) {
     let gateway = session(&pool, AS_GATEWAY).await;
     create(&pool, "boss").await;
     create(&pool, "gone").await;
+    // Only the tables' owner can leave an agent without an account.
+    let opening = "alter table geekofio.agent disable trigger agent_open_account";
+    run(&pool, opening).await;
+    create(&pool, "bare").await;
+    let opening = "alter table geekofio.agent enable always trigger agent_open_account";
+    run(&pool, opening).await;
+    let out = done(&pool, &["agents"]).await;
+    assert!(out.contains("UTC, no account\n"), "{out}");
     let fund = |name| ["fund", name, "1", "--yes"];
     let before = rows(&pool).await;
-    refused(&pool, &fund("boss"), "no ledger account yet").await;
+    refused(&pool, &fund("bare"), "has no ledger account").await;
     refused(&pool, &fund("nobody"), "no agent is registered").await;
     assert_eq!(rows(&pool).await, before);
 
-    open(&pool, "boss").await;
-    open(&pool, "gone").await;
     agents::propose_subordinate(
         &gateway,
         &uid("boss"),
@@ -281,19 +278,17 @@ async fn a_balance_that_cannot_be_read_is_not_taken_for_no_account(pool: PgPool)
 async fn a_transfer_that_cannot_be_read_back_is_still_made(pool: PgPool) {
     migrate(&pool).await;
     create(&pool, "boss").await;
-    open(&pool, "boss").await;
     blind_after(&pool, "ledger_transaction", "ledger_account").await;
     let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
     assert_written_unconfirmed(&output);
     assert!(output.out.ends_with("funded.\n"), "{output:?}");
-    assert_eq!(balance(&pool, "boss").await, 100);
+    assert_eq!(balance(&pool, "boss").await, 1_000_000);
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_busy_read_after_a_transfer_is_not_called_a_busy_write(pool: PgPool) {
     migrate(&pool).await;
     create(&pool, "boss").await;
-    open(&pool, "boss").await;
     // The balance reads until there is a transfer, and then as a lock kept too long.
     run(
         &pool,

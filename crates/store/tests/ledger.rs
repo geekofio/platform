@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use books::*;
 use common::{code, migrate, session};
-use geekofio_store::ledger::{self, Account, Cents, LedgerError};
+use geekofio_store::ledger::{self, Account, LedgerError, Micros};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
@@ -27,12 +27,15 @@ fn assert_unknown<T: std::fmt::Debug>(result: Result<T, LedgerError>) {
 }
 
 #[test]
-fn an_amount_is_at_least_one_cent() {
+fn an_amount_is_at_least_one_millionth() {
     for refused in [0, -1, i64::MIN] {
-        assert!(matches!(Cents::new(refused), Err(LedgerError::NotPositive)));
+        assert!(matches!(
+            Micros::new(refused),
+            Err(LedgerError::NotPositive)
+        ));
     }
     for amount in [1, i64::MAX] {
-        assert_eq!(Cents::new(amount).unwrap().get(), amount);
+        assert_eq!(Micros::new(amount).unwrap().get(), amount);
     }
 }
 
@@ -41,21 +44,21 @@ async fn each_call_records_its_kind_amount_and_memo(pool: PgPool) {
     let books = funded(pool).await;
     let gateway = &books.gateway;
 
-    ledger::delegate(gateway, "root", "a", cents(40), "d")
+    ledger::delegate(gateway, "root", "a", micros(40), "d")
         .await
         .unwrap();
-    ledger::give_back(gateway, "a", "root", cents(3), "r")
+    ledger::give_back(gateway, "a", "root", micros(3), "r")
         .await
         .unwrap();
-    ledger::record_cost(gateway, "a", cents(7), "c")
+    ledger::record_cost(gateway, "a", micros(7), "c")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, "a", cents(11), "p")
+    ledger::record_simulated_pay(gateway, "a", micros(11), "p")
         .await
         .unwrap();
 
     let rows: Vec<(String, i64, String)> = sqlx::query_as(
-        "select kind, amount_cents, memo from geekofio.ledger_transaction order by id",
+        "select kind, amount_micros, memo from geekofio.ledger_transaction order by id",
     )
     .fetch_all(&books.owner)
     .await
@@ -92,19 +95,15 @@ async fn a_refusal_that_is_not_an_overdraw_says_so(pool: PgPool) {
 
     for (result, sqlstate) in [
         (
-            ledger::record_cost(gateway, "root", cents(1), &long).await,
+            ledger::record_cost(gateway, "root", micros(1), &long).await,
             CHECK_VIOLATION,
         ),
         (
-            ledger::delegate(gateway, "a", "c", cents(1), "").await,
+            ledger::delegate(gateway, "a", "c", micros(1), "").await,
             CHECK_VIOLATION,
         ),
         (
-            ledger::open_account(gateway, "root").await,
-            UNIQUE_VIOLATION,
-        ),
-        (
-            ledger::record_cost(&books.steward, "root", cents(1), "").await,
+            ledger::record_cost(&books.steward, "root", micros(1), "").await,
             PERMISSION_DENIED,
         ),
     ] {
@@ -116,18 +115,9 @@ async fn a_refusal_that_is_not_an_overdraw_says_so(pool: PgPool) {
 async fn a_name_with_no_account_is_an_error(pool: PgPool) {
     let books = funded(pool).await;
     let gateway = &books.gateway;
-    let one = cents(1);
+    let one = micros(1);
 
     assert_unknown(ledger::balance(gateway, Account::Agent("nobody")).await);
-    let unregistered = ledger::open_account(gateway, "nobody").await;
-    assert!(
-        matches!(unregistered, Err(LedgerError::Unregistered)),
-        "{unregistered:?}"
-    );
-    // A registered agent whose parent has no account yet.
-    register(&books.owner, "d", Some("root")).await;
-    register(&books.owner, "e", Some("d")).await;
-    assert_unknown(ledger::open_account(gateway, "e").await);
     assert_unknown(ledger::fund(&books.steward, "nobody", one, "").await);
     assert_unknown(ledger::delegate(gateway, "root", "nobody", one, "").await);
     assert_unknown(ledger::delegate(gateway, "nobody", "a", one, "").await);
@@ -175,8 +165,8 @@ async fn a_reader_with_no_tables_or_no_grant_gets_an_error(pool: PgPool) {
 
     migrate(&pool).await;
     assert_eq!(ledger::balance(&pool, Account::Cost).await.unwrap(), 0);
-    ledger::set_cap(&pool, cents(1)).await.unwrap();
-    assert_eq!(ledger::spending(&pool).await.unwrap().cap, 1);
+    ledger::set_cap(&pool, micros(1)).await.unwrap();
+    assert_eq!(ledger::spending(&pool).await.unwrap().cap_micros, 1);
     let stranger = session(&pool, "set role pg_monitor").await;
     assert_unreadable(&stranger, PERMISSION_DENIED).await;
 }
@@ -191,7 +181,7 @@ async fn an_unreachable_database_is_an_error(pool: PgPool) {
     for error in [
         ledger::balance(&unreachable, Account::Cost).await.map(drop),
         ledger::spending(&unreachable).await.map(drop),
-        ledger::set_cap(&unreachable, cents(1)).await,
+        ledger::set_cap(&unreachable, micros(1)).await,
     ] {
         assert!(
             matches!(
@@ -210,8 +200,8 @@ async fn a_null_balance_is_an_error(pool: PgPool) {
     let books = funded(pool).await;
     ok(
         &books.owner,
-        "alter table geekofio.ledger_account alter column balance drop not null;
-         update geekofio.ledger_account set balance = null where kind = 'cost'",
+        "alter table geekofio.ledger_account alter column balance_micros drop not null;
+         update geekofio.ledger_account set balance_micros = null where kind = 'cost'",
     )
     .await;
 

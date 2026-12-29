@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{ApprovalRefusal, Call, ServiceError};
-use geekofio_store::ledger::{self, Cents};
+use geekofio_store::ledger::{self, Micros};
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
@@ -38,10 +38,10 @@ async fn registry(world: &World) -> [i64; 2] {
 async fn a_lapsed_lease_or_an_overdrawn_budget_registers_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     let before = registry(&world).await;
-    let (cents, balance) = (WORKER_HOLDS + 1, WORKER_HOLDS);
-    let outcome = world.call("worker", create("new", cents)).await;
+    let (micros, balance) = (WORKER_HOLDS + 1, WORKER_HOLDS);
+    let outcome = world.call("worker", create("new", micros)).await;
     let over = DenyReason::OverBudget {
-        cents,
+        micros,
         held: balance,
     };
     assert_eq!(denied(outcome), over);
@@ -95,7 +95,7 @@ async fn a_held_subordinate_starts_only_on_an_approval(pool: PgPool) {
     let filed = world.pending().await;
     let filed = &filed[0];
     assert_eq!(filed.resource, text("yes"));
-    assert!(filed.context.contains(&format!("\"budgetCents\": {BIG}")));
+    assert!(filed.context.contains(&format!("\"budgetMicros\": {BIG}")));
     assert!(filed.context.contains("\"expiresAtMicros\": "));
 
     world.answer(claimed, true).await;
@@ -129,7 +129,7 @@ async fn a_claim_must_match_what_the_steward_was_shown(pool: PgPool) {
     let other_expiry = Call::CreateSubordinate {
         agent: "new".to_owned(),
         expires_at: soon() - Duration::from_secs(1),
-        budget_cents: BIG,
+        budget_micros: BIG,
     };
     for call in [create("new", BIG + 1), other_expiry] {
         let outcome = world.claim("lead", call, id).await;
@@ -193,8 +193,8 @@ async fn a_claim_reads_and_decides_everything_again(pool: PgPool) {
     assert_eq!(denied(outcome), DenyReason::LeaseLapsed);
     lease::check_in(&world.steward, DAY).await.unwrap();
 
-    let cents = Cents::new(LEAD_HOLDS - BIG + 1).unwrap();
-    ledger::delegate(&world.books, &text("lead"), &text("worker"), cents, "move")
+    let micros = Micros::new(LEAD_HOLDS - BIG + 1).unwrap();
+    ledger::delegate(&world.books, &text("lead"), &text("worker"), micros, "move")
         .await
         .unwrap();
     let outcome = world.claim("lead", fund("worker", BIG), money).await;

@@ -17,7 +17,7 @@ const FUNCTIONS: [&str; 3] = [
 ];
 const EXCEEDED: &str = "spending_cap_not_exceeded";
 
-/// `root` holds 100 cents and the cap is 10.
+/// `root` holds 100 micros and the cap is 10.
 async fn capped(pool: PgPool) -> Books {
     let books = funded(pool).await;
     cap(&books, 10).await;
@@ -26,7 +26,7 @@ async fn capped(pool: PgPool) -> Books {
 
 async fn assert_unmoved(books: &Books) {
     let spending = ledger::spending(&books.gateway).await.unwrap();
-    assert_eq!((spending.cap, spending.spent), (10, 0));
+    assert_eq!((spending.cap_micros, spending.spent_micros), (10, 0));
     assert_eq!(assert_balanced(&books.owner).await, 1);
     ok(&books.gateway, insert("cost", "root", "cost", "10")).await;
 }
@@ -34,10 +34,10 @@ async fn assert_unmoved(books: &Books) {
 #[sqlx::test(migrations = false)]
 async fn only_the_steward_sets_a_cap_and_neither_role_writes_the_total(pool: PgPool) {
     let books = capped(pool).await;
-    let set = "insert into geekofio.spending_cap (cents) values (1000)";
+    let set = "insert into geekofio.spending_cap (micros) values (1000)";
 
     denied(&books.gateway, set).await;
-    let refusal = ledger::set_cap(&books.gateway, cents(1000)).await;
+    let refusal = ledger::set_cap(&books.gateway, micros(1000)).await;
     assert!(
         matches!(&refusal, Err(LedgerError::Database(e)) if common::code(e).as_deref() == Some(PERMISSION_DENIED)),
         "{refusal:?}"
@@ -66,13 +66,13 @@ async fn only_the_steward_sets_a_cap_and_neither_role_writes_the_total(pool: PgP
             transaction.rollback().await.unwrap();
         }
         for sql in [
-            "update geekofio.spending_cap set cents = 1000",
-            "update geekofio.spending_total set cap_cents = 1000",
-            "update geekofio.spending_total set total_cents = 0",
+            "update geekofio.spending_cap set micros = 1000",
+            "update geekofio.spending_total set cap_micros = 1000",
+            "update geekofio.spending_total set total_micros = 0",
             "update geekofio.spending_total set month = now()",
-            "insert into geekofio.spending_total (month, total_cents) values (now(), 0)",
-            "insert into geekofio.spending_cap (id, cents) overriding system value values (99, 1)",
-            "insert into geekofio.spending_cap (set_at, cents) values (now(), 1)",
+            "insert into geekofio.spending_total (month, total_micros) values (now(), 0)",
+            "insert into geekofio.spending_cap (id, micros) overriding system value values (99, 1)",
+            "insert into geekofio.spending_cap (set_at, micros) values (now(), 1)",
             "select setval('geekofio.spending_cap_id_seq', 1)",
         ] {
             denied(role, sql).await;
@@ -80,7 +80,10 @@ async fn only_the_steward_sets_a_cap_and_neither_role_writes_the_total(pool: PgP
     }
     assert_unmoved(&books).await;
     ok(&books.steward, set).await;
-    assert_eq!(ledger::spending(&books.gateway).await.unwrap().cap, 1000);
+    assert_eq!(
+        ledger::spending(&books.gateway).await.unwrap().cap_micros,
+        1000
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -100,7 +103,7 @@ async fn no_shape_of_insert_gets_past_the_cap(pool: PgPool) {
     let over = insert("cost", "root", "cost", "11");
     let (root, sink) = (id("root"), id("cost"));
     let into = "insert into geekofio.ledger_transaction
-                    (kind, from_account_id, to_account_id, amount_cents, memo)";
+                    (kind, from_account_id, to_account_id, amount_micros, memo)";
 
     for sql in [
         over.clone(),
@@ -119,7 +122,7 @@ async fn no_shape_of_insert_gets_past_the_cap(pool: PgPool) {
     let mut copy = connection
         .copy_in_raw(
             "copy geekofio.ledger_transaction
-                 (kind, from_account_id, to_account_id, amount_cents, memo) from stdin",
+                 (kind, from_account_id, to_account_id, amount_micros, memo) from stdin",
         )
         .await
         .unwrap();
@@ -146,7 +149,7 @@ async fn no_shape_of_insert_gets_past_the_cap(pool: PgPool) {
     for (column, value) in [("recorded_at", "'2000-01-01'"), ("id", "99")] {
         let sql = format!(
             "insert into geekofio.ledger_transaction
-                 ({column}, kind, from_account_id, to_account_id, amount_cents, memo)
+                 ({column}, kind, from_account_id, to_account_id, amount_micros, memo)
              overriding system value values ({value}, 'cost', {root}, {sink}, 1, '')"
         );
         denied(gateway, sql).await;
@@ -190,7 +193,7 @@ async fn neither_role_can_fire_the_functions_from_its_own_table(pool: PgPool) {
     migrate(&pool).await;
     let attach = |function: &str| {
         format!(
-            "create temp table forged (kind text, amount_cents bigint, cents bigint,
+            "create temp table forged (kind text, amount_micros bigint, micros bigint,
                  recorded_at timestamptz);
              create trigger forged before insert on pg_temp.forged
                  for each row execute function {function}()"

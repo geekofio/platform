@@ -9,10 +9,10 @@ use common::{code, migrate, session};
 use geekofio_store::ledger::{self, LedgerError};
 use sqlx::PgPool;
 
-/// Cents held by all agents together, which only the steward may raise.
+/// Micros held by all agents together, which only the steward may raise.
 async fn budgets(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
-        "select sum(balance)::int8 from geekofio.ledger_account where kind = 'agent'",
+        "select sum(balance_micros)::int8 from geekofio.ledger_account where kind = 'agent'",
     )
     .fetch_one(pool)
     .await
@@ -33,7 +33,7 @@ async fn the_gateway_cannot_mint(pool: PgPool) {
     let before = budgets(&books.owner).await;
 
     denied(gateway, insert("fund", "funding", "root", "1")).await;
-    let fund = ledger::fund(gateway, "root", cents(1), "").await;
+    let fund = ledger::fund(gateway, "root", micros(1), "").await;
     assert!(
         matches!(&fund, Err(LedgerError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
         "{fund:?}"
@@ -53,9 +53,9 @@ async fn the_gateway_cannot_mint(pool: PgPool) {
     )
     .await;
     for sql in [
-        "insert into geekofio.ledger_account (agent_uid, balance) values ('rich', 100)",
+        "insert into geekofio.ledger_account (agent_uid, balance_micros) values ('rich', 100)",
         "insert into geekofio.ledger_account (kind) values ('funding')",
-        "update geekofio.ledger_account set balance = 1000",
+        "update geekofio.ledger_account set balance_micros = 1000",
     ] {
         denied(gateway, sql).await;
     }
@@ -108,7 +108,7 @@ async fn neither_role_can_change_or_remove_anything(pool: PgPool) {
                 denied(role, sql).await;
             }
         }
-        for column in ["balance", "parent_id", "kind", "agent_uid"] {
+        for column in ["balance_micros", "parent_id", "kind", "agent_uid"] {
             denied(
                 role,
                 format!("update geekofio.ledger_account set {column} = {column}"),
@@ -116,7 +116,7 @@ async fn neither_role_can_change_or_remove_anything(pool: PgPool) {
             .await;
         }
         for column in [
-            "amount_cents",
+            "amount_micros",
             "from_account_id",
             "to_account_id",
             "recorded_at",
@@ -135,7 +135,7 @@ async fn neither_role_can_change_or_remove_anything(pool: PgPool) {
             };
             let sql = format!(
                 "insert into geekofio.ledger_transaction
-                     ({column}, kind, from_account_id, to_account_id, amount_cents, memo)
+                     ({column}, kind, from_account_id, to_account_id, amount_micros, memo)
                  overriding system value values ({value}, 'cost', 2, 3, 1, '')"
             );
             denied(role, sql).await;
@@ -224,7 +224,7 @@ async fn a_membership_that_is_not_inherited_does_not_fund(pool: PgPool) {
 /// A table of the role's own, shaped like the ledger, to fire the balance trigger from.
 const ATTACH: &str = "
     create temp table forged (
-        from_account_id bigint, to_account_id bigint, amount_cents bigint, kind text);
+        from_account_id bigint, to_account_id bigint, amount_micros bigint, kind text);
     create trigger forged after insert on pg_temp.forged
         for each row execute function geekofio.ledger_apply()
 ";
@@ -278,7 +278,8 @@ async fn the_triggers_are_the_migrators_and_pin_their_search_path(pool: PgPool) 
         functions,
         [
             ("ledger_apply".to_owned(), true, path.clone(), true, 0),
-            ("ledger_authorise".to_owned(), false, path, true, 0),
+            ("ledger_authorise".to_owned(), false, path.clone(), true, 0),
+            ("ledger_receiver_may_act".to_owned(), true, path, true, 0),
         ]
     );
 
@@ -305,31 +306,28 @@ async fn the_triggers_fire_for_a_replica_session(pool: PgPool) {
     refused(&replica, over, CHECK_VIOLATION, Some(OVERDRAW)).await;
     ok(&replica, insert("cost", "root", "cost", "1")).await;
 
-    // Foreign keys are off here, so the gateway can open an account under `funding`.
-    let gateway = session(
-        &books.owner,
-        "set session_replication_role = replica; set role geekofio_gateway",
-    )
-    .await;
+    // Foreign keys are off here, so an account can be written under `funding`.
     let under_funding = format!(
         "insert into geekofio.ledger_account (agent_uid, parent_id) values ('x', {})",
         id("funding")
     );
     let registry = Some("ledger_account_follows_the_registry");
-    register(&books.owner, "x", None).await;
-    refused(&gateway, under_funding.clone(), CHECK_VIOLATION, registry).await;
+    let root =
+        "insert into geekofio.agent (uid, expires_at) values ('x', now() + interval '1 day')";
+    unopened(&books.owner, root).await;
+    refused(&replica, under_funding.clone(), CHECK_VIOLATION, registry).await;
     // With the registry's check out of the way, the route still holds.
     ok(
         &books.owner,
         "alter table geekofio.ledger_account disable trigger agent_ledger_account",
     )
     .await;
-    ok(&gateway, under_funding).await;
+    ok(&replica, under_funding).await;
     for (kind, from, to) in [("delegate", "funding", "x"), ("return", "x", "funding")] {
         let sql = insert(kind, from, to, "1");
-        refused(&gateway, sql, CHECK_VIOLATION, Some(ROUTE)).await;
+        refused(&replica, sql, CHECK_VIOLATION, Some(ROUTE)).await;
     }
-    ok(&gateway, insert("delegate", "root", "a", "1")).await;
-    ok(&gateway, insert("return", "a", "root", "1")).await;
+    ok(&replica, insert("delegate", "root", "a", "1")).await;
+    ok(&replica, insert("return", "a", "root", "1")).await;
     assert_balanced(&books.owner).await;
 }

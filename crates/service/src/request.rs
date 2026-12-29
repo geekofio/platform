@@ -38,7 +38,7 @@ pub(crate) struct Asked {
 
 pub(crate) struct Records<'a> {
     pub(crate) pool: &'a PgPool,
-    pub(crate) approval_threshold_cents: i64,
+    pub(crate) approval_threshold_micros: i64,
 }
 
 impl Records<'_> {
@@ -58,10 +58,10 @@ impl Records<'_> {
         match call {
             Call::CreateSubordinate {
                 expires_at,
-                budget_cents,
+                budget_micros,
                 ..
             } => {
-                positive(*budget_cents)?;
+                positive(*budget_micros)?;
                 if stage == Stage::Call {
                     // A registered name is spent for good, so nothing is written for a
                     // call that the lease or the ledger already refuses.
@@ -70,13 +70,13 @@ impl Records<'_> {
                         return Err(lapsed(&lease).into());
                     }
                 }
-                let (held, flags) = self.budget(actor, *budget_cents).await?;
+                let (held, flags) = self.budget(actor, *budget_micros).await?;
                 context = flags;
                 if stage == Stage::Call {
-                    let cents = *budget_cents;
-                    if cents > held {
+                    let micros = *budget_micros;
+                    if micros > held {
                         draft.record.extend(context);
-                        return Err(DenyReason::OverBudget { cents, held }.into());
+                        return Err(DenyReason::OverBudget { micros, held }.into());
                     }
                     agents::propose_subordinate(self.pool, actor, &resource, *expires_at)
                         .await
@@ -92,10 +92,10 @@ impl Records<'_> {
                 }
                 entities.extend(proposal.entities().map_err(registry)?);
             }
-            Call::FundSubordinate { amount_cents, .. } => {
-                positive(*amount_cents)?;
+            Call::FundSubordinate { amount_micros, .. } => {
+                positive(*amount_micros)?;
                 entities.extend(self.subordinate(&resource).await?);
-                context = self.budget(actor, *amount_cents).await?.1;
+                context = self.budget(actor, *amount_micros).await?.1;
             }
             Call::RetireSubordinate { .. } => {
                 entities.extend(self.subordinate(&resource).await?);
@@ -129,7 +129,7 @@ impl Records<'_> {
     async fn budget(
         &self,
         actor: &EntityUid,
-        cents: i64,
+        micros: i64,
     ) -> Result<(i64, Vec<(String, RestrictedExpression)>), Box<DenyReason>> {
         let account = actor.to_string();
         let held = ledger::balance(self.pool, Account::Agent(&account))
@@ -137,8 +137,11 @@ impl Records<'_> {
             .map_err(|error| ledger_refusal(&error))?;
         let flag = |name: &str, value| (name.to_owned(), RestrictedExpression::new_bool(value));
         let flags = vec![
-            flag("withinParentBudget", cents <= held),
-            flag("aboveApprovalBudget", cents > self.approval_threshold_cents),
+            flag("withinParentBudget", micros <= held),
+            flag(
+                "aboveApprovalBudget",
+                micros > self.approval_threshold_micros,
+            ),
         ];
         Ok((held, flags))
     }
@@ -165,9 +168,9 @@ pub(crate) fn to_context(
     })
 }
 
-fn positive(cents: i64) -> Result<(), Box<DenyReason>> {
-    if cents < 1 {
-        return Err(DenyReason::InvalidAmount { cents }.into());
+fn positive(micros: i64) -> Result<(), Box<DenyReason>> {
+    if micros < 1 {
+        return Err(DenyReason::InvalidAmount { micros }.into());
     }
     Ok(())
 }

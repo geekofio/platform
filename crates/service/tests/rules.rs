@@ -8,7 +8,7 @@ use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::Call;
 use geekofio_store::agents;
-use geekofio_store::ledger::{self, Cents};
+use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -49,7 +49,7 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     allowed(world.call("lead", fund("worker", THRESHOLD)).await);
     assert_eq!(flags(&world).await, (true, false));
     let entry = world.last().await;
-    assert!(entry.context.contains(r#"["amountCents","long",500]"#));
+    assert!(entry.context.contains(r#"["amountMicros","long",500]"#));
 
     held(world.call("lead", fund("worker", THRESHOLD + 1)).await);
     assert_eq!(flags(&world).await, (true, true));
@@ -57,7 +57,7 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     let filed = world.pending().await;
     assert_eq!(
         filed.last().unwrap().context,
-        "{\"aboveApprovalBudget\": true, \"amountCents\": 3000, \"withinParentBudget\": true}"
+        "{\"aboveApprovalBudget\": true, \"amountMicros\": 3000, \"withinParentBudget\": true}"
     );
 
     let over = world.call("lead", fund("worker", LEAD_HOLDS + 1)).await;
@@ -71,8 +71,8 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
 async fn the_budget_flags_come_from_the_ledger(pool: PgPool) {
     let world = World::new(pool).await;
     allowed(world.call("lead", fund("worker", THRESHOLD)).await);
-    let cents = Cents::new(LEAD_HOLDS - THRESHOLD + 1).unwrap();
-    ledger::delegate(&world.books, &text("lead"), &text("worker"), cents, "move")
+    let micros = Micros::new(LEAD_HOLDS - THRESHOLD + 1).unwrap();
+    ledger::delegate(&world.books, &text("lead"), &text("worker"), micros, "move")
         .await
         .unwrap();
     let same = world.call("lead", fund("worker", THRESHOLD)).await;
@@ -86,15 +86,15 @@ async fn the_budget_flags_come_from_the_ledger(pool: PgPool) {
 async fn creating_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     let world = World::new(pool).await;
     assert_eq!(world.holds("worker").await, WORKER_HOLDS);
-    for (name, cents) in [("one", 1), ("free", THRESHOLD)] {
-        allowed(world.call("worker", create(name, cents)).await);
+    for (name, micros) in [("one", 1), ("free", THRESHOLD)] {
+        allowed(world.call("worker", create(name, micros)).await);
         assert_eq!(flags(&world).await, (true, false));
         // Registered, and it may act once something with the permit activates it.
         agents::activate(&world.books, &uid(name)).await.unwrap();
         allowed(world.call(name, read_task()).await);
     }
-    for (name, cents) in [("big", THRESHOLD + 1), ("all", WORKER_HOLDS)] {
-        held(world.call("worker", create(name, cents)).await);
+    for (name, micros) in [("big", THRESHOLD + 1), ("all", WORKER_HOLDS)] {
+        held(world.call("worker", create(name, micros)).await);
         assert_eq!(flags(&world).await, (true, true));
         let proposal = agents::proposal(&world.books, &uid(name)).await.unwrap();
         assert_eq!(
@@ -103,23 +103,23 @@ async fn creating_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
         );
     }
     let over = world.call("worker", create("over", WORKER_HOLDS + 1)).await;
-    let (cents, held) = (WORKER_HOLDS + 1, WORKER_HOLDS);
-    assert_eq!(denied(over), DenyReason::OverBudget { cents, held });
+    let (micros, held) = (WORKER_HOLDS + 1, WORKER_HOLDS);
+    assert_eq!(denied(over), DenyReason::OverBudget { micros, held });
     assert_eq!(flags(&world).await, (false, true));
     world.finish().await;
 }
 
 #[sqlx::test(migrations = false)]
-async fn an_amount_under_one_cent_is_refused_before_anything_is_registered(pool: PgPool) {
+async fn an_amount_under_one_millionth_is_refused_before_anything_is_registered(pool: PgPool) {
     let world = World::new(pool).await;
     let agents_before = world.count("geekofio.agent").await;
-    for cents in [0, -1, i64::MIN] {
-        for call in [fund("worker", cents), create("new", cents)] {
+    for micros in [0, -1, i64::MIN] {
+        for call in [fund("worker", micros), create("new", micros)] {
             let reason = denied(world.call("lead", call).await);
-            assert_eq!(reason, DenyReason::InvalidAmount { cents });
+            assert_eq!(reason, DenyReason::InvalidAmount { micros });
             let row = world.last().await;
             assert_eq!(row.reason.as_deref(), Some("invalid_amount"));
-            assert_eq!(row.detail(), format!("{cents} cents"));
+            assert_eq!(row.detail(), format!("{micros} micros"));
             assert_eq!(row.chain, [text("boss"), text("lead")]);
         }
     }
@@ -143,8 +143,8 @@ async fn an_agent_acts_on_its_own_subordinates_only(pool: PgPool) {
     ] {
         if agent == "peer" && matches!(call, Call::FundSubordinate { .. }) {
             // With money of its own, so that only the parentage refuses.
-            let cents = Cents::new(100).unwrap();
-            ledger::delegate(&world.books, &text("boss"), &text("peer"), cents, "budget")
+            let micros = Micros::new(100).unwrap();
+            ledger::delegate(&world.books, &text("boss"), &text("peer"), micros, "budget")
                 .await
                 .unwrap();
         }
@@ -183,7 +183,7 @@ async fn a_subordinate_cannot_outlive_its_parent_or_start_expired(pool: PgPool) 
     let until = |expires_at| Call::CreateSubordinate {
         agent: "new".to_owned(),
         expires_at,
-        budget_cents: 1,
+        budget_micros: 1,
     };
     for expires_at in [
         SystemTime::now() + DAY * 2,
@@ -201,6 +201,6 @@ async fn a_subordinate_cannot_outlive_its_parent_or_start_expired(pool: PgPool) 
     let micros = at.duration_since(UNIX_EPOCH).unwrap().as_micros();
     let context = world.last().await.context;
     assert!(context.contains(&format!(r#"["expiresAtMicros","long",{micros}]"#)));
-    assert!(context.contains(r#"["budgetCents","long",1]"#));
+    assert!(context.contains(r#"["budgetMicros","long",1]"#));
     world.finish().await;
 }

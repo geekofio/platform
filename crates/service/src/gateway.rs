@@ -19,8 +19,9 @@ use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// Creating or funding a subordinate with more than this needs the steward.
-    pub approval_threshold_cents: i64,
+    /// Creating or funding a subordinate with more than this, in millionths of a US dollar,
+    /// needs the steward.
+    pub approval_threshold_micros: i64,
     /// How long the steward has to decide a request and the agent to claim it.
     pub approval_wait: Duration,
 }
@@ -203,7 +204,7 @@ impl Gateway {
     ) -> Result<Logged, ServiceError> {
         let records = Records {
             pool: &self.pool,
-            approval_threshold_cents: self.config.approval_threshold_cents,
+            approval_threshold_micros: self.config.approval_threshold_micros,
         };
         let mut draft = Draft {
             chain: Vec::new(),

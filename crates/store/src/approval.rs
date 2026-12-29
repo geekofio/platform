@@ -17,6 +17,11 @@ use crate::{StoreError, context, durable};
 use digest::{MAX_DEPTH, Request};
 pub use pending::{Filed, Pending, pending};
 
+/// The context attributes that carry money, in millionths of a US dollar. The service writes
+/// them and whoever shows a request reads them.
+pub const AMOUNT_MICROS: &str = "amountMicros";
+pub const BUDGET_MICROS: &str = "budgetMicros";
+
 /// An action that needs a human decision.
 #[derive(Debug, Clone, Copy)]
 pub struct Proposal<'a> {

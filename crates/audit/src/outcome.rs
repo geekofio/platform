@@ -189,8 +189,8 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         DenyReason::InvalidIdentifier { message } => {
             (ReasonCode::InvalidIdentifier, message.clone())
         }
-        DenyReason::InvalidAmount { cents } => {
-            (ReasonCode::InvalidAmount, format!("{cents} cents"))
+        DenyReason::InvalidAmount { micros } => {
+            (ReasonCode::InvalidAmount, format!("{micros} micros"))
         }
         DenyReason::UnknownAgent { agent } => (ReasonCode::UnknownAgent, agent.clone()),
         DenyReason::ProposedAgent { agent } => (ReasonCode::ProposedAgent, agent.clone()),
@@ -202,9 +202,9 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         DenyReason::RegistryRefused { message } => (ReasonCode::RegistryRefused, message.clone()),
         DenyReason::LedgerUnreadable { message } => (ReasonCode::LedgerUnreadable, message.clone()),
         DenyReason::ForeignProposal { agent } => (ReasonCode::ForeignProposal, agent.clone()),
-        DenyReason::OverBudget { cents, held } => (
+        DenyReason::OverBudget { micros, held } => (
             ReasonCode::OverBudget,
-            format!("{cents} cents, the parent holds {held}"),
+            format!("{micros} micros, the parent holds {held}"),
         ),
         DenyReason::Overtaken { message } => (ReasonCode::Overtaken, message.clone()),
         DenyReason::LeaseUnreadable { message } => (ReasonCode::LeaseUnreadable, message.clone()),

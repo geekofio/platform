@@ -30,23 +30,9 @@ fn account(name: &str, parent: Option<&str>) -> String {
     )
 }
 
-/// `org` with accounts for everyone above `worker`, and for `peer` and `other`.
-async fn accounts(pool: PgPool) -> Books {
-    let books = org(pool).await;
-    for name in ["boss", "lead", "peer", "other"] {
-        ledger::open_account(&books.gateway, &text(name))
-            .await
-            .unwrap();
-    }
-    books
-}
-
 #[sqlx::test(migrations = false)]
 async fn an_account_takes_its_parent_from_the_registry(pool: PgPool) {
-    let books = accounts(pool).await;
-    ledger::open_account(&books.gateway, &text("worker"))
-        .await
-        .unwrap();
+    let books = org(pool).await;
 
     let parents: Vec<(String, Option<String>)> = sqlx::query_as(
         "select c.agent_uid, p.agent_uid from geekofio.ledger_account c
@@ -61,55 +47,49 @@ async fn an_account_takes_its_parent_from_the_registry(pool: PgPool) {
         parents,
         [
             row("boss", None),
-            row("lead", Some("boss")),
-            row("peer", Some("boss")),
             row("other", None),
+            row("lead", Some("boss")),
             row("worker", Some("lead")),
+            row("peer", Some("boss")),
+            row("stranger", Some("other")),
         ]
     );
 }
 
 #[sqlx::test(migrations = false)]
 async fn an_account_that_disagrees_with_the_registry_is_refused(pool: PgPool) {
-    let books = accounts(pool).await;
-    let replica = session(
+    let books = org(pool).await;
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
+    unopened(
         &books.owner,
-        "set session_replication_role = replica; set role geekofio_gateway",
-    )
-    .await;
-    ok(
-        &books.steward,
         root("third", false, "now() + interval '1 hour'"),
     )
     .await;
+    unopened(&books.owner, child("spare", "lead")).await;
 
-    for gateway in [&books.gateway, &replica] {
+    for owner in [&books.owner, &replica] {
         for (name, parent) in [
-            ("worker", Some("peer")),
-            ("worker", Some("boss")),
-            ("worker", Some("other")),
-            ("worker", None),
+            ("spare", Some("peer")),
+            ("spare", Some("boss")),
+            ("spare", Some("other")),
+            ("spare", None),
             ("third", Some("boss")),
         ] {
-            refused(gateway, account(name, parent), CHECK_VIOLATION, FOLLOWS).await;
+            refused(owner, account(name, parent), CHECK_VIOLATION, FOLLOWS).await;
         }
     }
-    ok(&replica, account("worker", Some("lead"))).await;
-    ok(&books.gateway, account("third", None)).await;
+    ok(&replica, account("spare", Some("lead"))).await;
+    ok(&books.owner, account("third", None)).await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn an_unregistered_agent_has_no_account(pool: PgPool) {
-    let books = accounts(pool).await;
-    let replica = session(
-        &books.owner,
-        "set session_replication_role = replica; set role geekofio_gateway",
-    )
-    .await;
+    let books = org(pool).await;
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
 
     let registered = Some("ledger_account_agent_is_registered");
     refused(
-        &books.gateway,
+        &books.owner,
         account("ghost", None),
         FOREIGN_KEY_VIOLATION,
         registered,
@@ -118,8 +98,6 @@ async fn an_unregistered_agent_has_no_account(pool: PgPool) {
     for parent in [None, Some("lead")] {
         refused(&replica, account("ghost", parent), CHECK_VIOLATION, FOLLOWS).await;
     }
-    let api = ledger::open_account(&books.gateway, &text("ghost")).await;
-    assert!(matches!(api, Err(LedgerError::Unregistered)), "{api:?}");
     let missing = ledger::balance(&books.gateway, Account::Agent(&text("ghost"))).await;
     assert!(
         matches!(missing, Err(LedgerError::UnknownAccount)),
@@ -129,10 +107,10 @@ async fn an_unregistered_agent_has_no_account(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn even_the_owner_cannot_change_an_account_or_remove_its_agent(pool: PgPool) {
-    let books = accounts(pool).await;
+    let books = org(pool).await;
     let replica = session(&books.owner, "set session_replication_role = replica").await;
-    ok(
-        &books.steward,
+    unopened(
+        &books.owner,
         root("third", false, "now() + interval '1 hour'"),
     )
     .await;
@@ -168,7 +146,7 @@ async fn even_the_owner_cannot_change_an_account_or_remove_its_agent(pool: PgPoo
         }
         ok(
             owner,
-            "update geekofio.ledger_account set balance = balance",
+            "update geekofio.ledger_account set balance_micros = balance_micros",
         )
         .await;
     }

@@ -167,7 +167,8 @@ struct Row {
     read: i64,
 }
 
-/// Registers an agent with no parent. The pool must hold the steward's role.
+/// Registers an agent with no parent, and opens its ledger account. The pool must hold the
+/// steward's role.
 pub async fn create_root(
     pool: &PgPool,
     agent: &EntityUid,

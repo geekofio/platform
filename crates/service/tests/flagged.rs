@@ -201,7 +201,7 @@ fn contradicting(pool: PgPool, doctored: &[&str]) -> Gateway {
     )
     .unwrap();
     let config = Config {
-        approval_threshold_cents: THRESHOLD,
+        approval_threshold_micros: THRESHOLD,
         approval_wait: DAY,
     };
     Gateway::new(engine, pool, config)
