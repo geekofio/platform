@@ -18,6 +18,18 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
+    /// This failure with a later one's message under its own. Its exit code stands.
+    pub(crate) fn then(self, later: Self) -> Self {
+        let (_, later) = later.report();
+        let both = |message: String| format!("{message}\n{}", later.trim_end());
+        match self {
+            Self::Refused(message) => Self::Refused(both(message)),
+            Self::Usage(message) => Self::Usage(both(message)),
+            Self::Database(message) => Self::Database(both(message)),
+            Self::Unconfirmed(message) => Self::Unconfirmed(both(message)),
+        }
+    }
+
     pub(crate) fn report(self) -> (u8, String) {
         let (code, message) = match self {
             Self::Refused(message) => (REFUSED, message),

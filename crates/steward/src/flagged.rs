@@ -151,6 +151,14 @@ async fn forward(pool: &PgPool, after: u64, out: &mut Report<'_>) -> Result<(), 
     Ok(())
 }
 
+/// `next`, after whatever had failed before it.
+fn also(failed: Result<(), Failure>, next: Failure) -> Failure {
+    match failed {
+        Ok(()) => next,
+        Err(first) => first.then(next),
+    }
+}
+
 /// The summary, or why there is none, within `patience`.
 async fn summarize(
     pool: &PgPool,
@@ -194,11 +202,14 @@ pub(crate) async fn list(
             Ok(found) => summary(out, &found),
             Err(failure) => {
                 say!(out, "summary unavailable, see the error");
-                failed = failed.and(Err(failure));
+                failed = Err(also(failed, failure));
             }
         }
     }
-    let page = forbidden_since(pool, window.since, asked.before).await?;
+    let page = match forbidden_since(pool, window.since, asked.before).await {
+        Ok(page) => page,
+        Err(error) => return Err(also(failed, error.into())),
+    };
     say!(out, "attempts, newest first");
     for one in &page.attempts {
         attempt(out, one);

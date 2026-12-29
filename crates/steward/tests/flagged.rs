@@ -477,3 +477,28 @@ async fn a_summary_that_never_arrives_does_not_hold_back_the_list(pool: PgPool) 
     );
     assert_eq!(listed(out), [0], "{out}");
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_list_that_fails_too_does_not_lose_the_summarys_failure(pool: PgPool) {
+    migrate(&pool).await;
+    forbidden(&pool, "peer").await;
+    run(
+        &pool,
+        "alter table geekofio.audit_entry enable row level security;
+         create policy stall on geekofio.audit_entry for select to geekofio_steward using (
+             pg_sleep(8) is null)",
+    )
+    .await;
+    let setup = Setup {
+        summary_timeout: Duration::from_secs(1),
+        statement_timeout: Duration::from_secs(3),
+        ..Setup::default()
+    };
+
+    let output = tool_setup(setup, &pool, &["flagged"]).await;
+
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    let summary = output.err.find("did not arrive in time");
+    let list = output.err.find("statement timeout");
+    assert!(summary.is_some() && summary < list, "{output:?}");
+}
