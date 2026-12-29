@@ -21,6 +21,10 @@ use sqlx::PgPool;
 fn binary(url: Option<&str>, line: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-steward"));
     command.args(line).env_remove(URL_VARIABLE);
+    // A CI runner can set these, and the program refuses to verify a server while it does.
+    command
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR");
     if let Some(url) = url {
         command.env(URL_VARIABLE, url);
     }
