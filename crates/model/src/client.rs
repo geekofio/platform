@@ -12,13 +12,13 @@ use http::{StatusCode, Uri};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
-use crate::account::InFlight;
+use crate::account::{InFlight, Losses};
 use crate::cost::{self, Floor};
 use crate::reply::{self, request_id};
 use crate::transport::{ApiTransport, ExchangeWait, SENT, overloaded};
 use crate::{
     Abandoned, Config, ConfigError, IdentityError, IdentitySource, ModelError, Recorded, Refused,
-    Reply, Request, ServiceTier,
+    Reply, Request, ServiceTier, Unrecorded,
 };
 
 const ORIGIN: &str = "https://api.anthropic.com";
@@ -37,6 +37,7 @@ struct Inner {
     api: anthropic::Client,
     config: Config,
     exchange_wait: ExchangeWait,
+    losses: Losses,
 }
 
 /// Which identity tokens have been used, without keeping them.
@@ -131,6 +132,7 @@ impl Client {
             api,
             config,
             exchange_wait,
+            losses: Losses::default(),
         };
         Ok(Self {
             inner: Arc::new(inner),
@@ -191,13 +193,22 @@ impl Client {
         Ok(self.inner.prepare(request)?.1)
     }
 
+    /// What abandoned calls were charged by callbacks that panicked instead of recording it.
+    pub fn unrecorded(&self) -> Unrecorded {
+        *self
+            .inner
+            .losses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Makes one model call, on a task of its own, so that a caller that stops waiting does not
     /// stop the account of it. A call already on its way is still sent, and is not retried.
     ///
     /// `on_abandoned` is called only if this future is dropped before it has returned the result.
     /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
     /// call, so it can hold whoever is to be charged. If the runtime shuts down mid-call, it gets
-    /// the bound for a call that was sent.
+    /// the bound for a call that was sent. [`Abandoned`] says what it has to do.
     ///
     /// The callback says it has stored the charge by returning [`Recorded`]:
     ///
@@ -232,7 +243,8 @@ impl Client {
         let (params, bound) = self.inner.prepare(&request)?;
         let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
         let inner = self.inner.clone();
-        let (mut flight, result) = InFlight::new(Box::new(on_abandoned), request.model, bound);
+        let (on_abandoned, losses) = (Box::new(on_abandoned), inner.losses.clone());
+        let (mut flight, result) = InFlight::new(on_abandoned, losses, request.model, bound);
         tokio::spawn(async move {
             let outcome = inner.call(params, stream, bound, &mut flight).await;
             flight.finish(outcome);

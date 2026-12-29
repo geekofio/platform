@@ -1,7 +1,8 @@
 //! Sees that the cost of every call reaches someone, whether or not its caller waits for it.
 
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::oneshot;
 
@@ -22,6 +23,18 @@ impl Recorded {
 
 /// A call whose caller stopped waiting before taking its result. The callback that receives it is
 /// the only record of that spend: ignoring it loses money.
+///
+/// The callback:
+/// - records the charge durably before it returns;
+/// - does not need an async runtime, because it may run while one shuts down or outside any;
+/// - does not panic. A panic is caught, and the charge is counted in [`Client::unrecorded`] and
+///   is otherwise lost.
+///
+/// A process that exits or crashes loses the calls in flight. To enforce a hard cap, persist a
+/// reservation of [`Client::cost_bound`] before calling `complete`, and settle it afterwards.
+///
+/// [`Client::unrecorded`]: crate::Client::unrecorded
+/// [`Client::cost_bound`]: crate::Client::cost_bound
 #[derive(Debug)]
 pub struct Abandoned {
     pub model: String,
@@ -32,6 +45,15 @@ pub struct Abandoned {
 }
 
 pub(crate) type OnAbandoned = Box<dyn FnOnce(Abandoned) -> Recorded + Send>;
+
+/// What callbacks that panicked were given to record. Above zero, the ledger is short.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unrecorded {
+    pub calls: u64,
+    pub micro_usd: u64,
+}
+
+pub(crate) type Losses = Arc<Mutex<Unrecorded>>;
 
 pub(crate) fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
     match outcome {
@@ -47,6 +69,7 @@ pub(crate) fn charge(outcome: &Result<Reply, ModelError>, bound: u64) -> u64 {
 /// A result on its way to the caller. Dropped before the caller takes it, it is reported.
 pub(crate) struct Owed {
     on_abandoned: Option<OnAbandoned>,
+    losses: Losses,
     model: String,
     bound: u64,
     outcome: Option<Result<Reply, ModelError>>,
@@ -62,11 +85,19 @@ impl Drop for Owed {
     fn drop(&mut self) {
         if let (Some(outcome), Some(on_abandoned)) = (self.outcome.take(), self.on_abandoned.take())
         {
-            let Recorded(()) = on_abandoned(Abandoned {
+            let charged = charge(&outcome, self.bound);
+            let abandoned = Abandoned {
                 model: std::mem::take(&mut self.model),
-                charge_micro_usd: charge(&outcome, self.bound),
+                charge_micro_usd: charged,
                 outcome,
-            });
+            };
+            // A panic here may be a second one, during an unwind, which would end the process.
+            let run = AssertUnwindSafe(|| on_abandoned(abandoned));
+            if catch_unwind(run).is_err() {
+                let mut lost = self.losses.lock().unwrap_or_else(PoisonError::into_inner);
+                lost.calls = lost.calls.saturating_add(1);
+                lost.micro_usd = lost.micro_usd.saturating_add(charged);
+            }
         }
     }
 }
@@ -81,12 +112,14 @@ pub(crate) struct InFlight {
 impl InFlight {
     pub(crate) fn new(
         on_abandoned: OnAbandoned,
+        losses: Losses,
         model: String,
         bound: u64,
     ) -> (Self, oneshot::Receiver<Owed>) {
         let (sender, receiver) = oneshot::channel();
         let owed = Owed {
             on_abandoned: Some(on_abandoned),
+            losses,
             model,
             bound,
             outcome: None,

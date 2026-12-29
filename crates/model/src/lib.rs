@@ -25,7 +25,7 @@ mod request;
 mod sts;
 mod transport;
 
-pub use account::{Abandoned, Recorded};
+pub use account::{Abandoned, Recorded, Unrecorded};
 pub use anthropic;
 pub use client::Client;
 pub use config::{Config, ConfigError, LongPrompt, Model, Prices, ServiceTier};

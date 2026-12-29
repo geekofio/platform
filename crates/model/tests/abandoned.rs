@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use common::*;
-use geekofio_model::{Abandoned, Client, ModelError, Recorded, StopReason};
+use geekofio_model::{Abandoned, Client, ModelError, Recorded, StopReason, Unrecorded};
 
 const MODEL: &str = "claude-haiku-5-5";
 const LEAVES_AFTER: Duration = Duration::from_millis(300);
@@ -123,6 +123,49 @@ async fn a_caller_that_waits_is_not_charged_through_the_callback() {
         .unwrap_err();
     drop(client);
     assert!(charges.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[tokio::test]
+async fn a_callback_that_panics_is_counted_as_money_unrecorded() {
+    let server = Server::start().await;
+    let client = client(&server);
+    assert_eq!(client.unrecorded(), Unrecorded::default());
+    for _ in 0..2 {
+        server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).after(ANSWERS_AFTER));
+        let call = client.complete(request(MODEL), |_| panic!("the ledger is down"));
+        assert!(tokio::time::timeout(LEAVES_AFTER, call).await.is_err());
+    }
+    let lost = Unrecorded {
+        calls: 2,
+        micro_usd: 4,
+    };
+    for _ in 0..100 {
+        if client.unrecorded() == lost {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(client.unrecorded(), lost);
+}
+
+/// A panic in the callback while the thread is already unwinding would otherwise abort.
+#[test]
+fn a_callback_that_panics_during_an_unwind_does_not_end_the_process() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = server_runtime.block_on(Server::start());
+    server.answer(Answer::stall());
+    let client = client(&server);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let caller = tokio::runtime::Runtime::new().unwrap();
+        caller.block_on(async {
+            let call = client.complete(request(MODEL), |_| panic!("the ledger is down"));
+            assert!(tokio::time::timeout(LEAVES_AFTER, call).await.is_err());
+        });
+        // Dropping the runtime as this unwinds is what runs the callback.
+        panic!("the caller fails");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(client.unrecorded().calls, 1);
 }
 
 #[test]
