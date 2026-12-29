@@ -25,10 +25,15 @@ pub struct StsIdentity {
 impl StsIdentity {
     /// The host role's AWS credentials come from the default provider chain, the one ambient
     /// input. The region and the endpoint do not.
+    ///
+    /// Supported sources are keys in the environment or a profile, a web identity token or an
+    /// assumed role on the configured region's STS, and the container and instance metadata
+    /// services. A source that needs any other endpoint fails.
     pub async fn new(config: &Config) -> Result<Self, ConfigError> {
         config.check()?;
         let roots = geekofio_fetch::roots(&config.root_certificates)?;
-        let http = SharedHttpClient::new(AwsTransport::new(roots)?);
+        let sts = format!("sts.{}.amazonaws.com", config.sts_region);
+        let http = SharedHttpClient::new(AwsTransport::new(roots, sts)?);
         let provider = ProviderConfig::without_region()
             .with_http_client(http.clone())
             .with_sleep_impl(TokioSleep::new());

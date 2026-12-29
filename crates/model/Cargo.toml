@@ -36,5 +36,5 @@ hyper = { version = "1", default-features = false, features = ["server", "http1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 # The workspace build has these on, and they change how a `Value` is read.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }
 tracing = "0.1"

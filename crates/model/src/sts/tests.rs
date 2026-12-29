@@ -1,5 +1,6 @@
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aws_credential_types::Credentials;
 use aws_sdk_sts::config::{Region, SharedCredentialsProvider};
@@ -139,6 +140,118 @@ async fn every_request_goes_to_the_region() {
     token(&identity).await.unwrap();
     let uri = sts.seen.lock().unwrap()[0].0.clone();
     assert_eq!(uri, "https://sts.eu-west-1.amazonaws.com/");
+}
+
+/// Accepts a request and never answers it.
+#[derive(Clone, Debug)]
+struct Silent;
+
+impl aws::HttpConnector for Silent {
+    fn call(&self, _: HttpRequest) -> aws::HttpConnectorFuture {
+        aws::HttpConnectorFuture::new(std::future::pending())
+    }
+}
+
+impl aws::HttpClient for Silent {
+    fn http_connector(
+        &self,
+        _: &aws::HttpConnectorSettings,
+        _: &RuntimeComponents,
+    ) -> aws::SharedHttpConnector {
+        aws::SharedHttpConnector::new(Silent)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sts_is_given_ten_seconds_in_all() {
+    let credentials = Credentials::new("AKIDEXAMPLE", "secret", None, None, "test");
+    let identity = StsIdentity::with(
+        Region::new("eu-west-1"),
+        SharedCredentialsProvider::new(credentials),
+        aws::SharedHttpClient::new(Silent),
+    );
+    let started = tokio::time::Instant::now();
+    let asked = tokio::time::timeout(Duration::from_secs(600), token(&identity)).await;
+    assert_eq!(asked.expect("gave up"), Err("Unreachable".into()));
+    assert_eq!(started.elapsed().as_secs(), 10);
+}
+
+const CHAIN: &str = "GEEKOFIO_MODEL_CHAIN_TEST";
+
+// The provider chain makes its own call to STS, with the host's web identity token, and takes
+// that call's endpoint from the environment.
+#[test]
+fn a_web_identity_token_is_not_sent_where_the_environment_says() {
+    if let Some(roots) = std::env::var_os(CHAIN) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            // Set before the source is built, which is when the chain reads it.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sts::tests::the_chain_reaches_nothing",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHAIN, roots)
+                .env("AWS_ENDPOINT_URL_STS", url)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(said.contains("1 passed"), "{said}");
+            let reached = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+            assert!(
+                reached.is_err(),
+                "the token left for the variable's endpoint"
+            );
+        });
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("geekofio-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let certificate = rcgen::generate_simple_self_signed(vec!["a.test".to_owned()]).unwrap();
+    let roots = directory.join("roots.pem");
+    std::fs::write(&roots, certificate.cert.pem()).unwrap();
+    let token = directory.join("token");
+    std::fs::write(&token, "eyJ.web.identity").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("AWS_")) {
+        child.env_remove(name);
+    }
+    let output = child
+        .args([
+            "--exact",
+            "sts::tests::a_web_identity_token_is_not_sent_where_the_environment_says",
+            "--nocapture",
+        ])
+        .env(CHAIN, &roots)
+        .env("HOME", &directory)
+        .env("AWS_WEB_IDENTITY_TOKEN_FILE", &token)
+        .env("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/example")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "run by a_web_identity_token_is_not_sent_where_the_environment_says"]
+async fn the_chain_reaches_nothing() {
+    let roots = std::env::var_os(CHAIN).unwrap();
+    let identity = StsIdentity::new(&crate::client::tests::config(roots.into()))
+        .await
+        .unwrap();
+    assert!(identity.identity_token().await.is_err());
 }
 
 #[tokio::test]

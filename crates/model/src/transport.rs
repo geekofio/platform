@@ -1,6 +1,7 @@
 //! The one HTTP stack, used for both the API and AWS. It trusts the configured roots and no
 //! others, and reads no proxy setting.
 
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::body::SdkBody;
-use http::{HeaderMap, Request, Response, StatusCode, Uri};
+use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Limited};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{self, connect::HttpConnector};
@@ -37,7 +38,7 @@ fn mark(sent: bool) {
 
 type Pool<B> = legacy::Client<HttpsConnector<HttpConnector>, B>;
 
-fn pool<B>(roots: RootCertStore) -> Result<Pool<B>, ConfigError>
+fn pool<B>(roots: RootCertStore, connect_timeout: Duration) -> Result<Pool<B>, ConfigError>
 where
     B: http_body::Body + Send + 'static,
     B::Data: Send,
@@ -49,8 +50,8 @@ where
         .with_no_client_auth();
     let mut tcp = HttpConnector::new();
     tcp.enforce_http(false);
-    tcp.set_connect_timeout(Some(CONNECT_TIMEOUT));
-    // Plain http is for the instance metadata service and for loopback test servers.
+    tcp.set_connect_timeout(Some(connect_timeout));
+    // Which of the two each user may send to is checked before anything is sent.
     let connector = HttpsConnectorBuilder::new()
         .with_tls_config(tls)
         .https_or_http()
@@ -89,7 +90,7 @@ impl ApiTransport {
     ) -> Result<Self, ConfigError> {
         Ok(Self {
             origin,
-            client: pool(roots)?,
+            client: pool(roots, CONNECT_TIMEOUT)?,
             max_reply_bytes,
             exchange_wait,
         })
@@ -143,29 +144,64 @@ pub(crate) fn overloaded() -> StatusCode {
     StatusCode::from_u16(529).unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
+// The endpoints of `aws-config`'s instance metadata provider, which puts a session token with PUT.
+const INSTANCE_METADATA: [&str; 2] = ["169.254.169.254", "[fd00:ec2::254]"];
+// The container provider's hosts in `aws-config`, for ECS and for EKS pod identity. It takes
+// loopback too, and only ever reads.
+const CONTAINER_METADATA: [&str; 3] = ["169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"];
+
+fn loopback(host: &str) -> bool {
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost" || address.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Everywhere the AWS SDK may send: the region's STS over https, and the metadata services over
+/// http. A credential provider that asks for anything else is refused before anything leaves.
+fn permitted(method: &Method, uri: &Uri, sts: &str) -> bool {
+    let host = uri.host().unwrap_or_default();
+    let port_80 = matches!(uri.port_u16(), None | Some(80));
+    let read = method == Method::GET;
+    match uri.scheme_str() {
+        Some("https") => uri.authority().is_some_and(|a| a.as_str() == sts),
+        Some("http") if INSTANCE_METADATA.contains(&host) => {
+            port_80 && (read || method == Method::PUT)
+        }
+        Some("http") if CONTAINER_METADATA.contains(&host) => port_80 && read,
+        Some("http") => loopback(host) && read,
+        _ => false,
+    }
+}
+
 /// The same stack for the AWS SDK.
 #[derive(Clone, Debug)]
 pub(crate) struct AwsTransport {
     client: Pool<SdkBody>,
     read_timeout: Option<Duration>,
+    /// The authority of the one https endpoint.
+    sts: Arc<str>,
 }
 
 impl AwsTransport {
-    pub(crate) fn new(roots: RootCertStore) -> Result<Self, ConfigError> {
+    pub(crate) fn new(roots: RootCertStore, sts: String) -> Result<Self, ConfigError> {
         Ok(Self {
-            client: pool(roots)?,
+            client: pool(roots, CONNECT_TIMEOUT)?,
             read_timeout: None,
+            sts: sts.into(),
         })
     }
 }
 
 impl aws::HttpConnector for AwsTransport {
     fn call(&self, request: HttpRequest) -> aws::HttpConnectorFuture {
-        let (client, limit) = (self.client.clone(), self.read_timeout);
+        let (client, limit, sts) = (self.client.clone(), self.read_timeout, self.sts.clone());
         aws::HttpConnectorFuture::new(async move {
             let request = request
                 .try_into_http1x()
                 .map_err(|error| ConnectorError::user(error.into()))?;
+            if !permitted(request.method(), request.uri(), &sts) {
+                let refused = "not an endpoint AWS credentials may be sent to";
+                return Err(ConnectorError::user(refused.into()));
+            }
             let response = client.request(request);
             let response = match limit {
                 Some(limit) => tokio::time::timeout(limit, response)
@@ -189,6 +225,7 @@ impl aws::HttpClient for AwsTransport {
         aws::SharedHttpConnector::new(Self {
             client: self.client.clone(),
             read_timeout: settings.read_timeout(),
+            sts: self.sts.clone(),
         })
     }
 }
