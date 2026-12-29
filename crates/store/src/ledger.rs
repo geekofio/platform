@@ -3,9 +3,9 @@
 //!
 //! The database enforces the rules. Each transaction moves one amount between two accounts.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use sqlx::postgres::PgArguments;
+use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -28,7 +28,7 @@ pub enum LedgerError {
     NoCap,
     #[error("the month being spent does not fit the database's clock")]
     Time,
-    #[error("another transaction held the ledger or the agent registry for too long")]
+    #[error("the ledger or the agent registry was held by another transaction")]
     Busy,
     #[error("the database refused or could not be reached: {0}")]
     Database(#[source] sqlx::Error),
@@ -131,6 +131,14 @@ pub struct Spending {
     pub month: SystemTime,
 }
 
+// A try for the registry never queues behind its writers, so it is made again. That adds at
+// most these pauses, 350 ms, and each of the four tries bounds its own waits for a row.
+const REGISTRY_PAUSES: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+];
+
 /// Moves the steward's money to a root agent that may act. The pool must hold the steward's
 /// role.
 pub async fn fund(
@@ -140,8 +148,7 @@ pub async fn fund(
     memo: &str,
 ) -> Result<(), LedgerError> {
     let to = Account::Agent(agent);
-    let query = transfer("fund", Account::Funding, to, amount, memo);
-    write_or_give_up(pool, query).await
+    give(pool, "fund", Account::Funding, to, amount, memo).await
 }
 
 /// Moves money from an agent to its own subordinate, which must be able to act.
@@ -153,7 +160,7 @@ pub async fn delegate(
     memo: &str,
 ) -> Result<(), LedgerError> {
     let (from, to) = (Account::Agent(parent), Account::Agent(child));
-    write_or_give_up(pool, transfer("delegate", from, to, amount, memo)).await
+    give(pool, "delegate", from, to, amount, memo).await
 }
 
 /// Returns money from an agent to its own parent, whatever state either is in.
@@ -257,6 +264,38 @@ fn transfer<'a>(
         .bind(memo)
 }
 
+/// Records money given to an agent. A try that meets the registry being written is rolled
+/// back, so that no account stays locked through the pause.
+async fn give(
+    pool: &PgPool,
+    kind: &str,
+    from: Account<'_>,
+    to: Account<'_>,
+    amount: Micros,
+    memo: &str,
+) -> Result<(), LedgerError> {
+    let mut pauses = REGISTRY_PAUSES.into_iter();
+    loop {
+        let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+        let query = transfer(kind, from, to, amount, memo);
+        match query.execute(&mut *transaction).await {
+            Err(error) if met_registry(&error) => {
+                let Some(pause) = pauses.next() else {
+                    return Err(error.into());
+                };
+                transaction.rollback().await?;
+                tokio::time::sleep(pause).await;
+            }
+            done => return settle(transaction, done?).await,
+        }
+    }
+}
+
+fn met_registry(error: &sqlx::Error) -> bool {
+    let constraint = error.as_database_error().and_then(|e| e.constraint());
+    constraint == Some("ledger_registry_free")
+}
+
 /// Runs one insert durably. One that selected no account wrote nothing.
 async fn write(pool: &PgPool, query: Query<'_, Postgres, PgArguments>) -> Result<(), LedgerError> {
     let transaction = durable::begin(pool).await?;
@@ -278,7 +317,15 @@ async fn finish(
     mut transaction: Transaction<'_, Postgres>,
     query: Query<'_, Postgres, PgArguments>,
 ) -> Result<(), LedgerError> {
-    if query.execute(&mut *transaction).await?.rows_affected() != 1 {
+    let done = query.execute(&mut *transaction).await?;
+    settle(transaction, done).await
+}
+
+async fn settle(
+    transaction: Transaction<'_, Postgres>,
+    done: PgQueryResult,
+) -> Result<(), LedgerError> {
+    if done.rows_affected() != 1 {
         return Err(LedgerError::UnknownAccount);
     }
     transaction.commit().await?;

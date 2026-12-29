@@ -206,6 +206,7 @@ begin
             pg_catalog.hashtextextended('geekofio.agent', 0)) is not true then
         raise exception using
             errcode = 'lock_not_available',
+            constraint = 'ledger_registry_free',
             message = 'the agent registry is being written';
     end if;
     seen_at := pg_catalog.clock_timestamp();

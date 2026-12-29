@@ -6,7 +6,7 @@ mod agent;
 mod books;
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent::*;
 use books::*;
@@ -328,8 +328,9 @@ async fn a_cost_does_not_queue_behind_a_delegation_that_meets_the_registry_held(
     let spender = pool_of(&books.owner, AS_GATEWAY, 1).await;
     let lead = text("lead");
     let cost = async {
-        // Long enough for the delegation to hold its accounts, if it is going to keep them.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Long enough for the delegation to hold its accounts, if it is going to keep them, and
+        // short enough that it is still trying.
+        tokio::time::sleep(Duration::from_millis(100)).await;
         at_once(ledger::record_cost(&spender, &lead, micros(1), "")).await
     };
 
@@ -399,6 +400,95 @@ async fn a_delegation_does_not_wait_for_a_row_that_only_refers_to_its_account(po
     delegate(&books, "boss", "lead", micros(1)).await.unwrap();
 
     referring.commit().await.unwrap();
+}
+
+/// Counts the tries at a transfer in a sequence, which no rollback takes back, and lets each
+/// try after the first wait at a gate.
+async fn count_tries(owner: &PgPool) {
+    ok(
+        owner,
+        "create sequence public.tries;
+         create function public.try_counted() returns trigger
+           language plpgsql security definer as $$
+           begin
+             if nextval('public.tries') > 1 then
+               perform pg_advisory_xact_lock(77);
+             end if;
+             return new;
+           end $$;
+         create trigger aaa before insert on geekofio.ledger_transaction
+           for each row execute function public.try_counted()",
+    )
+    .await;
+}
+
+async fn tries(owner: &PgPool) -> i64 {
+    sqlx::query_scalar("select case when is_called then last_value else 0 end from public.tries")
+        .fetch_one(owner)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_funding_is_made_by_a_later_try_once_the_registry_is_free(pool: PgPool) {
+    let books = moneyed(pool).await;
+    let owner = &books.owner;
+    count_tries(owner).await;
+    let mut registry = owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+        .execute(&mut *registry)
+        .await
+        .unwrap();
+    let mut gate = owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(77)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let release = async {
+        // The second try is at the gate, so the first has been refused.
+        until_blocked(owner).await;
+        registry.commit().await.unwrap();
+        gate.commit().await.unwrap();
+    };
+
+    let (funding, ()) = tokio::join!(fund(&books, "boss"), release);
+
+    funding.unwrap();
+    assert_eq!(tries(owner).await, 2);
+    assert_eq!(holds(&books, "boss").await, 50);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_registry_held_throughout_is_tried_four_times_and_no_more(pool: PgPool) {
+    let books = moneyed(pool).await;
+    count_tries(&books.owner).await;
+    let mut registry = books.owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))")
+        .execute(&mut *registry)
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    assert_busy(at_once(fund(&books, "boss")).await);
+
+    assert!(started.elapsed() >= Duration::from_millis(350));
+    assert_eq!(tries(&books.owner).await, 4);
+    assert_busy(at_once(delegate(&books, "boss", "lead", micros(1))).await);
+    assert_eq!(tries(&books.owner).await, 8);
+    registry.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn any_other_refusal_is_not_tried_again(pool: PgPool) {
+    let books = moneyed(pool).await;
+    count_tries(&books.owner).await;
+    ok(&books.gateway, retirement("other")).await;
+
+    assert_inactive(fund(&books, "other").await);
+    assert_overdraws(delegate(&books, "boss", "lead", micros(1000)).await);
+
+    // Had either been made again, the second try would have been counted.
+    assert_eq!(tries(&books.owner).await, 2);
 }
 
 #[sqlx::test(migrations = false)]
