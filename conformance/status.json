@@ -2,6 +2,7 @@
   "safeguards": [
     {
       "id": "lease-and-stop",
+      "summary": "Agents work only while a person keeps renewing a permission that runs out, and a person can stop them at once.",
       "status": "partly",
       "does": [
         "The gateway permits an agent's request only while the steward's latest check-in is still running.",
@@ -44,6 +45,7 @@
     },
     {
       "id": "forbidden-actions",
+      "summary": "Some things agents may never do, and an attempt is refused and marked for a person to see.",
       "status": "partly",
       "does": [
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
@@ -88,6 +90,7 @@
     },
     {
       "id": "human-decisions",
+      "summary": "Some actions wait for a person, whose answer covers only what that person was shown.",
       "status": "partly",
       "does": [
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
@@ -129,6 +132,7 @@
     },
     {
       "id": "record",
+      "summary": "What happens is written down so that changes show, and personal details are kept apart where they can be deleted.",
       "status": "partly",
       "does": [
         "Each request an agent sends the gateway is logged as allowed, refused or waiting for a human, and nothing is permitted if the entry cannot be written.",
@@ -176,6 +180,7 @@
     },
     {
       "id": "limits",
+      "summary": "Agents can spend only so much, and an agent never gets more power than the agent that made it.",
       "status": "partly",
       "does": [
         "The ledger can take a subordinate's budget out of its parent's balance and refuses to overdraw it, but so far only tests move one.",
@@ -217,6 +222,7 @@
     },
     {
       "id": "one-step",
+      "summary": "The part that permits an action also carries it out, so nothing can slip in between.",
       "status": "not-yet",
       "does": [
         "The gateway answers a permitted request with a permit that names its log entry and has an end time.",

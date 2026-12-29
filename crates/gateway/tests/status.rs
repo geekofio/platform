@@ -116,10 +116,14 @@ fn evidence(value: &Value) -> Checked {
 }
 
 fn safeguard(value: &Value, id: &str) -> Checked {
-    fields(value, &["id", "status", "does", "cases", "missing"])?;
+    fields(
+        value,
+        &["id", "summary", "status", "does", "cases", "missing"],
+    )?;
     require(value["id"] == id, || {
         format!("expected {id}: {}", value["id"])
     })?;
+    text(&value["summary"])?;
     for sentence in list(&value["does"])?.iter().chain(list(&value["missing"])?) {
         text(sentence)?;
     }
@@ -200,6 +204,7 @@ fn a_status_that_claims_more_than_it_shows_is_refused() {
         ("/safeguards/0/cases", json!([])),
         ("/safeguards/0/missing", json!([])),
         ("/safeguards/0/id", json!("record")),
+        ("/safeguards/0/summary", json!(" ")),
         (
             "/safeguards/0/cases/0/test",
             json!(format!("{this}::no_such_test")),
