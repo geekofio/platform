@@ -132,17 +132,22 @@ pub(crate) async fn stop(pool: &PgPool, yes: bool, out: &mut Report<'_>) -> Resu
                 "THE SYSTEM IS NOT STOPPED. Another check-in came after this one. lease: {after}"
             )));
         }
-        Ok((after, false)) => say!(out, "stopped. lease: {after}"),
+        Ok((after, false)) => {
+            say!(out, "stopped. lease: {after}");
+            say!(
+                out,
+                "The engine refuses every decision on a lease read from now on. What was \
+                 already allowed or approved is not called back."
+            );
+        }
         Err(failure) => {
-            say!(out, "the stop was written.");
+            say!(
+                out,
+                "the stop was written. The lease could not be confirmed: run `status`."
+            );
             out.unconfirmed(failure);
         }
     }
-    say!(
-        out,
-        "The engine refuses every decision on a lease read from now on. What was already \
-         allowed or approved is not called back."
-    );
     Ok(())
 }
 

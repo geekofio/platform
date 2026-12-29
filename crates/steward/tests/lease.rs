@@ -144,7 +144,9 @@ async fn a_lease_that_cannot_be_read_does_not_hold_back_a_stop(pool: PgPool) {
         output.out.starts_with("lease: cannot be read"),
         "{output:?}"
     );
-    assert!(output.out.contains("the stop was written."), "{output:?}");
+    let unconfirmed = "the stop was written. The lease could not be confirmed: run `status`.";
+    assert!(output.out.contains(unconfirmed), "{output:?}");
+    assert!(!output.out.contains("The engine refuses"), "{output:?}");
     assert_ne!(rows(&pool).await, before);
 }
 
