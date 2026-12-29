@@ -19,6 +19,7 @@ mod client;
 mod config;
 mod cost;
 mod error;
+mod gate;
 mod identity;
 mod reply;
 mod request;
