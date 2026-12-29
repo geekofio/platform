@@ -121,4 +121,16 @@ pub enum DenyReason {
         request: i64,
         why: String,
     },
+    /// The action is in the forbidden tier of charter 3.3 and was refused. `refusal` is the
+    /// reason it was refused for. `agent` asked, and is absent if its uid cannot be logged.
+    ForbiddenAction {
+        agent: Option<String>,
+        refusal: Box<DenyReason>,
+    },
+    /// The action is in the forbidden tier and the policies did not refuse it, so they and
+    /// the gateway disagree about the charter.
+    ForbiddenPermitted {
+        agent: Option<String>,
+        needs_approval: bool,
+    },
 }

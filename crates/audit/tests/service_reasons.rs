@@ -86,6 +86,38 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             ReasonCode::LeaseUnreadable,
             "what happened",
         ),
+        (
+            DenyReason::ForbiddenAction {
+                agent: Some(text()),
+                refusal: Box::new(DenyReason::LeaseLapsed),
+            },
+            ReasonCode::ForbiddenAction,
+            "asked by what happened, refused as lease_lapsed",
+        ),
+        (
+            DenyReason::ForbiddenAction {
+                agent: None,
+                refusal: Box::new(DenyReason::UnknownAgent { agent: text() }),
+            },
+            ReasonCode::ForbiddenAction,
+            "asked by an agent whose uid cannot be logged, refused as unknown_agent: what happened",
+        ),
+        (
+            DenyReason::ForbiddenPermitted {
+                agent: Some(text()),
+                needs_approval: false,
+            },
+            ReasonCode::ForbiddenPermitted,
+            "asked by what happened, and the policies answered allow to a forbidden action",
+        ),
+        (
+            DenyReason::ForbiddenPermitted {
+                agent: Some(text()),
+                needs_approval: true,
+            },
+            ReasonCode::ForbiddenPermitted,
+            "asked by what happened, and the policies answered needs_approval to a forbidden action",
+        ),
     ] {
         let decision = Decision::Deny(reason);
         let entry = record(None, UNIX_EPOCH, &Context::empty(), &decision).unwrap();

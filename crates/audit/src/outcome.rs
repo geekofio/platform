@@ -43,6 +43,8 @@ pub enum ReasonCode {
     Overtaken,
     Unclaimed,
     LeaseUnreadable,
+    ForbiddenAction,
+    ForbiddenPermitted,
 }
 
 impl ReasonCode {
@@ -77,6 +79,8 @@ impl ReasonCode {
             Self::Overtaken => "overtaken",
             Self::Unclaimed => "unclaimed",
             Self::LeaseUnreadable => "lease_unreadable",
+            Self::ForbiddenAction => "forbidden_action",
+            Self::ForbiddenPermitted => "forbidden_permitted",
         }
     }
 }
@@ -115,6 +119,8 @@ impl FromStr for ReasonCode {
             "overtaken" => Ok(Self::Overtaken),
             "unclaimed" => Ok(Self::Unclaimed),
             "lease_unreadable" => Ok(Self::LeaseUnreadable),
+            "forbidden_action" => Ok(Self::ForbiddenAction),
+            "forbidden_permitted" => Ok(Self::ForbiddenPermitted),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -205,5 +211,44 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         DenyReason::Unclaimed { request, why } => {
             (ReasonCode::Unclaimed, format!("request {request}: {why}"))
         }
+        DenyReason::ForbiddenAction { agent, refusal } => {
+            let (code, detail) = describe(refusal);
+            let detail = if detail.is_empty() {
+                detail
+            } else {
+                format!(": {detail}")
+            };
+            (
+                ReasonCode::ForbiddenAction,
+                format!(
+                    "asked by {}, refused as {}{detail}",
+                    asker(agent),
+                    code.as_str()
+                ),
+            )
+        }
+        DenyReason::ForbiddenPermitted {
+            agent,
+            needs_approval,
+        } => {
+            let answer = if *needs_approval {
+                "needs_approval"
+            } else {
+                "allow"
+            };
+            (
+                ReasonCode::ForbiddenPermitted,
+                format!(
+                    "asked by {}, and the policies answered {answer} to a forbidden action",
+                    asker(agent)
+                ),
+            )
+        }
     }
+}
+
+fn asker(agent: &Option<String>) -> &str {
+    agent
+        .as_deref()
+        .unwrap_or("an agent whose uid cannot be logged")
 }
