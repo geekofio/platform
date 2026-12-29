@@ -15,9 +15,11 @@
 )]
 
 mod agents;
+mod cap;
 mod cli;
 mod connect;
 mod failure;
+mod flagged;
 mod lease;
 mod log;
 mod parse;
@@ -37,7 +39,7 @@ use clap::error::ErrorKind;
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
-use cli::{AgentsCommand, AuditCommand, Cli, Command};
+use cli::{AgentsCommand, AuditCommand, CapCommand, Cli, Command};
 use failure::Failure;
 use report::{Progress, Report};
 use text::say;
@@ -83,6 +85,10 @@ pub struct Setup {
     pub idle_timeout: Duration,
     /// The longest a command may take once connected.
     pub command_timeout: Duration,
+    /// The longest `flagged` waits for its summary before it goes on to the list. Shorter
+    /// than `command_timeout`, and longer than `statement_timeout`, so the server's word
+    /// comes first where it can.
+    pub summary_timeout: Duration,
 }
 
 impl Default for Setup {
@@ -96,6 +102,7 @@ impl Default for Setup {
             statement_timeout: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(3),
             command_timeout: Duration::from_secs(60),
+            summary_timeout: Duration::from_secs(25),
         }
     }
 }
@@ -133,8 +140,15 @@ pub async fn run_into(
     let mut report = Report::new(setup.columns, screen);
     let done = async {
         let url = connect::url(cli.url_file.as_deref(), url)?;
-        let pool = connect::open(&url, cli.root_certificates.as_deref(), setup).await?;
-        let command = dispatch(&pool, cli.command, &mut report);
+        // `flagged` reads its list past a summary that may still be waiting on the first. A
+        // `stop` takes one, so that nothing more stands between it and its write.
+        let connections = match cli.command {
+            Command::Flagged(_) => 2,
+            _ => 1,
+        };
+        let roots = cli.root_certificates.as_deref();
+        let pool = connect::open(&url, roots, setup, connections).await?;
+        let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,
             Err(_) => overdue(&mut report),
@@ -213,7 +227,12 @@ fn usage(args: &[OsString], error: &clap::Error) -> Output {
     Output { code, out, err }
 }
 
-async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Result<(), Failure> {
+async fn dispatch(
+    pool: &PgPool,
+    command: Command,
+    setup: Setup,
+    out: &mut Report<'_>,
+) -> Result<(), Failure> {
     match command {
         Command::Status => status::show(pool, out).await,
         Command::CheckIn {
@@ -238,6 +257,13 @@ async fn dispatch(pool: &PgPool, command: Command, out: &mut Report<'_>) -> Resu
             command: Some(AgentsCommand::CreateRoot(new)),
         } => agents::create_root(pool, &new, out).await,
         Command::Fund(funding) => agents::fund(pool, &funding, out).await,
+        Command::Cap {
+            command: CapCommand::Show,
+        } => cap::show(pool, out).await,
+        Command::Cap {
+            command: CapCommand::Set { amount, yes },
+        } => cap::set(pool, amount, yes, out).await,
+        Command::Flagged(asked) => flagged::list(pool, &asked, setup.summary_timeout, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },
         } => log::verify(pool, from, out).await,

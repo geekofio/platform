@@ -155,3 +155,22 @@ pub async fn read(pool: &PgPool) -> LeaseReading {
         None => LeaseReading::refusing(now, StoreError::Time),
     }
 }
+
+const LAST_CHECK_IN: &str = "
+    select (pg_catalog.extract('epoch', checked_in_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
+      from geekofio.steward_check_in
+     order by id desc
+     limit 1
+";
+
+/// When the latest check-in was made, by the database's clock, or none if there has been none.
+/// A stop or a resume since does not move it.
+pub async fn last_check_in(pool: &PgPool) -> Result<Option<SystemTime>, StoreError> {
+    let micros: Option<i64> = sqlx::query_scalar(LAST_CHECK_IN)
+        .fetch_optional(pool)
+        .await?;
+    micros
+        .map(|micros| from_micros(micros).ok_or(StoreError::Time))
+        .transpose()
+}

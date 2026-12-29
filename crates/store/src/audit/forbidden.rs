@@ -93,7 +93,9 @@ const AFTER: &str = concat!(
 // one agent's attempts push another out of the summary.
 const BY_AGENT: &str = concat!(
     "with asked as (
-        select pg_catalog.count(*) as attempts, pg_catalog.max(sequence) as newest
+        select pg_catalog.count(*) as attempts, pg_catalog.max(sequence) as newest,
+               pg_catalog.count(*) filter (
+                   where reason operator(pg_catalog.=) 'forbidden_permitted') as permitted
           from geekofio.audit_entry
          where ",
     forbidden!(),
@@ -102,8 +104,10 @@ const BY_AGENT: &str = concat!(
     )
     select ",
     columns!(),
-    ", shown.attempts as total, (select pg_catalog.count(*) from asked) as agents
-       from (select attempts, newest from asked order by newest desc limit $2) as shown
+    ", shown.attempts as total, shown.permitted,
+        (select pg_catalog.count(*) from asked) as agents
+       from (select attempts, newest, permitted from asked
+              order by newest desc limit $2) as shown
        join geekofio.audit_entry on sequence operator(pg_catalog.=) shown.newest
       order by sequence desc"
 );
@@ -155,6 +159,8 @@ pub struct Forbidden {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asker {
     pub attempts: u64,
+    /// How many of them the policies did not refuse.
+    pub permitted: u64,
     pub newest: Attempt,
 }
 
@@ -184,6 +190,7 @@ struct Found {
 struct Grouped {
     #[sqlx(flatten)]
     found: Found,
+    permitted: i64,
     agents: i64,
 }
 
@@ -239,12 +246,17 @@ pub async fn forbidden_by_agent(pool: &PgPool, since: SystemTime) -> Result<Summ
     let more_agents = count(total)?.saturating_sub(grouped.len() as u64);
     let agents = grouped
         .into_iter()
-        .map(|Grouped { found, .. }| {
-            Ok(Asker {
-                attempts: count(found.total)?,
-                newest: found.attempt()?,
-            })
-        })
+        .map(
+            |Grouped {
+                 found, permitted, ..
+             }| {
+                Ok(Asker {
+                    attempts: count(found.total)?,
+                    permitted: count(permitted)?,
+                    newest: found.attempt()?,
+                })
+            },
+        )
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(Summary {
         agents,

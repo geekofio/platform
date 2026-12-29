@@ -241,6 +241,8 @@ async fn a_flood_hides_no_other_agent(pool: PgPool) {
     let name = |entry: &Entry| entry.chain.last().cloned();
     let worker = first.attempts[0].agent.clone();
     assert_eq!(asked, [(worker, 51), (name(&serious), 1), (name(&lead), 1)]);
+    let allowed: Vec<_> = summary.agents.iter().map(|asker| asker.permitted).collect();
+    assert_eq!(allowed, [0, 1, 0]);
     assert_eq!(summary.agents[0].newest, first.attempts[0]);
     assert_eq!(summary.more_agents, 0);
     assert_eq!(summary.permitted, 1);

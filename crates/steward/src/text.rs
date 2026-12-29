@@ -59,25 +59,42 @@ pub(crate) fn money(micros: i64) -> String {
     text
 }
 
+fn calendar(time: SystemTime) -> Option<OffsetDateTime> {
+    let since = time.duration_since(UNIX_EPOCH).ok()?;
+    let seconds = i64::try_from(since.as_secs()).ok()?;
+    OffsetDateTime::from_unix_timestamp(seconds).ok()
+}
+
+/// A time to the microsecond, as `--since` takes it back.
+pub(crate) fn rfc3339(time: SystemTime) -> Option<String> {
+    let micros = time.duration_since(UNIX_EPOCH).ok()?.subsec_micros();
+    let time = calendar(time)?;
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{micros:06}Z",
+        time.year(),
+        u8::from(time.month()),
+        time.day(),
+        time.hour(),
+        time.minute(),
+        time.second()
+    ))
+}
+
 pub(crate) fn utc(time: SystemTime) -> String {
-    time.duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|since| i64::try_from(since.as_secs()).ok())
-        .and_then(|seconds| OffsetDateTime::from_unix_timestamp(seconds).ok())
-        .map_or_else(
-            || "a time outside the years 1970 to 9999".to_owned(),
-            |time| {
-                format!(
-                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-                    time.year(),
-                    u8::from(time.month()),
-                    time.day(),
-                    time.hour(),
-                    time.minute(),
-                    time.second()
-                )
-            },
-        )
+    calendar(time).map_or_else(
+        || "a time outside the years 1970 to 9999".to_owned(),
+        |time| {
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                time.year(),
+                u8::from(time.month()),
+                time.day(),
+                time.hour(),
+                time.minute(),
+                time.second()
+            )
+        },
+    )
 }
 
 /// Days, hours and minutes, rounded down.
@@ -129,6 +146,10 @@ mod tests {
         assert_eq!(utc(time), "2028-02-29 23:59:59 UTC");
         let far = UNIX_EPOCH + Duration::from_secs(1 << 50);
         assert_eq!(utc(far), "a time outside the years 1970 to 9999");
+        let part = time + Duration::from_micros(42);
+        let written = rfc3339(part).unwrap();
+        assert_eq!(written, "2028-02-29T23:59:59.000042Z");
+        assert_eq!(rfc3339(far), None);
         assert_eq!(span(Duration::from_secs(90_061)), "1d 1h 1m");
         assert_eq!(span(Duration::from_secs(59)), "0d 0h 0m");
     }
