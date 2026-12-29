@@ -81,6 +81,24 @@ async fn the_configured_geography_and_tier_are_sent() {
 }
 
 #[tokio::test]
+async fn a_fast_reply_is_priced_by_the_configured_factor() {
+    let server = Server::start().await;
+    let mut used = usage(100_000, 0);
+    used["speed"] = json!("fast");
+    server.answer(Answer::ok(&reply("claude-haiku-5-5", used)));
+    let mut config = config();
+    config.fast_mode_factor = 3;
+    let client = with(&server, config, Tokens::default());
+    let asked = request("claude-haiku-5-5");
+    // Well below the figure, so that the floor cannot stand in for the factor.
+    assert!(client.cost_bound(&asked).unwrap() < 1_000_000);
+    let reply = client.ask(asked).await.unwrap();
+    // 100,000 tokens at the ceiling of 20 millionths, three times over.
+    assert_eq!(reply.cost.micro_usd, 6_000_000);
+    assert_eq!(reply.cost.upper_estimate, [EstimateReason::Surcharge]);
+}
+
+#[tokio::test]
 async fn an_unknown_answering_model_is_priced_at_the_ceiling() {
     let server = Server::start().await;
     server.answer(Answer::ok(&reply("claude-unlisted", usage(10, 2))));
