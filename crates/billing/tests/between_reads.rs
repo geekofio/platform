@@ -12,8 +12,8 @@ use geekofio_billing::{Billing, Refusal};
 use geekofio_store::{StoreError, agents, ledger};
 use sqlx::PgPool;
 
-/// Replaces the built-in clock with one that runs an hour ahead from the second reading it
-/// gives while `WHEN` holds. The first is the agents', the second the lease's.
+/// Replaces the built-in clock with one that gives `THEN` from the second reading it gives
+/// while `WHEN` holds. The first is the agents', the second the lease's.
 const CLOCK_JUMPS: &str = "
     create sequence public.readings;
     alter function pg_catalog.clock_timestamp() rename to clock_timestamp_built_in;
@@ -22,12 +22,31 @@ const CLOCK_JUMPS: &str = "
     begin
         if WHEN then
             if pg_catalog.nextval('public.readings') > 1 then
-                return pg_catalog.clock_timestamp_built_in() + interval '1 hour';
+                return THEN;
             end if;
         end if;
         return pg_catalog.clock_timestamp_built_in();
     end $$
 ";
+
+const ONCE_RESERVED: &str = "exists (select from geekofio.model_reservation)";
+const AN_HOUR_ON: &str = "pg_catalog.clock_timestamp_built_in() + interval '1 hour'";
+
+async fn jump(pool: &PgPool, when: &str, then: &str) {
+    run(
+        pool,
+        CLOCK_JUMPS.replace("WHEN", when).replace("THEN;", then),
+    )
+    .await;
+}
+
+/// The very instant at which `brief` expires.
+fn at_expiry() -> String {
+    format!(
+        "(select a.expires_at from geekofio.agent a where a.uid = '{}')",
+        uid("brief")
+    )
+}
 
 /// An agent that expires in half an hour, with money.
 async fn brief(pool: &PgPool) {
@@ -59,7 +78,7 @@ async fn assert_expired(pool: &PgPool, billing: &Billing) {
 async fn an_agent_that_expires_between_the_two_reads_is_refused(pool: PgPool) {
     let (server, billing) = started(&pool).await;
     brief(&pool).await;
-    run(&pool, CLOCK_JUMPS.replace("WHEN", "true")).await;
+    jump(&pool, "true", &format!("{AN_HOUR_ON};")).await;
 
     assert_expired(&pool, &billing).await;
 
@@ -67,11 +86,32 @@ async fn an_agent_that_expires_between_the_two_reads_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_agent_is_refused_from_the_instant_it_expires(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    brief(&pool).await;
+    jump(&pool, "true", &format!("{};", at_expiry())).await;
+
+    assert_expired(&pool, &billing).await;
+
+    assert_untouched(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_reservation_is_released_from_the_instant_its_agent_expires(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    brief(&pool).await;
+    jump(&pool, ONCE_RESERVED, &format!("{};", at_expiry())).await;
+
+    assert_expired(&pool, &billing).await;
+
+    assert_released(&pool, &server).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn an_agent_that_expires_between_the_second_two_reads_is_released(pool: PgPool) {
     let (server, billing) = started(&pool).await;
     brief(&pool).await;
-    let once_reserved = "exists (select from geekofio.model_reservation)";
-    run(&pool, CLOCK_JUMPS.replace("WHEN", once_reserved)).await;
+    jump(&pool, ONCE_RESERVED, &format!("{AN_HOUR_ON};")).await;
 
     assert_expired(&pool, &billing).await;
 
