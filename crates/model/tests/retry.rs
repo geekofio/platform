@@ -326,6 +326,22 @@ async fn a_caller_that_leaves_during_the_first_check_is_sent_for_and_charged() {
 }
 
 #[tokio::test]
+async fn a_caller_that_leaves_during_the_check_of_a_resend_gets_none() {
+    let server = Server::start().await;
+    server.answer(Answer::error(401));
+    assert_eq!(leave_during_check(&server, 2).await, 0);
+    assert_eq!(server.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_a_retry_of_an_attempt_that_sent_nothing_gets_none() {
+    let server = Server::start().await;
+    server.answer_exchange(Answer::error(429));
+    assert_eq!(leave_during_check(&server, 1).await, 0);
+    assert_eq!(server.messages().len(), 0);
+}
+
+#[tokio::test]
 async fn a_caller_that_leaves_during_the_backoff_is_not_asked_about() {
     let server = Server::start().await;
     server.answer(Answer::error(429).header("retry-after", "2"));
