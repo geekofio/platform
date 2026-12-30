@@ -96,7 +96,7 @@ pub(crate) async fn describe(
     let mut read = Ok(());
     match stop.note {
         Some(note) => read = written(pool, out, "note", note).await,
-        None => match stop::unresumed_note_before(pool, stop.id).await {
+        None if stop.resumed.is_none() => match stop::unresumed_note_before(pool, stop.id).await {
             Ok(Some((earlier, note))) => {
                 say!(out, "  from stop {}, never resumed:", earlier.0);
                 read = written(pool, out, "note", note).await;
@@ -107,6 +107,7 @@ pub(crate) async fn describe(
                 read = Err(error.into());
             }
         },
+        None => {}
     }
     if let Some(resume) = &stop.resumed {
         read = read.and(written(pool, out, "reason", resume.reason).await);

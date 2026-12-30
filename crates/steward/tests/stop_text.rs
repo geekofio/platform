@@ -78,6 +78,23 @@ async fn a_note_that_cannot_be_read_is_not_taken_for_deleted(pool: PgPool) {
     done(&pool, &resume).await;
 }
 
+#[sqlx::test(migrations = false)]
+async fn the_earlier_note_is_shown_only_while_the_system_is_stopped(pool: PgPool) {
+    migrate(&pool).await;
+    done(&pool, &["stop", "--note", "odd spending", "--yes"]).await;
+    done(&pool, &["stop", "--yes"]).await;
+    let earlier = "  from stop 1, never resumed:\n  note      | odd spending\n";
+    let out = done(&pool, &["status"]).await;
+    assert!(out.contains(earlier), "{out}");
+
+    done(&pool, &["resume", "2", "--reason", "read the log", "--yes"]).await;
+
+    let out = done(&pool, &["status"]).await;
+    assert!(out.contains("stop 2: made"), "{out}");
+    assert!(!out.contains("never resumed"), "{out}");
+    assert!(!out.contains("odd spending"), "{out}");
+}
+
 /// Forwards to the database. The first `COMMIT` reaches it, and its reply does not come back.
 fn loses_one_commit_reply(listener: TcpListener, server: String) {
     let lost = Arc::new(AtomicBool::new(false));
