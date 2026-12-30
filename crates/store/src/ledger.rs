@@ -413,12 +413,15 @@ fn one_row(done: &PgQueryResult) -> Result<(), LedgerError> {
 /// What an account has free to spend, in millionths of a US dollar: what it holds less its
 /// open reservations. The funding source is zero or negative, and so is an agent's after a
 /// settlement above what it held.
-pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerError> {
+pub async fn balance(
+    executor: impl PgExecutor<'_>,
+    account: Account<'_>,
+) -> Result<i64, LedgerError> {
     let (kind, uid) = account.key();
     sqlx::query_scalar(BALANCE)
         .bind(kind)
         .bind(uid)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?
         .ok_or(LedgerError::UnknownAccount)
 }

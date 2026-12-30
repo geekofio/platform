@@ -1,9 +1,14 @@
 //! The caller's key for a write, so that a retry is known for what it is.
 
-use sqlx::PgPool;
+use geekofio_audit::{encode_request, record_context};
+use geekofio_gateway::cedar_policy::Context;
+use sha2::{Digest, Sha256};
+use sqlx::postgres::{PgArguments, PgQueryResult};
+use sqlx::query::Query;
+use sqlx::{PgConnection, PgPool, Postgres};
 
 use crate::approval::RequestId;
-use crate::durable;
+use crate::{StoreError, Transaction, durable};
 
 /// Why a call failed. After `Database` an action may or may not have been begun: begin it again
 /// with the same key.
@@ -178,6 +183,88 @@ pub async fn begin(
     }
     let id = ActionId(id);
     Ok(Begun::Seen(id, state(pool, id).await?))
+}
+
+const HELD: &str = "
+    insert into geekofio.action_held (action_id, request_id) values ($1, $2)
+";
+
+const END: &str = "
+    insert into geekofio.action_end (action_id, outcome, audit_sequence, result)
+    values ($1, $2, $3, $4::pg_catalog.json)
+";
+
+const DIGEST_DOMAIN: &[u8] = b"geekofio.action.request.v1\0";
+
+/// The `request_digest` of a request: SHA-256 of `encode_request`, under its own domain, with
+/// no chain. `resource` is the identifier as the caller gave it, and `parameters` what else the
+/// caller supplied.
+pub fn digest(
+    action: &str,
+    resource: &str,
+    parameters: &Context,
+) -> Result<[u8; 32], StoreError> {
+    let parameters = record_context(parameters)?;
+    let bytes = encode_request(DIGEST_DOMAIN, &[], action, resource, &parameters);
+    Ok(Sha256::digest(bytes).into())
+}
+
+/// Records inside `transaction` that the action waits for the steward's answer to `request`.
+pub async fn held_in(
+    transaction: &mut Transaction,
+    id: ActionId,
+    request: RequestId,
+) -> Result<(), ActionError> {
+    let doubted = transaction.doubt();
+    let held = run(transaction, sqlx::query(HELD).bind(id.0).bind(request.0)).await;
+    transaction.settle(doubted, held.is_ok());
+    held?;
+    Ok(())
+}
+
+/// Records inside `transaction` how the action ended, and the log entry that says so. An action
+/// ends once: a second end fails. `result` is JSON, and never holds a body or a secret.
+pub async fn end_in(
+    transaction: &mut Transaction,
+    id: ActionId,
+    ending: Ending,
+    sequence: u64,
+    result: Option<&str>,
+) -> Result<(), ActionError> {
+    let doubted = transaction.doubt();
+    let ended = end(transaction, id, ending, sequence, result).await;
+    transaction.settle(doubted, ended.is_ok());
+    ended
+}
+
+async fn run(
+    transaction: &mut PgConnection,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    query.execute(&mut *transaction).await
+}
+
+async fn end(
+    transaction: &mut PgConnection,
+    id: ActionId,
+    ending: Ending,
+    sequence: u64,
+    result: Option<&str>,
+) -> Result<(), ActionError> {
+    let outcome = match ending {
+        Ending::Refused => "refused",
+        Ending::Done => "done",
+        Ending::Failed => "failed",
+    };
+    let sequence =
+        i64::try_from(sequence).map_err(|_| ActionError::Unreadable("log entry number"))?;
+    let query = sqlx::query(END)
+        .bind(id.0)
+        .bind(outcome)
+        .bind(sequence)
+        .bind(result);
+    run(transaction, query).await?;
+    Ok(())
 }
 
 /// What is recorded about an action. A failed read is an error, never `Begun`.
