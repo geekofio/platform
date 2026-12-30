@@ -35,6 +35,10 @@ alter table geekofio.steward_resume
     add constraint steward_resume_fingerprint_length
         check (pg_catalog.octet_length(fingerprint) operator(pg_catalog.=) 32);
 
+-- A text belongs to one act, so that deleting it removes the words of no other.
+create unique index steward_stop_note_once on geekofio.steward_stop (text_id);
+create unique index steward_resume_reason_once on geekofio.steward_resume (text_id);
+
 -- What a note or a reason must be when it is written. The arguments are the prefix of the
 -- constraint that refuses and the most characters taken. `by_steward` keeps the gateway out.
 create function geekofio.steward_text_allowed() returns pg_catalog.trigger
@@ -50,6 +54,19 @@ begin
             errcode = 'check_violation',
             constraint = tg_argv[0] operator(pg_catalog.||) '_kept',
             message = 'the text must be one the steward has kept';
+    end if;
+    -- The unique indexes cover each table alone. Writers of the two take turns.
+    if (tg_table_name operator(pg_catalog.=) 'steward_stop' and exists (
+            select from geekofio.steward_resume r
+             where r.text_id operator(pg_catalog.=) new.text_id))
+        or (tg_table_name operator(pg_catalog.=) 'steward_resume' and exists (
+            select from geekofio.steward_stop s
+             where s.text_id operator(pg_catalog.=) new.text_id))
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = tg_argv[0] operator(pg_catalog.||) '_once',
+            message = 'the text already belongs to another act';
     end if;
     if written operator(pg_catalog.!~) '[^ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]' then
         raise exception using

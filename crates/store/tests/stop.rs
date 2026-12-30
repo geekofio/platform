@@ -350,11 +350,61 @@ async fn the_rules_hold_with_triggers_skipped_by_replication(pool: PgPool) {
     assert_refused_by(raw(&replica, &stale).await, "steward_resume_latest_stop");
     let blank = raw_resume(&replica, 1, " ").await;
     assert_refused_by(raw(&replica, &blank).await, "steward_resume_reason_given");
+    let (text, fingerprint) = text::keep(&replica, " ").await.unwrap();
+    let blank = format!(
+        "insert into geekofio.steward_stop (text_id, fingerprint)
+         values ({}, '\\x{fingerprint}')",
+        text.0
+    );
+    assert_refused_by(raw(&replica, &blank).await, "steward_stop_note_given");
     for insert in STRICT_INSERTS {
         let sql = format!("begin isolation level serializable; {insert}");
         assert_refused_by(raw(&replica, &sql).await, "steward_write_read_committed");
         raw(&replica, "rollback").await.unwrap();
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_text_trigger_and_its_function_are_fixed(pool: PgPool) {
+    migrate(&pool).await;
+    assert_text_trigger_fixed(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn default_privileges_leave_the_text_function_to_its_owner(pool: PgPool) {
+    run(
+        &pool,
+        "alter default privileges grant all on functions to public, pg_monitor",
+    )
+    .await;
+    migrate(&pool).await;
+    assert_text_trigger_fixed(&pool).await;
+}
+
+async fn assert_text_trigger_fixed(pool: &PgPool) {
+    /// Definer, settings, owned by the migrator, grants to anyone else.
+    type Function = (bool, Option<Vec<String>>, bool, i64);
+    let function: Function = sqlx::query_as(
+        "select prosecdef, proconfig, proowner = current_user::regrole,
+                (select count(*) from aclexplode(coalesce(proacl, acldefault('f', proowner)))
+                  where grantee <> proowner)
+           from pg_proc where oid = 'geekofio.steward_text_allowed()'::regprocedure",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let path = vec!["search_path=pg_catalog, pg_temp".to_owned()];
+    assert_eq!(function, (false, Some(path), true, 0));
+
+    let triggers: Vec<(String, String)> = sqlx::query_as(
+        "select tgrelid::regclass::text, tgenabled::text from pg_trigger
+          where tgname = 'steward_text_allowed' order by 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let always = |table: &str| (format!("geekofio.{table}"), "A".to_owned());
+    assert_eq!(triggers, [always("steward_resume"), always("steward_stop")]);
 }
 
 const STRICT_INSERTS: [&str; 3] = [
