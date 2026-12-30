@@ -24,8 +24,9 @@ tokio::task_local! {
     pub(crate) static GATE: (Arc<Gate>, Instant);
 }
 
-/// The last moment a request may be let go in an attempt that starts now and has `timeout`: a
-/// tenth of it must be left, or the request is likely to be billed and its reply never read.
+/// The last moment, itself included, at which a request may be let go in an attempt that starts
+/// now and has `timeout`: at least a tenth of it must be left, or the request is likely to be
+/// billed and its reply never read.
 pub(crate) fn send_by(timeout: Duration) -> Instant {
     Instant::now() + (timeout - timeout / 10)
 }
@@ -144,3 +145,6 @@ impl Gate {
 
 const PANICKED: &str = "the check panicked";
 const TOO_LATE: &str = "too little of the attempt's time was left to send";
+
+#[cfg(test)]
+mod tests;
