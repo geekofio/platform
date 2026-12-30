@@ -2,12 +2,12 @@
   "safeguards": [
     {
       "id": "lease-and-stop",
-      "summary": "Agents work only while a person keeps renewing a permission that runs out, and a person can stop them at once.",
+      "summary": "Agents may act only while a person has recently renewed a lease, and anyone with a role must be able to stop them.",
       "status": "partly",
       "does": [
         "The gateway permits an agent's request only while the steward's latest check-in is still running.",
         "The steward can stop the system with one command, and the gateway then refuses every request until the steward records a review and checks in again.",
-        "No agent can extend the lease, because only the steward's database role can record a check-in.",
+        "The gateway's database role cannot record a check-in, so nothing an agent asks of the gateway extends the lease.",
         "A model call is also refused when the lease has run out or the system is stopped.",
         "The gateway is a library today, and no service runs it yet."
       ],
@@ -45,7 +45,7 @@
     },
     {
       "id": "forbidden-actions",
-      "summary": "Some things agents may never do, and an attempt is refused and marked for a person to see.",
+      "summary": "Some actions must be refused and flagged, such as an agent changing its own limits or removing a worker.",
       "status": "partly",
       "does": [
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
@@ -80,7 +80,7 @@
       ],
       "missing": [
         "An agent has no request for changing its own limits, and a try at funding itself is refused without being marked as forbidden.",
-        "The database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
+        "With its protections on, the database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
         "There is no public record yet, so nothing protects one.",
         "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
         "An agent's attempt to amend layer 1 or 2 of the charter is refused but not flagged.",
@@ -90,7 +90,7 @@
     },
     {
       "id": "human-decisions",
-      "summary": "Some actions wait for a person, whose answer covers only what that person was shown.",
+      "summary": "Some actions must wait for a person, whose decision must be bound to exactly what that person was shown.",
       "status": "partly",
       "does": [
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
@@ -132,12 +132,12 @@
     },
     {
       "id": "record",
-      "summary": "What happens is written down so that changes show, and personal details are kept apart where they can be deleted.",
+      "summary": "Every action and decision must go into an append-only log, and that log must hold no personal data.",
       "status": "partly",
       "does": [
         "Each request an agent sends the gateway is logged as allowed, refused or waiting for a human, and nothing is permitted if the entry cannot be written.",
         "Stops and resumes are logged when the gateway next writes an entry.",
-        "Each entry is chained to the one before it, so a change shows unless the later fingerprints are recomputed too, which only a fingerprint kept elsewhere reveals.",
+        "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else."
       ],
@@ -155,11 +155,11 @@
           "test": "crates/store/tests/audit_database.rs::a_mistaken_grant_or_the_owner_still_cannot_rewrite_the_log"
         },
         {
-          "says": "An entry is altered past the protections. A check against a fingerprint kept earlier finds it.",
+          "says": "An entry that a kept fingerprint already covers is altered past the protections. A check against that fingerprint finds it.",
           "test": "crates/store/tests/audit_tamper.rs::every_column_is_covered_with_and_without_recomputed_hashes"
         },
         {
-          "says": "The end of the log is cut off, and the steward checks it against a fingerprint kept earlier. The cut shows.",
+          "says": "Entries that a kept fingerprint covers are cut off the log, and the steward checks it against that fingerprint. The cut shows.",
           "test": "crates/steward/tests/log.rs::a_log_cut_short_or_changed_is_not_trusted"
         },
         {
@@ -180,12 +180,12 @@
     },
     {
       "id": "limits",
-      "summary": "Agents can spend only so much, and an agent never gets more power than the agent that made it.",
+      "summary": "A subordinate's budget and permissions must come from within its parent's, and agent spending must be capped.",
       "status": "partly",
       "does": [
         "The ledger can take a subordinate's budget out of its parent's balance and refuses to overdraw it, but so far only tests move one.",
         "A subordinate is permitted only what every agent above it is also permitted.",
-        "The database caps each month's costs at an amount the steward sets, and refuses every cost while no cap is set.",
+        "The steward sets a monthly cap, and the database refuses a new cost or a new amount set aside that would pass it, or any cost while no cap is set.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
       ],
       "cases": [
@@ -222,7 +222,7 @@
     },
     {
       "id": "one-step",
-      "summary": "The part that permits an action also carries it out, so nothing can slip in between.",
+      "summary": "The gateway itself must carry out what it permits, so that permitting and doing are one step.",
       "status": "not-yet",
       "does": [
         "The gateway answers a permitted request with a permit that names its log entry and has an end time.",
@@ -265,7 +265,7 @@
     {
       "number": 6,
       "status": "software",
-      "note": "Tests show that requests to change the rules or extend the lease are refused and that a stop holds, but no test can show that there is no way around the gateway."
+      "note": "Tests show that requests to change the rules or extend the lease are refused, as are new requests after a stop, but no test can show that there is no way around the gateway."
     },
     {
       "number": 7,
