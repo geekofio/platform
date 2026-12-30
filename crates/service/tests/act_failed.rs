@@ -187,13 +187,89 @@ async fn an_approved_action_that_fails_leaves_the_approval_unused(pool: PgPool) 
     let call = create("new", THRESHOLD + 1);
     let request = waiting(act(&world, "lead", "k", call.clone()).await);
     world.answer(request, true).await;
-    plant(&world, &raise("ledger_account_balance_not_negative")).await;
+    plant(&world, &raise("ledger_receiver_may_act")).await;
 
     let acted = act(&world, "lead", "k", call).await;
 
     assert_eq!(refusal(acted), ReasonCode::EffectFailed);
+    let row = world.last().await;
+    assert_eq!(row.outcome, "failed");
+    let named = format!(r#"["approvalRequest","long",{}]"#, request.0);
+    assert!(row.context.contains(&named), "{}", row.context);
     assert_eq!(world.count("geekofio.approval_use").await, 0);
     assert!(retired(&world, "new").await);
+    assert_untouched(&world).await;
+}
+
+/// The money can be spent between the decision and the effect.
+#[sqlx::test(migrations = false)]
+async fn an_approved_action_that_finds_the_money_gone_waits_for_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    let call = create("new", THRESHOLD + 1);
+    let request = waiting(act(&world, "lead", "k", call.clone()).await);
+    world.answer(request, true).await;
+    plant(&world, &raise("ledger_account_balance_not_negative")).await;
+
+    let acted = act(&world, "lead", "k", call.clone()).await;
+
+    assert_eq!(acted, Acted::Held(request));
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("overtaken"));
+    assert_eq!(row.detail(), "the account does not hold enough");
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    assert!(proposed(&world, "new").await);
+    assert_untouched(&world).await;
+
+    unplant(&world).await;
+    done(act(&world, "lead", "k", call).await);
+}
+
+/// Has the log's `done` entry run `body` as it is written, which is after the effect and before
+/// the last look.
+async fn plant_at_done(world: &World, body: &str) {
+    world
+        .sql(format!(
+            "create function public.at_done() returns trigger language plpgsql
+                 security definer as $$ begin {body} return new; end $$;
+             create trigger at_done before insert on geekofio.audit_entry
+                 for each row when (new.outcome = 'done') execute function public.at_done();"
+        ))
+        .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_lease_is_read_after_the_last_entry(pool: PgPool) {
+    let world = World::new(pool).await;
+    plant_at_done(&world, "insert into geekofio.steward_stop default values;").await;
+
+    let acted = act(&world, "lead", "k", fund("worker", 1)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::Overtaken);
+    assert_eq!(world.last().await.detail(), "the steward has stopped the system");
+    assert_untouched(&world).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_retired_before_the_commit_gets_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    for (key, call, name) in [
+        ("a", create("new", 1), "new"),
+        ("b", fund("worker", 1), "worker"),
+    ] {
+        let retire = format!(
+            "insert into geekofio.agent_retirement (agent_id)
+                 select id from geekofio.agent where uid = '{}';",
+            text(name)
+        );
+        plant_at_done(&world, &retire).await;
+
+        let acted = act(&world, "lead", key, call).await;
+
+        assert_eq!(refusal(acted), ReasonCode::Overtaken, "{name}");
+        let detail = format!("the agent {} is retired", text(name));
+        assert_eq!(world.last().await.detail(), detail);
+        world.sql("drop function public.at_done() cascade").await;
+    }
     assert_untouched(&world).await;
 }
 

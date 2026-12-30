@@ -3,7 +3,7 @@
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::action::ActionId;
-use geekofio_store::ledger::{self, Account, LedgerError, Micros};
+use geekofio_store::ledger::{self, LedgerError, Micros};
 use geekofio_store::{StoreError, Transaction, agents};
 
 use crate::Call;
@@ -95,7 +95,7 @@ impl Effect {
             }
             Self::Retire => {
                 agents::retire_in(transaction, child).await?;
-                let free = ledger::balance(&mut **transaction, Account::Agent(&account)).await?;
+                let free = ledger::hold_return_in(transaction, &account).await?;
                 // An account that overran holds nothing to give back.
                 if free > 0 {
                     let free = Micros::new(free)?;

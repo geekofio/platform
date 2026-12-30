@@ -244,6 +244,28 @@ async fn an_unreadable_queue_carries_nothing_out(pool: PgPool) {
     assert!(proposed(&world, "new").await);
 }
 
+/// The request says which side of the threshold the amount was on when the steward saw it.
+#[sqlx::test(migrations = false)]
+async fn an_approval_ends_when_the_threshold_moves_past_its_amount(pool: PgPool) {
+    let world = World::new(pool).await;
+    let request = held_create(&world, "k", "new").await;
+    world.answer(request, true).await;
+    let config = Config {
+        approval_threshold_micros: BIG,
+        approval_wait: DAY,
+    };
+    let engine = charter::charter_engine();
+    let moved = Gateway::new(engine, world.books.clone(), config);
+
+    let acted = act_on(&moved, "lead", "k", create("new", BIG)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::Unclaimed);
+    let detail = format!("request {}: unknown", request.0);
+    assert_eq!(world.last().await.detail(), detail);
+    assert_eq!(uses(&world).await, 0);
+    assert!(retired(&world, "new").await);
+}
+
 /// The policies may come to need no approval for what the steward has already approved.
 #[sqlx::test(migrations = false)]
 async fn an_approved_action_that_became_free_is_carried_out_on_its_approval(pool: PgPool) {

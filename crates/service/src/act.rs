@@ -4,8 +4,6 @@
 //! Only the steward's approval waits between two transactions. A held action keeps its approval
 //! unused until the one that carries it out.
 
-use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use geekofio_audit::{Outcome, ReasonCode};
@@ -13,14 +11,15 @@ use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::action::{self, ActionError, ActionId, Begun, Caller, Ending, Key, State};
 use geekofio_store::approval::{self, Claim, RequestId, Standing};
+use geekofio_store::ledger::LedgerError;
 use geekofio_store::{StoreError, Transaction, transaction};
 
 use crate::call::check_actor;
-use crate::effect::Effect;
+use crate::effect::{Effect, EffectError};
 use crate::logged::{Judged, approval_named, completed};
 use crate::recheck::{Subordinate, current};
 use crate::request::{Stage, to_context};
-use crate::{ApprovalRefusal, Call, Gateway, ServiceError};
+use crate::{ApprovalRefusal, Call, Gateway, ServiceError, Tier};
 
 /// Another session writing the agent registry turns funding away at once.
 const BUSY_PAUSES: [Duration; 3] = [
@@ -30,7 +29,7 @@ const BUSY_PAUSES: [Duration; 3] = [
 ];
 
 /// What an action has come to. `Done` and `Refused` are final, and the same key gets the same
-/// answer again.
+/// answer again, unless the call is forbidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Acted {
@@ -43,34 +42,14 @@ pub enum Acted {
     Refused { sequence: u64, reason: ReasonCode },
 }
 
-/// The callers' keys being acted on now, so that a retry never runs beside the call it repeats.
-#[derive(Debug, Default)]
-pub(crate) struct Running(Mutex<HashSet<(String, String)>>);
-
-impl Running {
-    fn enter(&self, caller: &str, key: &Key) -> Option<Entered<'_>> {
-        let name = (caller.to_owned(), key.as_str().to_owned());
-        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Built only when the name is new: dropping one takes the lock held here.
-        running.insert(name.clone()).then(|| Entered(&self.0, name))
-    }
-}
-
-struct Entered<'a>(&'a Mutex<HashSet<(String, String)>>, (String, String));
-
-impl Drop for Entered<'_> {
-    fn drop(&mut self) {
-        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        running.remove(&self.1);
-    }
-}
-
 /// One action under a caller's key.
 #[derive(Clone, Copy)]
 struct Acting<'a> {
     id: ActionId,
     agent: &'a EntityUid,
     call: &'a Call,
+    /// The request the action was held for.
+    held: Option<RequestId>,
 }
 
 /// How far a transaction that carries an action out got before its commit.
@@ -83,6 +62,11 @@ enum Step {
 impl Gateway {
     /// Decides what `agent` asks under `key`, logs it, and carries it out, holds it for the
     /// steward or refuses it. One key has at most one effect.
+    ///
+    /// A forbidden call is refused, flagged and logged each time it is made, and takes no key.
+    /// For any other, a key that another call is acting on, in this process or another, gives
+    /// [`ServiceError::InFlight`], and a key that names a different request is a conflict.
+    /// Neither is logged.
     ///
     /// Only the three subordinate actions can be carried out. Any other that the policies would
     /// permit or hold is refused as `no_executor`, and nothing is filed for it.
@@ -99,33 +83,56 @@ impl Gateway {
         key: &Key,
         call: Call,
     ) -> Result<Acted, ServiceError> {
-        if check_actor(agent).is_err() {
-            // The action table cannot hold such a name, so the refusal is logged under no key.
-            let logged = self.decide(agent, &call, Stage::Call).await?;
-            let outcome = Outcome::from(&logged.decision);
-            let (_, reason) = ending(&outcome)?;
-            let sequence = logged.entry.sequence;
-            return Ok(Acted::Refused { sequence, reason });
+        // Neither is recorded under a key: a forbidden call is flagged whatever its key has
+        // done, and the action table cannot hold a name that is no agent's.
+        if call.tier() == Tier::Forbidden || check_actor(agent).is_err() {
+            return self.unkeyed(agent, &call).await;
         }
         let caller = agent.to_string();
-        let _entered = self
-            .running
-            .enter(&caller, key)
+        let entered = action::enter(self.locks(), Caller::Agent(&caller), key)
+            .await
+            .map_err(ServiceError::Action)?
             .ok_or(ServiceError::InFlight)?;
+        let acted = self.keyed(agent, &caller, key, &call).await;
+        // A release that fails leaves a broken connection, and the right goes with it.
+        let _ = entered.release().await;
+        acted
+    }
+
+    /// Refuses and logs a call that no key is recorded for.
+    async fn unkeyed(&self, agent: &EntityUid, call: &Call) -> Result<Acted, ServiceError> {
+        let logged = self.decide(agent, call, Stage::Call).await?;
+        let outcome = Outcome::from(&logged.decision);
+        let (_, reason) = ending(&outcome)?;
+        let sequence = logged.entry.sequence;
+        Ok(Acted::Refused { sequence, reason })
+    }
+
+    /// The call, with the right to act on its key held.
+    async fn keyed(
+        &self,
+        agent: &EntityUid,
+        caller: &str,
+        key: &Key,
+        call: &Call,
+    ) -> Result<Acted, ServiceError> {
         let parameters = to_context(call.parameters()).map_err(ServiceError::Name)?;
         let digest = action::digest(call.action(), call.identifier(), &parameters)
             .map_err(ServiceError::Request)?;
-        let begun = action::begin(&self.pool, Caller::Agent(&caller), key, &digest)
+        let begun = action::begin(&self.pool, Caller::Agent(caller), key, &digest)
             .await
             .map_err(ServiceError::Action)?;
-        let acting = |id| Acting {
+        let acting = |id, held| Acting {
             id,
             agent,
-            call: &call,
+            call,
+            held,
         };
         match begun {
-            Begun::New(id) | Begun::Seen(id, State::Begun) => self.first(acting(id)).await,
-            Begun::Seen(id, State::Held(request)) => self.resume(acting(id), request).await,
+            Begun::New(id) | Begun::Seen(id, State::Begun) => self.first(acting(id, None)).await,
+            Begun::Seen(id, State::Held(request)) => {
+                self.resume(acting(id, Some(request)), request).await
+            }
             Begun::Seen(
                 _,
                 State::Ended {
@@ -147,7 +154,7 @@ impl Gateway {
         let doomed = judged.registered.as_ref();
         let reason = match (judged.decision.clone(), Effect::of(acting.call)) {
             (Decision::Allow, Some(effect)) => {
-                return self.carry_out(acting, judged, effect, None).await;
+                return self.carry_out(acting, judged, effect).await;
             }
             (Decision::NeedsApproval, Some(_)) => return self.hold(acting, &judged).await,
             (Decision::Deny(reason), _) => reason,
@@ -183,7 +190,7 @@ impl Gateway {
         if let Decision::Deny(reason) = &judged.decision {
             return self.wait(&judged, request, reason.clone()).await;
         }
-        self.carry_out(acting, judged, effect, Some(request)).await
+        self.carry_out(acting, judged, effect).await
     }
 
     /// Ends a held action whose approval can no longer be had.
@@ -232,7 +239,7 @@ impl Gateway {
         outcome: Outcome,
         doomed: Option<&EntityUid>,
     ) -> Result<Acted, ServiceError> {
-        match self.write_refusal(acting.id, judged, &outcome).await {
+        match self.write_refusal(acting, judged, &outcome).await {
             Ok(acted) => {
                 self.withdraw(doomed).await?;
                 Ok(acted)
@@ -247,7 +254,7 @@ impl Gateway {
 
     async fn write_refusal(
         &self,
-        id: ActionId,
+        acting: Acting<'_>,
         judged: &Judged,
         outcome: &Outcome,
     ) -> Result<Acted, ServiceError> {
@@ -259,9 +266,7 @@ impl Gateway {
             .await?;
         let sequence = entry.sequence;
         let result = format!("\"{}\"", reason.as_str());
-        action::end_in(&mut transaction, id, ending, sequence, Some(&result))
-            .await
-            .map_err(ServiceError::Action)?;
+        end(&mut transaction, acting, ending, sequence, Some(&result)).await?;
         transaction.commit().await.map_err(ServiceError::Log)?;
         Ok(Acted::Refused { sequence, reason })
     }
@@ -332,20 +337,21 @@ impl Gateway {
         Ok(current.map(|_| (transaction, request)))
     }
 
-    /// Makes the effect of an action that is permitted, or approved by request `claim`.
+    /// Makes the effect of an action that is permitted, or approved.
     async fn carry_out(
         &self,
         acting: Acting<'_>,
-        judged: Judged,
+        mut judged: Judged,
         effect: Effect,
-        claim: Option<RequestId>,
     ) -> Result<Acted, ServiceError> {
-        let registered = judged.registered.as_ref();
+        let registered = judged.registered.clone();
+        let registered = registered.as_ref();
         // A held create's name was registered by this action and by nothing else.
-        let proposed = matches!(effect, Effect::Create(_)).then(|| &judged.subject.resource);
+        let proposed =
+            matches!(effect, Effect::Create(_)).then(|| judged.subject.resource.clone());
         let mut pauses = BUSY_PAUSES.into_iter();
         loop {
-            match self.make(acting, &judged, effect, claim).await {
+            match self.make(acting, &judged, effect).await {
                 Ok(Step::Ready(transaction, sequence)) => {
                     return match transaction.commit().await {
                         Ok(()) => Ok(Acted::Done { sequence }),
@@ -355,7 +361,7 @@ impl Gateway {
                 }
                 Ok(Step::Overtaken(message)) => {
                     let reason = DenyReason::Overtaken { message };
-                    return match claim {
+                    return match acting.held {
                         Some(request) => self.wait(&judged, request, reason).await,
                         None => {
                             self.refuse(acting, &judged, denied(reason), registered)
@@ -364,7 +370,7 @@ impl Gateway {
                     };
                 }
                 Ok(Step::Unclaimed(answer)) => {
-                    return self.unclaimed(acting, judged, claim, answer).await;
+                    return self.unclaimed(acting, judged, answer).await;
                 }
                 Err(ServiceError::Effect(error)) if error.is_busy() => {
                     if let Some(pause) = pauses.next() {
@@ -375,11 +381,21 @@ impl Gateway {
                     return self.or_ended(acting.id, ServiceError::Effect(error)).await;
                 }
                 Err(ServiceError::Effect(error)) if error.is_final() => {
+                    if let Some(request) = acting.held {
+                        // An approved action waits for money as it does for the lease.
+                        if matches!(error, EffectError::Ledger(LedgerError::WouldOverdraw)) {
+                            let message = error.to_string();
+                            let reason = DenyReason::Overtaken { message };
+                            return self.wait(&judged, request, reason).await;
+                        }
+                        judged.record.push(approval_named(request));
+                    }
                     let outcome = Outcome::Failed {
                         reason: ReasonCode::EffectFailed,
                         detail: error.to_string(),
                     };
-                    return self.refuse(acting, &judged, outcome, proposed).await;
+                    let doomed = proposed.as_ref();
+                    return self.refuse(acting, &judged, outcome, doomed).await;
                 }
                 Err(error) => {
                     // The first error is the one to report.
@@ -395,11 +411,10 @@ impl Gateway {
         &self,
         acting: Acting<'_>,
         judged: Judged,
-        claim: Option<RequestId>,
         answer: Claim,
     ) -> Result<Acted, ServiceError> {
         let unreadable = || ServiceError::Action(ActionError::Unreadable("request"));
-        let request = claim.ok_or_else(unreadable)?;
+        let request = acting.held.ok_or_else(unreadable)?;
         let over = match answer {
             Claim::Pending => return Ok(Acted::Held(request)),
             Claim::Unreadable(error) => return Err(ServiceError::Approval(error)),
@@ -421,11 +436,10 @@ impl Gateway {
         acting: Acting<'_>,
         judged: &Judged,
         effect: Effect,
-        claim: Option<RequestId>,
     ) -> Result<Step, ServiceError> {
         let mut transaction = transaction(&self.pool).await.map_err(ServiceError::Log)?;
         let mut record = judged.record.clone();
-        if let Some(request) = claim {
+        if let Some(request) = acting.held {
             let context = to_context(record.clone()).map_err(ServiceError::Name)?;
             let proposal = judged.proposal(&context);
             match approval::claim_in(&mut transaction, request, &proposal).await {
@@ -448,9 +462,7 @@ impl Gateway {
             .append_in(&mut transaction, &record, &Outcome::Done)
             .await?;
         let sequence = done.sequence;
-        action::end_in(&mut transaction, acting.id, Ending::Done, sequence, None)
-            .await
-            .map_err(ServiceError::Action)?;
+        end(&mut transaction, acting, Ending::Done, sequence, None).await?;
         let subordinate = effect.leaves(child);
         let stop = judged.subject.reading.stop;
         match current(&mut transaction, acting.agent, subordinate, stop).await {
@@ -458,6 +470,22 @@ impl Gateway {
             Err(message) => Ok(Step::Overtaken(message)),
         }
     }
+}
+
+/// Ends the action by the way it came: held, or carried through by the call that began it.
+async fn end(
+    transaction: &mut Transaction,
+    acting: Acting<'_>,
+    ending: Ending,
+    sequence: u64,
+    result: Option<&str>,
+) -> Result<(), ServiceError> {
+    let id = acting.id;
+    match acting.held {
+        Some(_) => action::end_held_in(transaction, id, ending, sequence, result).await,
+        None => action::end_in(transaction, id, ending, sequence, result).await,
+    }
+    .map_err(ServiceError::Action)
 }
 
 fn denied(reason: DenyReason) -> Outcome {

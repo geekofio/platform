@@ -20,6 +20,10 @@ pub enum ActionError {
     Conflict,
     #[error("no such action")]
     Unknown,
+    #[error("the action is held, so only its resumption ends it")]
+    Held,
+    #[error("the action is not held")]
+    NotHeld,
     #[error("the {0} of the action cannot be read back")]
     Unreadable(&'static str),
     #[error("another writer held the action for too long")]
@@ -194,6 +198,23 @@ const END: &str = "
     values ($1, $2, $3, $4::pg_catalog.json)
 ";
 
+const IS_HELD: &str = "
+    select exists (
+        select from geekofio.action_held h where h.action_id operator(pg_catalog.=) $1)
+";
+
+// The holder sits idle while the call runs, and a server's own timeouts must not end it.
+const UNBOUNDED: &str = "
+    select pg_catalog.set_config('idle_in_transaction_session_timeout', '0', true),
+           pg_catalog.set_config('transaction_timeout', '0', true)
+";
+
+// A key holds no space, so no two pairs of caller and key make one text.
+const ENTER: &str = "
+    select pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(
+        pg_catalog.concat('geekofio.act ', $2::pg_catalog.text, ' ', $1::pg_catalog.text), 0))
+";
+
 const DIGEST_DOMAIN: &[u8] = b"geekofio.action.request.v1\0";
 
 /// The `request_digest` of a request: SHA-256 of `encode_request`, under its own domain, with
@@ -220,6 +241,9 @@ pub async fn held_in(
 
 /// Records inside `transaction` how the action ended, and the log entry that says so. An action
 /// ends once: a second end fails. `result` is JSON, and never holds a body or a secret.
+///
+/// A held action is refused here, so that nothing but its resumption, by [`end_held_in`], can
+/// end it while its request waits.
 pub async fn end_in(
     transaction: &mut Transaction,
     id: ActionId,
@@ -228,9 +252,74 @@ pub async fn end_in(
     result: Option<&str>,
 ) -> Result<(), ActionError> {
     let doubted = transaction.doubt();
-    let ended = end(transaction, id, ending, sequence, result).await;
+    let ended = end_as(transaction, false, id, ending, sequence, result).await;
     transaction.settle(doubted, ended.is_ok());
     ended
+}
+
+/// [`end_in`] for a held action, and no other.
+pub async fn end_held_in(
+    transaction: &mut Transaction,
+    id: ActionId,
+    ending: Ending,
+    sequence: u64,
+    result: Option<&str>,
+) -> Result<(), ActionError> {
+    let doubted = transaction.doubt();
+    let ended = end_as(transaction, true, id, ending, sequence, result).await;
+    transaction.settle(doubted, ended.is_ok());
+    ended
+}
+
+/// Ends the action and then looks at whether it is held. The insert takes the action's row, as
+/// holding it does, so the look that follows misses no holder.
+async fn end_as(
+    transaction: &mut PgConnection,
+    held: bool,
+    id: ActionId,
+    ending: Ending,
+    sequence: u64,
+    result: Option<&str>,
+) -> Result<(), ActionError> {
+    end(transaction, id, ending, sequence, result).await?;
+    let found: bool = sqlx::query_scalar(IS_HELD)
+        .bind(id.0)
+        .fetch_one(&mut *transaction)
+        .await?;
+    match (held, found) {
+        (false, true) => Err(ActionError::Held),
+        (true, false) => Err(ActionError::NotHeld),
+        _ => Ok(()),
+    }
+}
+
+/// The right to act under one caller's key, in any process, until it is released or dropped.
+pub struct Entered(sqlx::Transaction<'static, Postgres>);
+
+impl Entered {
+    pub async fn release(self) -> Result<(), ActionError> {
+        self.0.rollback().await?;
+        Ok(())
+    }
+}
+
+/// Takes the right to act under `key`, or gives `None` while another holds it. It waits for
+/// nothing. `pool` should be kept for this: the connection is held as long as the right is.
+pub async fn enter(
+    pool: &PgPool,
+    caller: Caller<'_>,
+    key: &Key,
+) -> Result<Option<Entered>, ActionError> {
+    let mut transaction = durable::begin(pool).await?;
+    sqlx::query(UNBOUNDED)
+        .fetch_one(&mut *transaction)
+        .await?;
+    let entered: bool = sqlx::query_scalar(ENTER)
+        .bind(caller.name())
+        .bind(key.as_str())
+        .fetch_one(&mut *transaction)
+        .await?;
+    Ok(entered.then(|| Entered(transaction)))
 }
 
 async fn run(

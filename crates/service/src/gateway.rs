@@ -2,6 +2,7 @@
 //! decision is already in the log, and nothing is permitted on a lease or agents read
 //! before the last write.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
@@ -9,8 +10,8 @@ use geekofio_gateway::{Decision, DenyReason, Engine};
 use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 
-use crate::act::Running;
 use crate::call::check_length;
 use crate::error::registry;
 use crate::flag::flagged;
@@ -31,19 +32,30 @@ pub struct Gateway {
     engine: Engine,
     pub(crate) pool: PgPool,
     pub(crate) config: Config,
-    /// The keys being acted on now.
-    pub(crate) running: Running,
+    /// The connections that hold the keys being acted on, apart from `pool`, so that a call
+    /// that holds one still has `pool` to work with.
+    locks: OnceLock<PgPool>,
 }
 
 impl Gateway {
-    /// Every connection in `pool` must hold the gateway's role.
+    /// Every connection in `pool` must hold the gateway's role. [`Gateway::act`] opens as many
+    /// again with `pool`'s connection options, and writes nothing on them.
     pub fn new(engine: Engine, pool: PgPool, config: Config) -> Self {
         Self {
             engine,
             pool,
             config,
-            running: Running::default(),
+            locks: OnceLock::new(),
         }
+    }
+
+    /// Made on first use, which is inside the runtime a pool needs.
+    pub(crate) fn locks(&self) -> &PgPool {
+        self.locks.get_or_init(|| {
+            PgPoolOptions::new()
+                .max_connections(self.pool.options().get_max_connections())
+                .connect_lazy_with(self.pool.connect_options().as_ref().clone())
+        })
     }
 
     /// Decides what `agent` asks, logs the decision, and permits, holds or refuses it.

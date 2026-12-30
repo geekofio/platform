@@ -6,6 +6,7 @@ use common::act::*;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_service::{Acted, Call};
+use geekofio_store::agents;
 use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -108,6 +109,51 @@ async fn only_an_own_child_is_funded_or_retired(pool: PgPool) {
 
     done(act(&world, "boss", "f", fund("lead", 1)).await);
     done(act(&world, "boss", "g", retire("lead")).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn another_agents_child_is_foreign_whatever_state_it_is_in(pool: PgPool) {
+    let world = World::new(pool).await;
+    agents::propose_subordinate(&world.books, &uid("boss"), &uid("proposed"), soon())
+        .await
+        .unwrap();
+    world.join("boss", "old").await;
+    world.expire_agent("old").await;
+    agents::retire(&world.books, &uid("peer")).await.unwrap();
+    for name in ["peer", "proposed", "old"] {
+        for (key, call) in [("f", fund(name, 1)), ("r", retire(name))] {
+            let acted = act(&world, "lead", &format!("{key}-{name}"), call).await;
+            assert_eq!(refusal(acted), ReasonCode::ForeignSubordinate, "{name}");
+            let row = world.last().await;
+            assert!(row.context.contains(r#"["actorIsParent","bool",false]"#));
+        }
+    }
+    // To its own parent each is what it is.
+    let acted = act(&world, "boss", "own", retire("peer")).await;
+    assert_eq!(refusal(acted), ReasonCode::RetiredAgent);
+}
+
+/// The cost is made and not yet committed when the retirement reads what is free.
+#[sqlx::test(migrations = false)]
+async fn a_cost_that_lands_during_a_retirement_is_not_returned(pool: PgPool) {
+    let world = World::new(pool).await;
+    ledger::set_cap(&world.steward, Micros::new(10_000).unwrap())
+        .await
+        .unwrap();
+    let mut spending = geekofio_store::transaction(&world.books).await.unwrap();
+    let cost = Micros::new(100).unwrap();
+    ledger::record_cost_in(&mut spending, &text("worker"), cost, "call")
+        .await
+        .unwrap();
+
+    let (acted, ()) = tokio::join!(act(&world, "lead", "k", retire("worker")), async {
+        world.until_waiting(1, "").await;
+        spending.commit().await.unwrap();
+    });
+
+    done(acted);
+    assert_eq!(world.holds("worker").await, 0);
+    assert_eq!(world.holds("lead").await, LEAD_HOLDS + WORKER_HOLDS - 100);
 }
 
 #[sqlx::test(migrations = false)]
