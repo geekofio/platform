@@ -107,6 +107,54 @@ async fn a_held_action_is_ended_only_as_held(pool: PgPool) {
     open.commit().await.unwrap();
 }
 
+/// The holder sits idle in a transaction for as long as its call runs.
+#[sqlx::test(migrations = false)]
+async fn a_server_s_own_timeouts_do_not_take_the_key_back(pool: PgPool) {
+    migrate(&pool).await;
+    let one = session(
+        &pool,
+        "set idle_in_transaction_session_timeout = '200ms';
+         set transaction_timeout = '200ms'",
+    )
+    .await;
+    let two = session(&pool, AS_GATEWAY).await;
+    let held = action::enter(&one, AGENT, &key("k")).await.unwrap();
+    let mut held = held.unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+    assert!(held.is_live().await);
+    let other = action::enter(&two, AGENT, &key("k")).await.unwrap();
+    assert!(other.is_none());
+    held.release().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_right_whose_connection_is_gone_says_so(pool: PgPool) {
+    migrate(&pool).await;
+    let one = session(&pool, AS_GATEWAY).await;
+    let held = action::enter(&one, AGENT, &key("k")).await.unwrap();
+    let mut held = held.unwrap();
+    assert!(held.is_live().await);
+
+    end_holders(&pool).await;
+
+    assert!(!held.is_live().await);
+}
+
+/// Ends the sessions that hold an advisory lock, and returns once they are gone.
+async fn end_holders(pool: &PgPool) {
+    let holders = "from pg_locks where locktype = 'advisory'
+                    and database = (select oid from pg_database where datname = current_database())";
+    let ended: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select count(pg_terminate_backend(pid, 5000)) {holders}"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(ended, 1);
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_key_is_acted_on_by_one_at_a_time(pool: PgPool) {
     migrate(&pool).await;

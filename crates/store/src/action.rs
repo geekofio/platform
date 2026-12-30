@@ -209,11 +209,31 @@ const UNBOUNDED: &str = "
            pg_catalog.set_config('transaction_timeout', '0', true)
 ";
 
-// A key holds no space, so no two pairs of caller and key make one text.
 const ENTER: &str = "
-    select pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(
-        pg_catalog.concat('geekofio.act ', $2::pg_catalog.text, ' ', $1::pg_catalog.text), 0))
+    select pg_catalog.pg_try_advisory_xact_lock($1)
 ";
+
+const ALIVE: &str = "select true";
+
+const LOCK_DOMAIN: &[u8] = b"geekofio.action.lock.v1\0";
+
+/// The advisory lock that stands for one caller's key. It is taken from SHA-256, not from a
+/// hash of PostgreSQL's, so that no caller can choose a key that lands on another lock of the
+/// gateway's, such as the audit log's.
+fn lock_id(caller: &str, key: &str) -> i64 {
+    let mut hash = Sha256::new();
+    hash.update(LOCK_DOMAIN);
+    // Each leads with its length, so that no two pairs make one text.
+    for part in [caller, key] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    let mut first = [0; 8];
+    for (to, from) in first.iter_mut().zip(hash.finalize()) {
+        *to = from;
+    }
+    i64::from_be_bytes(first)
+}
 
 const DIGEST_DOMAIN: &[u8] = b"geekofio.action.request.v1\0";
 
@@ -297,6 +317,15 @@ async fn end_as(
 pub struct Entered(sqlx::Transaction<'static, Postgres>);
 
 impl Entered {
+    /// Whether the connection that holds the right still answers. Once it does not, another
+    /// may have taken the key.
+    pub async fn is_live(&mut self) -> bool {
+        sqlx::query_scalar::<_, bool>(ALIVE)
+            .fetch_one(&mut *self.0)
+            .await
+            .is_ok()
+    }
+
     pub async fn release(self) -> Result<(), ActionError> {
         self.0.rollback().await?;
         Ok(())
@@ -313,8 +342,7 @@ pub async fn enter(
     let mut transaction = durable::begin(pool).await?;
     sqlx::query(UNBOUNDED).fetch_one(&mut *transaction).await?;
     let entered: bool = sqlx::query_scalar(ENTER)
-        .bind(caller.name())
-        .bind(key.as_str())
+        .bind(lock_id(caller.name(), key.as_str()))
         .fetch_one(&mut *transaction)
         .await?;
     Ok(entered.then(|| Entered(transaction)))
@@ -379,4 +407,46 @@ pub async fn state(pool: &PgPool, id: ActionId) -> Result<State, ActionError> {
         });
     }
     Ok(request.map_or(State::Begun, |request| State::Held(RequestId(request))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The audit log's lock.
+    const AUDIT: i64 = 7_450_479_463_790_048_372;
+
+    #[test]
+    fn the_lock_id_is_of_the_documented_bytes() {
+        // The first 8 bytes of SHA-256, computed with Python's hashlib.
+        assert_eq!(lock_id("a", "k"), -7_043_230_709_436_012_992);
+    }
+
+    #[test]
+    fn each_caller_and_key_has_a_lock_of_its_own() {
+        let ids = [
+            lock_id("a", "k"),
+            lock_id("b", "k"),
+            lock_id("a", "l"),
+            // The same text, divided elsewhere.
+            lock_id("a", "bc"),
+            lock_id("ab", "c"),
+        ];
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn no_key_takes_the_lock_of_the_log_or_the_registry(pool: PgPool) {
+        let registry: i64 =
+            sqlx::query_scalar("select pg_catalog.hashtextextended('geekofio.agent', 0)")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        for number in 0..10_000 {
+            let id = lock_id("Geekofio::Agent::\"a\"", &number.to_string());
+            assert!(id != AUDIT && id != registry, "{number}");
+        }
+    }
 }
