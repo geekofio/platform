@@ -281,6 +281,11 @@ type Row = (
 /// [`claim`] inside `transaction`, where the approval is used up only once that commits, so
 /// nothing may be carried out outside the database before then. Any answer but `Approved`
 /// spoils the transaction. It waits for a lock no longer than the transaction's other writes.
+///
+/// Effects written in the same transaction rest on the database's check at commit alone to
+/// stay behind a stop. `set constraints all immediate` moves that check ahead of the commit,
+/// and a stop can commit between the two. Before treating the claim as good, compare the
+/// request's `after_stop_id` with the latest stop.
 pub async fn claim_in(
     transaction: &mut Transaction,
     id: RequestId,

@@ -1,4 +1,5 @@
-//! Charter 3.3: a stop ends every approval not yet used and every request not yet decided.
+//! A stop ends every approval not yet used and every request not yet decided. The current
+//! charter says so in 3.3, and the pinned one predates the rule.
 
 #[path = "common/ledger.rs"]
 mod books;
@@ -378,6 +379,62 @@ async fn a_half_finished_claim_holds_up_no_stop_and_uses_nothing_after_one(pool:
     };
     assert_refused_by(error, "approval_use_before_stop");
     assert_eq!(uses(&pool).await, 0);
+}
+
+/// The call is told, ahead of any commit.
+#[sqlx::test(migrations = false)]
+async fn a_claim_in_a_transaction_is_told_of_a_stop_in_flight(pool: PgPool) {
+    migrate(&pool).await;
+    let (gateway, steward) = roles(&pool).await;
+    let id = file(&gateway, &publish()).await;
+    answer(&steward, id, true).await;
+    let action = publish();
+
+    let mut open = transaction(&gateway).await.unwrap();
+    let mut stopping = pool.begin().await.unwrap();
+    sqlx::query(STOP).execute(&mut *stopping).await.unwrap();
+    let proposal = action.proposal();
+    let (outcome, ()) = tokio::join!(approval::claim_in(&mut open, id, &proposal), async {
+        until_blocked(&pool).await;
+        stopping.commit().await.unwrap();
+    });
+
+    assert!(matches!(outcome, Claim::Ended), "{outcome:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_decision_is_refused_by_its_own_statement_for_a_stop_in_flight(pool: PgPool) {
+    migrate(&pool).await;
+    let (gateway, steward) = roles(&pool).await;
+    let id = file(&gateway, &publish()).await;
+
+    let mut open = steward.begin().await.unwrap();
+    let mut stopping = pool.begin().await.unwrap();
+    sqlx::query(STOP).execute(&mut *stopping).await.unwrap();
+    let insert = sqlx::raw_sql(AssertSqlSafe(decision_of(id))).execute(&mut *open);
+    let (inserted, ()) = tokio::join!(insert, async {
+        until_blocked(&pool).await;
+        stopping.commit().await.unwrap();
+    });
+
+    assert_refused_by(&inserted.unwrap_err(), "approval_decision_before_stop");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_filed_beside_a_stop_in_flight_is_filed_already_ended(pool: PgPool) {
+    migrate(&pool).await;
+    let (gateway, steward) = roles(&pool).await;
+
+    let mut stopping = pool.begin().await.unwrap();
+    sqlx::query(STOP).execute(&mut *stopping).await.unwrap();
+    let id = file(&gateway, &publish()).await;
+    stopping.commit().await.unwrap();
+    restart(&steward).await;
+
+    assert!(intact(&steward).await.is_empty());
+    assert_claim_ended(&gateway, id).await;
+    let by = Some("approval_decision_before_stop");
+    refused(&steward, decision_of(id), CHECK_VIOLATION, by).await;
 }
 
 #[sqlx::test(migrations = false)]

@@ -252,6 +252,19 @@ async fn a_request_a_stop_has_ended_is_neither_listed_nor_decided(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_request_filed_after_a_resume_is_not_taken_for_ended(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let stopped = stop::stop(&pool, None).await.unwrap();
+    stop::resume(&pool, stopped, "reviewed").await.unwrap();
+    let id = file(&gateway, &publish()).await;
+    let shown = digest(&pool, &id.0.to_string()).await;
+    answer(&pool, id, true).await;
+
+    let id = id.0.to_string();
+    neither(&pool, &id, &shown, "is already approved").await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_stop_that_lands_during_a_decision_is_named(pool: PgPool) {
     let gateway = setup(&pool).await;
     let id = file(&gateway, &publish()).await.0.to_string();
