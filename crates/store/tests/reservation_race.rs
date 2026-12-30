@@ -65,7 +65,7 @@ async fn money_leaving_waits_for_a_reservation(pool: PgPool) {
         .execute(&mut *first)
         .await
         .unwrap();
-    let second = ledger::delegate(&callers, "root", "a", micros(60), "");
+    let second = ledger::delegate(&callers, "root", "a", micros(60), "", None);
     let end = async {
         until_blocked(&books.owner).await;
         first.commit().await.unwrap();

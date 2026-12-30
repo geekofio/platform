@@ -36,11 +36,14 @@ async fn at_once<T>(work: impl Future<Output = T>) -> T {
 }
 
 async fn fund(books: &Books, to: &str) -> Result<(), LedgerError> {
-    ledger::fund(&books.steward, &text(to), micros(10), "").await
+    let given = ledger::fund(&books.steward, &text(to), micros(10), "", None).await;
+    given.map(drop)
 }
 
 async fn delegate(books: &Books, from: &str, to: &str, amount: Micros) -> Result<(), LedgerError> {
-    ledger::delegate(&books.gateway, &text(from), &text(to), amount, "").await
+    let (from, to) = (text(from), text(to));
+    let given = ledger::delegate(&books.gateway, &from, &to, amount, "", None).await;
+    given.map(drop)
 }
 
 async fn holds(books: &Books, name: &str) -> i64 {
@@ -54,7 +57,7 @@ async fn moneyed(pool: PgPool) -> Books {
         .await
         .unwrap();
     for root in ["boss", "other"] {
-        ledger::fund(&books.steward, &text(root), micros(100), "")
+        ledger::fund(&books.steward, &text(root), micros(100), "", None)
             .await
             .unwrap();
     }
@@ -220,14 +223,14 @@ async fn money_still_comes_back_and_costs_are_still_recorded(pool: PgPool) {
     ledger::record_cost(gateway, &worker, micros(5), "incurred")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, &worker, micros(5), "")
+    ledger::record_simulated_pay(gateway, &worker, micros(5), "", None)
         .await
         .unwrap();
     // Into a retired agent, which is the only way up for what is below it.
-    ledger::give_back(gateway, &worker, &lead, micros(20), "")
+    ledger::give_back(gateway, &worker, &lead, micros(20), "", None)
         .await
         .unwrap();
-    ledger::give_back(gateway, &lead, &boss, micros(50), "")
+    ledger::give_back(gateway, &lead, &boss, micros(50), "", None)
         .await
         .unwrap();
 
@@ -291,8 +294,8 @@ async fn a_funding_that_meets_a_retirement_is_busy_until_the_retirement_ends(poo
     for (retired, to) in [("other", "other"), ("lead", "worker")] {
         let (name, above) = (text(to), text("lead"));
         let funding = async || match to {
-            "other" => ledger::fund(&second, &name, micros(1), "").await,
-            _ => ledger::delegate(&second, &above, &name, micros(1), "").await,
+            "other" => ledger::fund(&second, &name, micros(1), "", None).await,
+            _ => ledger::delegate(&second, &above, &name, micros(1), "", None).await,
         };
         for commits in [false, true] {
             // Holds the registry's lock until it ends.
@@ -380,9 +383,16 @@ async fn two_delegations_do_not_wait_for_one_another(pool: PgPool) {
         .unwrap();
     let other = pool_of(&books.owner, AS_GATEWAY, 1).await;
 
-    ledger::delegate(&other, &text("other"), &text("stranger"), micros(1), "")
-        .await
-        .unwrap();
+    ledger::delegate(
+        &other,
+        &text("other"),
+        &text("stranger"),
+        micros(1),
+        "",
+        None,
+    )
+    .await
+    .unwrap();
 
     held_open.commit().await.unwrap();
 }
@@ -547,7 +557,7 @@ async fn an_agent_that_expires_during_the_wait_for_its_account_takes_nothing(poo
         holder.commit().await.unwrap();
     };
 
-    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), ""), release);
+    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), "", None), release);
 
     assert_inactive(funding);
 }
@@ -584,7 +594,7 @@ async fn a_delegation_locks_the_older_account_first(pool: PgPool) {
         holder.commit().await.unwrap();
     };
     let (boss, lead) = (text("boss"), text("lead"));
-    let down = ledger::delegate(&scanning, &boss, &lead, micros(1), "");
+    let down = ledger::delegate(&scanning, &boss, &lead, micros(1), "", None);
 
     let (down, ()) = tokio::join!(down, probe);
 
@@ -614,7 +624,7 @@ async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool:
         result
     };
 
-    let down = ledger::delegate(&spender, &boss, &lead, micros(1), "");
+    let down = ledger::delegate(&spender, &boss, &lead, micros(1), "", None);
     let (down, retirement) = tokio::join!(down, retire);
 
     retirement.unwrap();

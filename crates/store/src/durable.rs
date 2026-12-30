@@ -59,7 +59,9 @@ const WHOLE_BOUND: &str = "select pg_catalog.set_config('transaction_timeout', $
 ///
 /// Every wait for a lock is made with other locks held, so write in this order: the approval
 /// being claimed, then the agent registry, then the ledger's costs, then its other money, then
-/// the audit log.
+/// the audit log. The first ledger `*_in` call given an action also takes that action's lock,
+/// ahead of the movement's row locks, and holds it to the end of the transaction. A
+/// transaction uses one action.
 pub struct Transaction {
     inner: sqlx::Transaction<'static, Postgres>,
     spoiled: bool,

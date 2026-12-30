@@ -30,7 +30,7 @@ async fn create(books: &Books, name: &str) -> Transaction {
     let mut open = begin(&books.gateway).await;
     agents::activate_in(&mut open, &uid(name)).await.unwrap();
     // The registry's lock is this session's own, so the ledger's try for it succeeds.
-    ledger::delegate_in(&mut open, &text("boss"), &text(name), micros(10), "")
+    ledger::delegate_in(&mut open, &text("boss"), &text(name), micros(10), "", None)
         .await
         .unwrap();
     done_in(&mut open).await.unwrap();
@@ -140,15 +140,15 @@ async fn each_kind_of_write_takes_part(pool: PgPool) {
     ledger::record_cost_in(&mut open, &new, micros(2), "")
         .await
         .unwrap();
-    ledger::give_back_in(&mut open, &new, &boss, micros(4), "")
+    ledger::give_back_in(&mut open, &new, &boss, micros(4), "", None)
         .await
         .unwrap();
-    ledger::record_simulated_pay_in(&mut open, &new, micros(1), "")
+    ledger::record_simulated_pay_in(&mut open, &new, micros(1), "", None)
         .await
         .unwrap();
     open.commit().await.unwrap();
     let mut open = begin(&books.steward).await;
-    ledger::fund_in(&mut open, &boss, micros(5), "")
+    ledger::fund_in(&mut open, &boss, micros(5), "", None)
         .await
         .unwrap();
     open.commit().await.unwrap();
@@ -197,10 +197,10 @@ async fn a_write_that_wrote_nothing_stops_the_commit(pool: PgPool) {
     assert_spoiled(&books, open).await;
 
     let mut open = begun(&books).await;
-    let gone = ledger::delegate_in(&mut open, &boss, &nobody, micros(1), "").await;
+    let gone = ledger::delegate_in(&mut open, &boss, &nobody, micros(1), "", None).await;
     assert!(matches!(gone, Err(LedgerError::UnknownAccount)), "{gone:?}");
     // A later write that succeeds does not clear it.
-    ledger::record_simulated_pay_in(&mut open, &boss, micros(1), "")
+    ledger::record_simulated_pay_in(&mut open, &boss, micros(1), "", None)
         .await
         .unwrap();
     assert_spoiled(&books, open).await;
@@ -220,8 +220,15 @@ async fn a_refused_write_stops_the_commit(pool: PgPool) {
     propose(&books, "new").await;
 
     let mut open = begun(&books).await;
-    let refused =
-        ledger::delegate_in(&mut open, &text("boss"), &text("lead"), micros(101), "").await;
+    let refused = ledger::delegate_in(
+        &mut open,
+        &text("boss"),
+        &text("lead"),
+        micros(101),
+        "",
+        None,
+    )
+    .await;
     assert!(
         matches!(refused, Err(LedgerError::WouldOverdraw)),
         "{refused:?}"

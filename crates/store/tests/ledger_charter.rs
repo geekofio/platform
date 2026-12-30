@@ -72,7 +72,7 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
     let child = uid("Agent", "worker").to_string();
     register(&books.owner, &parent, None).await;
     register(&books.owner, &child, Some(&parent)).await;
-    ledger::fund(&books.steward, &parent, micros(100), "month")
+    ledger::fund(&books.steward, &parent, micros(100), "month", None)
         .await
         .unwrap();
     let (amount, threshold) = (micros(60), micros(80));
@@ -83,7 +83,7 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
         request_funding(gateway, "lead", "worker", amount, micros(59)).await,
         Decision::NeedsApproval
     );
-    ledger::delegate(gateway, &parent, &child, amount, "")
+    ledger::delegate(gateway, &parent, &child, amount, "", None)
         .await
         .unwrap();
     assert_eq!(held(gateway, &parent).await, 40);
@@ -98,5 +98,5 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
             principal: uid("Agent", "lead")
         })
     );
-    assert_overdraws(ledger::delegate(gateway, &parent, &child, amount, "").await);
+    assert_overdraws(ledger::delegate(gateway, &parent, &child, amount, "", None).await);
 }

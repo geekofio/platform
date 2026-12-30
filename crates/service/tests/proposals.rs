@@ -194,9 +194,16 @@ async fn a_claim_reads_and_decides_everything_again(pool: PgPool) {
     lease::check_in(&world.steward, DAY).await.unwrap();
 
     let micros = Micros::new(LEAD_HOLDS - BIG + 1).unwrap();
-    ledger::delegate(&world.books, &text("lead"), &text("worker"), micros, "move")
-        .await
-        .unwrap();
+    ledger::delegate(
+        &world.books,
+        &text("lead"),
+        &text("worker"),
+        micros,
+        "move",
+        None,
+    )
+    .await
+    .unwrap();
     let outcome = world.claim("lead", fund("worker", BIG), money).await;
     assert_eq!(denied(outcome), not_permitted("boss"));
     assert_eq!(world.count("geekofio.approval_use").await, 0);
