@@ -7,7 +7,7 @@ use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
-use geekofio_store::{agents, lease, stop};
+use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
 
 fn stopped_midway() -> DenyReason {
@@ -288,6 +288,34 @@ async fn a_stop_ends_a_held_call_whether_or_not_it_was_approved(pool: PgPool) {
     world.answer(again, true).await;
     let outcome = world.gateway.claim(&uid("lead"), publish(), again).await;
     allowed(outcome.unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_after_the_last_look_is_refused_at_the_filing_and_logged(pool: PgPool) {
+    let world = World::new(pool).await;
+    // Holds the filing back, and nothing ahead of it.
+    let held = world.hold_table("approval_request", "exclusive").await;
+
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, create("new", 501)), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        halt(&world).await;
+        held.commit().await.unwrap();
+    });
+
+    assert!(
+        matches!(outcome, Err(ServiceError::Approval(StoreError::Stopped))),
+        "{outcome:?}"
+    );
+    // The call, the stop's entry and the refusal that cancels the call's.
+    world.tally(3).await;
+    assert_eq!(
+        last_outcomes(&world, 3).await,
+        ["needs_approval", "allow", "overtaken"]
+    );
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    assert_never_starts(&world, "new").await;
+    world.finish().await;
 }
 
 #[sqlx::test(migrations = false)]
