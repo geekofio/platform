@@ -30,8 +30,11 @@ pub enum ServiceError {
     /// The action has not ended, and nothing of it was written by this try.
     #[error("the effect could not be made: {0}")]
     Effect(#[source] EffectError),
-    #[error("another call under this key is still running")]
+    #[error("another call under this key, or too many of this agent's, are still running")]
     InFlight,
+    /// Nothing was recorded or logged.
+    #[error("the connections that hold keys could not take one: {0}")]
+    Keys(#[source] ActionError),
 }
 
 /// Why the registry's answer about an agent refuses.

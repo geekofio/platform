@@ -21,8 +21,10 @@
 )]
 
 mod act;
+mod admission;
 mod call;
 mod effect;
+mod ending;
 mod error;
 mod flag;
 mod gateway;
@@ -32,6 +34,7 @@ mod recheck;
 mod request;
 
 pub use act::Acted;
+pub use admission::{MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, TooFewKeyConnections};
 pub use call::{Call, MAX_AGENT_UID_CHARS, MAX_ID_BYTES, Tier};
 pub use effect::EffectError;
 pub use error::ServiceError;

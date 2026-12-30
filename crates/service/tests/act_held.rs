@@ -252,10 +252,10 @@ async fn an_approval_ends_when_the_threshold_moves_past_its_amount(pool: PgPool)
     world.answer(request, true).await;
     let config = Config {
         approval_threshold_micros: BIG,
-        approval_wait: DAY,
+        ..common::config()
     };
     let engine = charter::charter_engine();
-    let moved = Gateway::new(engine, world.books.clone(), config);
+    let moved = Gateway::new(engine, world.books.clone(), config).unwrap();
 
     let acted = act_on(&moved, "lead", "k", create("new", BIG)).await;
 
@@ -279,11 +279,7 @@ async fn an_approved_action_that_became_free_is_carried_out_on_its_approval(pool
         &permitted,
     )
     .unwrap();
-    let config = Config {
-        approval_threshold_micros: THRESHOLD,
-        approval_wait: DAY,
-    };
-    let freer = Gateway::new(engine, world.books.clone(), config);
+    let freer = Gateway::new(engine, world.books.clone(), common::config()).unwrap();
 
     done(act_on(&freer, "lead", "k", create("new", BIG)).await);
 

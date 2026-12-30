@@ -49,8 +49,9 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
     let config = Config {
         approval_threshold_micros: 1_000_000,
         approval_wait: DAY,
+        key_connections: 8,
     };
-    let gateway = Gateway::new(charter_engine(), books, config);
+    let gateway = Gateway::new(charter_engine(), books, config).unwrap();
 
     let fund = Call::FundSubordinate {
         agent: "lead".to_owned(),

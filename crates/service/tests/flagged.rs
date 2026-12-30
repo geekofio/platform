@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::charter::charter_file;
 use common::*;
 use geekofio_gateway::{DenyReason, Engine};
-use geekofio_service::{Call, Config, Gateway, MAX_ID_BYTES, Tier};
+use geekofio_service::{Call, Gateway, MAX_ID_BYTES, Tier};
 use geekofio_store::audit::More;
 use geekofio_store::{agents, audit};
 use sqlx::PgPool;
@@ -200,11 +200,7 @@ fn contradicting(pool: PgPool, doctored: &[&str]) -> Gateway {
         &set("autonomous.cedar"),
     )
     .unwrap();
-    let config = Config {
-        approval_threshold_micros: THRESHOLD,
-        approval_wait: DAY,
-    };
-    Gateway::new(engine, pool, config)
+    Gateway::new(engine, pool, config()).unwrap()
 }
 
 #[sqlx::test(migrations = false)]

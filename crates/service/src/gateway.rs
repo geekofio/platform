@@ -2,7 +2,6 @@
 //! decision is already in the log, and nothing is permitted on a lease or agents read
 //! before the last write.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
@@ -10,14 +9,14 @@ use geekofio_gateway::{Decision, DenyReason, Engine};
 use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 
+use crate::admission::Admission;
 use crate::call::check_length;
 use crate::error::registry;
 use crate::flag::flagged;
 use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
-use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
+use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError, TooFewKeyConnections};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -26,35 +25,30 @@ pub struct Config {
     pub approval_threshold_micros: i64,
     /// How long the steward has to decide a request and the agent to claim it.
     pub approval_wait: Duration,
+    /// The connections [`Gateway::act`] may open to hold callers' keys, one for each call it
+    /// is running, apart from the gateway's pool. At least
+    /// [`MIN_KEY_CONNECTIONS`](crate::MIN_KEY_CONNECTIONS).
+    pub key_connections: u32,
 }
 
 pub struct Gateway {
     engine: Engine,
     pub(crate) pool: PgPool,
     pub(crate) config: Config,
-    /// The connections that hold the keys being acted on, apart from `pool`, so that a call
-    /// that holds one still has `pool` to work with.
-    locks: OnceLock<PgPool>,
+    pub(crate) admission: Admission,
 }
 
 impl Gateway {
-    /// Every connection in `pool` must hold the gateway's role. [`Gateway::act`] opens as many
-    /// again with `pool`'s connection options, and writes nothing on them.
-    pub fn new(engine: Engine, pool: PgPool, config: Config) -> Self {
-        Self {
+    /// Every connection in `pool` must hold the gateway's role. The connections that hold keys
+    /// take `pool`'s connect options at the first [`Gateway::act`] and keep them, so a later
+    /// change to `pool` does not reach them. While they cannot connect, `act` answers
+    /// [`ServiceError::Keys`] and does nothing.
+    pub fn new(engine: Engine, pool: PgPool, config: Config) -> Result<Self, TooFewKeyConnections> {
+        Ok(Self {
             engine,
             pool,
+            admission: Admission::new(config.key_connections)?,
             config,
-            locks: OnceLock::new(),
-        }
-    }
-
-    /// Made on first use, which is inside the runtime a pool needs.
-    pub(crate) fn locks(&self) -> &PgPool {
-        self.locks.get_or_init(|| {
-            PgPoolOptions::new()
-                .max_connections(self.pool.options().get_max_connections())
-                .connect_lazy_with(self.pool.connect_options().as_ref().clone())
         })
     }
 
