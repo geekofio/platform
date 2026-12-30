@@ -4,8 +4,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use common::{at, chain, context, record, uid};
 use geekofio_audit::{AuditError, Entry, Outcome, ReasonCode};
-use geekofio_gateway::cedar_policy::Context;
-use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH};
+use geekofio_gateway::cedar_policy::{Context, Entities};
+use geekofio_gateway::{ActionRequest, Decision, DenyReason, MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH};
 use serde_json::json;
 
 fn allowed(previous: Option<&Entry>, time: std::time::SystemTime) -> Result<Entry, AuditError> {
@@ -193,6 +193,56 @@ fn a_context_past_the_limits_is_recorded_under_no_other_decision() {
         ] {
             assert_eq!(
                 record(Some(&first), at(1), &context, &decision),
+                Err(AuditError::UnrecordableContext { sequence: 1 })
+            );
+        }
+    }
+}
+
+fn follow(context: &Context, outcome: &Outcome) -> Result<Entry, AuditError> {
+    let action = uid(r#"Action::"push""#);
+    let resource = uid(r#"Repo::"octo-org/example""#);
+    let request = ActionRequest {
+        chain: &[],
+        action: &action,
+        resource: &resource,
+        context,
+        entities: &Entities::empty(),
+        now: at(100),
+        lease_expires_at: at(200),
+    };
+    Entry::follow(Some(&chain(1)[0]), at(101), &request, outcome)
+}
+
+#[test]
+fn an_entry_takes_the_outcome_it_is_given() {
+    let failed = Outcome::Failed {
+        reason: ReasonCode::EffectUnknown,
+        detail: "no reply".to_owned(),
+    };
+    for outcome in [Outcome::Done, failed] {
+        let entry = follow(&context(json!({ "v": 1 })), &outcome).unwrap();
+        assert_eq!(entry.outcome, outcome);
+        assert_eq!(entry.context.len(), 1);
+        assert_eq!(entry.sequence, 1);
+        assert_eq!(entry.hash, entry.computed_hash());
+    }
+}
+
+#[test]
+fn a_context_past_the_limits_is_recorded_under_no_done_or_failed_entry() {
+    for (context, _) in past_each_limit() {
+        let failed = |reason| Outcome::Failed {
+            reason,
+            detail: String::new(),
+        };
+        for outcome in [
+            Outcome::Done,
+            failed(ReasonCode::ContextTooDeep),
+            failed(ReasonCode::ContextTooLarge),
+        ] {
+            assert_eq!(
+                follow(&context, &outcome),
                 Err(AuditError::UnrecordableContext { sequence: 1 })
             );
         }

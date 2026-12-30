@@ -10,10 +10,10 @@ use std::time::Duration;
 use geekofio_audit::record_context;
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use geekofio_gateway::{DenyReason, check_context};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::time::interval;
-use crate::{StoreError, context, durable};
+use crate::{StoreError, Transaction, context, durable};
 use digest::{MAX_DEPTH, Request};
 pub use pending::{Filed, Pending, pending};
 
@@ -138,9 +138,38 @@ pub async fn request(
     file(pool, &request, wait).await.map_err(busy)
 }
 
+/// [`request`] inside `transaction`.
+pub async fn request_in(
+    transaction: &mut Transaction,
+    proposal: &Proposal<'_>,
+    wait: Duration,
+) -> Result<RequestId, StoreError> {
+    let doubted = transaction.doubt();
+    let filed = if wait > MAX_WAIT {
+        Err(StoreError::Wait)
+    } else {
+        match proposal.to_request() {
+            Ok(request) => insert(transaction, &request, wait).await.map_err(busy),
+            Err(error) => Err(error),
+        }
+    };
+    transaction.settle(doubted, filed.is_ok());
+    filed
+}
+
 async fn file(pool: &PgPool, request: &Request, wait: Duration) -> Result<RequestId, StoreError> {
-    let digest = request.digest();
     let mut transaction = durable::begin_bounded(pool, PATIENCE).await?;
+    let id = insert(&mut transaction, request, wait).await?;
+    transaction.commit().await?;
+    Ok(id)
+}
+
+async fn insert(
+    transaction: &mut PgConnection,
+    request: &Request,
+    wait: Duration,
+) -> Result<RequestId, StoreError> {
+    let digest = request.digest();
     let id = sqlx::query_scalar(REQUEST)
         .bind(&request.chain)
         .bind(&request.action)
@@ -150,7 +179,6 @@ async fn file(pool: &PgPool, request: &Request, wait: Duration) -> Result<Reques
         .bind(interval(wait)?)
         .fetch_one(&mut *transaction)
         .await?;
-    transaction.commit().await?;
     Ok(RequestId(id))
 }
 
@@ -227,6 +255,24 @@ type Row = (
     bool,
 );
 
+/// [`claim`] inside `transaction`, where the approval is used up only once that commits, so
+/// nothing may be carried out outside the database before then. Any answer but `Approved`
+/// spoils the transaction. It waits for a lock no longer than the transaction's other writes.
+pub async fn claim_in(
+    transaction: &mut Transaction,
+    id: RequestId,
+    proposal: &Proposal<'_>,
+) -> Claim {
+    let doubted = transaction.doubt();
+    let claim = match proposal.to_request() {
+        Ok(request) => use_up(transaction, id, request.digest()).await,
+        Err(error) => Err(error),
+    };
+    let claim = claim.unwrap_or_else(|error| Claim::Unreadable(busy(error)));
+    transaction.settle(doubted, matches!(claim, Claim::Approved));
+    claim
+}
+
 async fn try_claim(
     pool: &PgPool,
     id: RequestId,
@@ -234,6 +280,18 @@ async fn try_claim(
 ) -> Result<Claim, StoreError> {
     let wanted = proposal.to_request()?.digest();
     let mut transaction = durable::begin_bounded(pool, PATIENCE).await?;
+    let claim = use_up(&mut transaction, id, wanted).await?;
+    if matches!(claim, Claim::Approved) {
+        transaction.commit().await?;
+    }
+    Ok(claim)
+}
+
+async fn use_up(
+    transaction: &mut PgConnection,
+    id: RequestId,
+    wanted: [u8; 32],
+) -> Result<Claim, StoreError> {
     let row: Option<Row> = sqlx::query_as(LOOK_UP)
         .bind(id.0)
         .fetch_optional(&mut *transaction)
@@ -275,6 +333,5 @@ async fn try_claim(
     if expired {
         return Ok(Claim::Expired);
     }
-    transaction.commit().await?;
     Ok(Claim::Approved)
 }

@@ -13,9 +13,10 @@ use books::{micros, register};
 use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, check_in, migrate, run, session};
-use geekofio_store::approval::Claim;
+use geekofio_audit::Outcome;
+use geekofio_store::approval::{self, Claim};
 use geekofio_store::reservation::{self, Charge, Token};
-use geekofio_store::{agents, ledger, stop};
+use geekofio_store::{agents, audit, ledger, stop, transaction};
 use sqlx::PgPool;
 
 /// Records the setting each insert commits under.
@@ -148,6 +149,64 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 26] {
     ]
 }
 
+/// The writes one caller's transaction can hold, after `write_everything`, and the tables they
+/// insert into.
+async fn write_together(pool: &PgPool) -> [&'static str; 14] {
+    let (boss, held, expires) = (uid("boss"), uid("held"), tomorrow());
+    agents::propose_subordinate(pool, &boss, &held, expires - Duration::from_secs(60))
+        .await
+        .unwrap();
+    let action = publish();
+    let id = file(pool, &action).await;
+    answer(pool, id, true).await;
+
+    let mut open = transaction(pool).await.unwrap();
+    let outcome = approval::claim_in(&mut open, id, &action.proposal()).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+    agents::activate_in(&mut open, &held).await.unwrap();
+    agents::retire_in(&mut open, &held).await.unwrap();
+    ledger::record_cost_in(&mut open, "a", micros(1), "model")
+        .await
+        .unwrap();
+    ledger::fund_in(&mut open, "root", micros(1), "more")
+        .await
+        .unwrap();
+    ledger::delegate_in(&mut open, "root", "a", micros(2), "task")
+        .await
+        .unwrap();
+    ledger::give_back_in(&mut open, "a", "root", micros(1), "unused")
+        .await
+        .unwrap();
+    ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay")
+        .await
+        .unwrap();
+    approval::request_in(&mut open, &action.proposal(), DAY)
+        .await
+        .unwrap();
+    let case = common::audit::case::Case::new(&["a"]);
+    let request = common::audit::request(&case);
+    audit::append_in(&mut open, &request, &Outcome::Done)
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+    [
+        "ledger_account",
+        "agent",
+        "approval_request",
+        "approval_decision",
+        "approval_use",
+        "agent_activation",
+        "agent_retirement",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "ledger_transaction",
+        "approval_request",
+        "audit_entry",
+    ]
+}
+
 /// What the writes of a session set up by `setup` committed under.
 async fn settings(pool: PgPool, setup: &'static str, expected: &str) {
     migrate(&pool).await;
@@ -160,7 +219,8 @@ async fn settings(pool: PgPool, setup: &'static str, expected: &str) {
         .await
         .unwrap();
 
-    let tables = write_everything(&writer).await;
+    let mut tables = write_everything(&writer).await.to_vec();
+    tables.extend(write_together(&writer).await);
 
     let seen: Vec<(String, String, String, String)> =
         sqlx::query_as("select name, setting, source, level from public.seen order by id")
@@ -168,11 +228,14 @@ async fn settings(pool: PgPool, setup: &'static str, expected: &str) {
             .await
             .unwrap();
     // A value from the session outranks the configuration files, so a reload cannot move it.
-    let wanted = tables.map(|table| {
-        let [table, setting, source, level] =
-            [table, expected, "session", "read committed"].map(str::to_owned);
-        (table, setting, source, level)
-    });
+    let wanted: Vec<_> = tables
+        .into_iter()
+        .map(|table| {
+            let [table, setting, source, level] =
+                [table, expected, "session", "read committed"].map(str::to_owned);
+            (table, setting, source, level)
+        })
+        .collect();
     // The system accounts predate the triggers, so these rows are the writes above.
     assert_eq!(seen, wanted);
     // Nothing outlasts the transaction on the pool's connection.

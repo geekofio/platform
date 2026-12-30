@@ -170,11 +170,11 @@ async fn a_null_in_any_column_is_refused(pool: PgPool) {
         match column {
             "reason" => assert_eq!(
                 refusal(Err(error)),
-                check("audit_entry_reason_only_for_deny")
+                check("audit_entry_reason_for_deny_and_failed")
             ),
             "detail" => assert_eq!(
                 refusal(Err(error)),
-                check("audit_entry_detail_only_for_deny")
+                check("audit_entry_detail_for_deny_and_failed")
             ),
             _ => {
                 assert_eq!(code(&error).as_deref(), Some("23502"), "{column}");
@@ -212,22 +212,42 @@ async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
         ("1, 'maybe', null, null", "audit_entry_outcome_known"),
         (
             "1, 'allow', 'empty_chain', null",
-            "audit_entry_reason_only_for_deny",
+            "audit_entry_reason_for_deny_and_failed",
         ),
         (
             "1, 'allow', null, ''::bytea",
-            "audit_entry_detail_only_for_deny",
+            "audit_entry_detail_for_deny_and_failed",
         ),
         (
             "1, 'deny', null, ''::bytea",
-            "audit_entry_reason_only_for_deny",
+            "audit_entry_reason_for_deny_and_failed",
         ),
         (
             "1, 'deny', 'empty_chain', null",
-            "audit_entry_detail_only_for_deny",
+            "audit_entry_detail_for_deny_and_failed",
         ),
         (
             "1, 'deny', 'no_such_reason', ''::bytea",
+            "audit_entry_reason_known",
+        ),
+        (
+            "1, 'done', 'effect_failed', null",
+            "audit_entry_reason_for_deny_and_failed",
+        ),
+        (
+            "1, 'done', null, ''::bytea",
+            "audit_entry_detail_for_deny_and_failed",
+        ),
+        (
+            "1, 'failed', null, ''::bytea",
+            "audit_entry_reason_for_deny_and_failed",
+        ),
+        (
+            "1, 'failed', 'effect_failed', null",
+            "audit_entry_detail_for_deny_and_failed",
+        ),
+        (
+            "1, 'failed', 'no_such_reason', ''::bytea",
             "audit_entry_reason_known",
         ),
     ] {
@@ -272,6 +292,26 @@ async fn fields_the_log_cannot_hold_are_refused(pool: PgPool) {
         assert_eq!(refusal(refused), check(constraint), "{chain}, {context}");
     }
     assert_eq!(count(&pool).await, 0);
+
+    // The same row is taken with fields the log can hold.
+    for values in [
+        "1, 'done', null, null",
+        "1, 'failed', 'effect_unknown', ''::bytea",
+    ] {
+        let sql = format!(
+            "begin;
+             insert into geekofio.audit_entry
+                (sequence, chain, action, resource, context, previous_hash, hash,
+                 time_micros, outcome, reason, detail)
+             values (0, '{{}}', 'a', 'r', '[[null,\"record\",0]]', decode(repeat('00', 32), 'hex'),
+                     decode(repeat('01', 32), 'hex'), {values});
+             rollback"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 }
 
 // The trigger refuses a wrong link first, so the constraint is tried without it.

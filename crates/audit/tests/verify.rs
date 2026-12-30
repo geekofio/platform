@@ -143,6 +143,71 @@ fn an_altered_reason_or_detail_is_rejected() {
     }
 }
 
+/// One entry of each outcome, linked.
+fn mixed() -> Vec<Entry> {
+    let words = || (ReasonCode::EffectUnknown, "a".to_owned());
+    let (reason, detail) = words();
+    let denied = Outcome::Deny { reason, detail };
+    let (reason, detail) = words();
+    let failed = Outcome::Failed { reason, detail };
+    let mut entries: Vec<Entry> = Vec::new();
+    for outcome in [
+        Outcome::Allow,
+        Outcome::Done,
+        failed,
+        Outcome::NeedsApproval,
+        denied,
+    ] {
+        let mut entry = chain(1).remove(0);
+        entry.sequence = entries.len() as u64;
+        entry.previous_hash = entries.last().map_or([0; 32], |previous| previous.hash);
+        entry.outcome = outcome;
+        entry.hash = entry.computed_hash();
+        entries.push(entry);
+    }
+    entries
+}
+
+#[test]
+fn a_log_of_every_outcome_verifies() {
+    let entries = mixed();
+    assert_eq!(verify(&entries, &head(&entries)), Ok(()));
+}
+
+#[test]
+fn an_altered_done_or_failed_entry_is_rejected() {
+    let failed = |reason, detail: &str| Outcome::Failed {
+        reason,
+        detail: detail.to_owned(),
+    };
+    for (position, outcome) in [
+        (1, Outcome::Allow),
+        (1, failed(ReasonCode::EffectFailed, "a")),
+        (2, Outcome::Done),
+        (2, failed(ReasonCode::EffectFailed, "a")),
+        (2, failed(ReasonCode::EffectUnknown, "b")),
+        (
+            2,
+            Outcome::Deny {
+                reason: ReasonCode::EffectUnknown,
+                detail: "a".to_owned(),
+            },
+        ),
+    ] {
+        let mut entries = mixed();
+        let kept = head(&entries);
+        assert_ne!(entries[position].outcome, outcome, "nothing was altered");
+        entries[position].outcome = outcome;
+        let sequence = position as u64;
+        assert_eq!(verify(&entries, &kept), Err(altered(sequence)));
+        entries[position].hash = entries[position].computed_hash();
+        let broken = AuditError::BrokenLink {
+            sequence: sequence + 1,
+        };
+        assert_eq!(verify(&entries, &kept), Err(broken));
+    }
+}
+
 #[test]
 fn an_altered_previous_hash_is_rejected() {
     let broken = |sequence| AuditError::BrokenLink { sequence };

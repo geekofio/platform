@@ -172,6 +172,24 @@ fn violations(source: &str) -> Vec<String> {
     found
 }
 
+/// Public functions that take a connection or a transaction `durable` did not open, on which a
+/// write could commit on its own or without waiting for the disk.
+fn handed_in(source: &str) -> Vec<String> {
+    source
+        .split("\npub ")
+        .skip(1)
+        .filter_map(|item| {
+            let item = item.strip_prefix("async ").unwrap_or(item);
+            let signature = item.strip_prefix("fn ")?.split_once('{')?.0;
+            let (name, rest) = signature.split_once('(')?;
+            let foreign = ["PgConnection", "sqlx::Transaction", "Transaction<"]
+                .iter()
+                .any(|kind| rest.contains(kind));
+            foreign.then(|| format!("{name} takes a connection from its caller"))
+        })
+        .collect()
+}
+
 fn check(source: &Path, directory: &Path, checked: &mut Vec<String>, found: &mut Vec<String>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -184,7 +202,8 @@ fn check(source: &Path, directory: &Path, checked: &mut Vec<String>, found: &mut
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
-        found.extend(violations(&text).iter().map(|v| format!("{name}: {v}")));
+        let held = violations(&text).into_iter().chain(handed_in(&text));
+        found.extend(held.map(|v| format!("{name}: {v}")));
         checked.push(name.to_owned());
     }
 }
@@ -288,6 +307,30 @@ fn each_writing_word_is_found() {
     ] {
         let body = format!("sqlx::query(\"{statement}\").fetch_all(pool).await?;");
         assert_eq!(found_in(&body), [".fetch_all(pool)"], "{statement}");
+    }
+}
+
+#[test]
+fn a_connection_taken_from_the_caller_is_found() {
+    for item in [
+        "pub async fn add(connection: &mut PgConnection) {}",
+        "pub fn add(\n    open: &mut sqlx::Transaction<'_, Postgres>,\n) {}",
+        "pub async fn add(open: &mut Transaction<'_, Postgres>) {}",
+    ] {
+        let source = format!("\n{item}\n");
+        assert_eq!(
+            handed_in(&source),
+            ["add takes a connection from its caller"],
+            "{item}"
+        );
+    }
+    for item in [
+        "pub async fn add(open: &mut Transaction) {}",
+        "async fn add(connection: &mut PgConnection) {}",
+        "pub(super) async fn add(connection: &mut PgConnection) {}",
+        "pub async fn add(pool: &PgPool) { let _: &mut PgConnection; }",
+    ] {
+        assert_eq!(handed_in(&format!("\n{item}\n")), [""; 0], "{item}");
     }
 }
 

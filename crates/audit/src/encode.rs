@@ -36,6 +36,12 @@ pub(crate) fn hash(entry: &Entry) -> [u8; 32] {
             out.text(reason.as_str());
             out.text(detail);
         }
+        Outcome::Done => out.tag(3),
+        Outcome::Failed { reason, detail } => {
+            out.tag(4);
+            out.text(reason.as_str());
+            out.text(detail);
+        }
     }
     out.bytes(previous_hash);
     Sha256::digest(&out.0).into()

@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason, check_context};
 
 use crate::context::record_context;
-use crate::{AuditError, ContextValue, Outcome, encode};
+use crate::{AuditError, ContextValue, Outcome, ReasonCode, encode};
 
-/// One decision in the log. The fields are public so that storage can rebuild an
+/// One record in the log. The fields are public so that storage can rebuild an
 /// entry, which means an entry is only trustworthy once [`crate::verify`] accepts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -34,6 +34,16 @@ impl Entry {
         request: &ActionRequest<'_>,
         decision: &Decision,
     ) -> Result<Self, AuditError> {
+        Self::follow(previous, time, request, &Outcome::from(decision))
+    }
+
+    /// [`Entry::record`] for any outcome, the ones no decision gives included.
+    pub fn follow(
+        previous: Option<&Entry>,
+        time: SystemTime,
+        request: &ActionRequest<'_>,
+        outcome: &Outcome,
+    ) -> Result<Self, AuditError> {
         let (sequence, previous_hash) = match previous {
             Some(previous) => (
                 previous
@@ -53,10 +63,13 @@ impl Entry {
             .map_err(|_| AuditError::TimeOverflow { sequence })?;
 
         // Recording a context recurses, so one past the limits goes in empty, under the
-        // denial that says so, and under no other decision.
+        // denial that says so, and under no other outcome.
         let context = match check_context(request.context) {
-            Err(reason) if past_the_limits(&reason) => match decision {
-                Decision::Deny(denied) if past_the_limits(denied) => BTreeMap::new(),
+            Err(reason) if past_the_limits(&reason) => match outcome {
+                Outcome::Deny {
+                    reason: ReasonCode::ContextTooDeep | ReasonCode::ContextTooLarge,
+                    ..
+                } => BTreeMap::new(),
                 _ => return Err(AuditError::UnrecordableContext { sequence }),
             },
             _ => record_context(request.context)?,
@@ -69,7 +82,7 @@ impl Entry {
             action: request.action.to_string(),
             resource: request.resource.to_string(),
             context,
-            outcome: Outcome::from(decision),
+            outcome: outcome.clone(),
             previous_hash,
             hash: [0; 32],
         };

@@ -36,13 +36,24 @@ impl Row {
                 .and_then(|value| <[u8; 32]>::try_from(value).ok())
                 .ok_or_else(|| bad(column))
         };
+        let why = |reason: String, detail: Vec<u8>| {
+            Ok::<_, StoreError>((
+                reason.parse().map_err(|_| bad("reason"))?,
+                String::from_utf8(detail).map_err(|_| bad("detail"))?,
+            ))
+        };
         let outcome = match (self.outcome.as_deref(), self.reason, self.detail) {
             (Some("allow"), None, None) => Outcome::Allow,
             (Some("needs_approval"), None, None) => Outcome::NeedsApproval,
-            (Some("deny"), Some(reason), Some(detail)) => Outcome::Deny {
-                reason: reason.parse().map_err(|_| bad("reason"))?,
-                detail: String::from_utf8(detail).map_err(|_| bad("detail"))?,
-            },
+            (Some("deny"), Some(reason), Some(detail)) => {
+                let (reason, detail) = why(reason, detail)?;
+                Outcome::Deny { reason, detail }
+            }
+            (Some("done"), None, None) => Outcome::Done,
+            (Some("failed"), Some(reason), Some(detail)) => {
+                let (reason, detail) = why(reason, detail)?;
+                Outcome::Failed { reason, detail }
+            }
             _ => return Err(bad("outcome")),
         };
         Ok(Entry {
@@ -75,6 +86,10 @@ pub(super) fn outcome_columns(
         Outcome::NeedsApproval => ("needs_approval", None, None),
         Outcome::Deny { reason, detail } => {
             ("deny", Some(reason.as_str()), Some(detail.as_bytes()))
+        }
+        Outcome::Done => ("done", None, None),
+        Outcome::Failed { reason, detail } => {
+            ("failed", Some(reason.as_str()), Some(detail.as_bytes()))
         }
     }
 }

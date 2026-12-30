@@ -6,11 +6,11 @@ mod steward;
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use geekofio_audit::{Anchor, AuditError, Entry, Head, Verifier};
+use geekofio_audit::{Anchor, AuditError, Entry, Head, Outcome, Verifier};
 use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::{PgConnection, PgPool};
 
-use crate::{StoreError, context, durable};
+use crate::{StoreError, Transaction, context, durable};
 pub use forbidden::{
     Asker, Attempt, Forbidden, MAX_COUNTED, MAX_FORBIDDEN, More, Summary, forbidden_after,
     forbidden_by_agent, forbidden_since,
@@ -90,41 +90,70 @@ pub async fn append(
     request: &ActionRequest<'_>,
     decision: &Decision,
 ) -> Result<Entry, StoreError> {
-    write(pool, request, decision)
+    write(pool, request, &Outcome::from(decision))
         .await
-        .map_err(|error| match &error {
-            StoreError::Database(refusal) if durable::timed_out(refusal) => StoreError::Busy,
-            _ => error,
-        })
+        .map_err(busy)
+}
+
+/// [`append`] inside `transaction`, for any outcome. The entry is in the log once that commits.
+///
+/// The log's lock is held until then and everything that logs waits for it, so nothing but
+/// `commit` should follow this.
+#[must_use = "an action must not go ahead unless it is in the log"]
+pub async fn append_in(
+    transaction: &mut Transaction,
+    request: &ActionRequest<'_>,
+    outcome: &Outcome,
+) -> Result<Entry, StoreError> {
+    let doubted = transaction.doubt();
+    let added = add(transaction, request, outcome).await.map_err(busy);
+    transaction.settle(doubted, added.is_ok());
+    added
+}
+
+fn busy(error: StoreError) -> StoreError {
+    match &error {
+        StoreError::Database(refusal) if durable::timed_out(refusal) => StoreError::Busy,
+        _ => error,
+    }
 }
 
 async fn write(
     pool: &PgPool,
     request: &ActionRequest<'_>,
-    decision: &Decision,
+    outcome: &Outcome,
 ) -> Result<Entry, StoreError> {
     // Any role can take the lock below, so the wait for it has an end.
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    let entry = add(&mut transaction, request, outcome).await?;
+    transaction.commit().await?;
+    Ok(entry)
+}
+
+async fn add(
+    transaction: &mut PgConnection,
+    request: &ActionRequest<'_>,
+    outcome: &Outcome,
+) -> Result<Entry, StoreError> {
     sqlx::query(LOCK).execute(&mut *transaction).await?;
     let now: i64 = sqlx::query_scalar(CLOCK)
         .fetch_one(&mut *transaction)
         .await?;
     let now = u64::try_from(now).map_err(|_| StoreError::Time)?;
-    let mut previous = last(&mut transaction).await?;
+    let mut previous = last(transaction).await?;
     let now = previous
         .as_ref()
         .map_or(now, |previous| now.max(previous.time_micros));
     let now = UNIX_EPOCH
         .checked_add(Duration::from_micros(now))
         .ok_or(StoreError::Time)?;
-    for act in steward::unlogged(&mut transaction).await? {
+    for act in steward::unlogged(transaction).await? {
         let entry = act.entry(previous.as_ref(), now)?;
-        store(&mut transaction, &entry).await?;
+        store(transaction, &entry).await?;
         previous = Some(entry);
     }
-    let entry = Entry::record(previous.as_ref(), now, request, decision)?;
-    store(&mut transaction, &entry).await?;
-    transaction.commit().await?;
+    let entry = Entry::follow(previous.as_ref(), now, request, outcome)?;
+    store(transaction, &entry).await?;
     Ok(entry)
 }
 

@@ -1,8 +1,12 @@
 //! How the store opens every transaction.
 
+use std::mem;
+use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres};
+
+use crate::StoreError;
 
 // Under a stricter level the snapshot would be taken here, a round trip before the write, and a
 // concurrent ledger write would fail to serialize. The ledger's row locks hold at this level.
@@ -39,8 +43,91 @@ macro_rules! durable {
     };
 }
 
+// Every writer of the log waits while one of these holds its lock. What one holds is a handful of
+// statements, so this is room for one full wait of `PATIENCE`, to end in `Busy`, and as long again.
+const WHOLE: Duration = Duration::from_secs(10);
+
+const WHOLE_BOUND: &str = "select pg_catalog.set_config('transaction_timeout', $1, true)";
+
+/// Several writes that commit together or not at all, made by the store's `*_in` functions and
+/// by any statement run on the connection it derefs to.
+///
+/// [`transaction`] begins it at read committed, set to commit durably, to wait five seconds at
+/// most for a lock, and to be ended by the server after three seconds idle or ten in all. The
+/// `*_in` functions keep those settings. A caller's own statement on the connection can change
+/// them, or send its own `commit` or `rollback`, and nothing here guards against that.
+///
+/// Every wait for a lock is made with other locks held, so write in this order: the approval
+/// being claimed, then the agent registry, then the ledger's costs, then its other money, then
+/// the audit log.
+pub struct Transaction {
+    inner: sqlx::Transaction<'static, Postgres>,
+    spoiled: bool,
+}
+
+/// Begins a [`Transaction`].
+pub async fn transaction(pool: &PgPool) -> Result<Transaction, StoreError> {
+    let mut inner = begin_bounded(pool, PATIENCE).await?;
+    sqlx::query(WHOLE_BOUND)
+        .bind(format!("{}ms", WHOLE.as_millis()))
+        .execute(&mut *inner)
+        .await?;
+    Ok(Transaction {
+        inner,
+        spoiled: false,
+    })
+}
+
+impl Transaction {
+    /// Commits, unless a write made by an `*_in` function failed, was refused or was abandoned
+    /// part way, or a statement has left the transaction failed. An error means nothing may be
+    /// acted on. A connection lost during the commit can leave the writes made all the same.
+    pub async fn commit(mut self) -> Result<(), StoreError> {
+        if self.spoiled {
+            return Err(StoreError::Spoiled);
+        }
+        // PostgreSQL answers `commit` in a failed transaction by rolling back, with no error.
+        sqlx::query("select 1").execute(&mut *self.inner).await?;
+        self.inner.commit().await?;
+        Ok(())
+    }
+
+    pub async fn rollback(self) -> Result<(), StoreError> {
+        self.inner.rollback().await?;
+        Ok(())
+    }
+
+    /// Spoils the transaction until [`Transaction::settle`] hears that a write succeeded, so
+    /// that one dropped part way leaves it spoiled. Returns whether it already was.
+    pub(crate) fn doubt(&mut self) -> bool {
+        mem::replace(&mut self.spoiled, true)
+    }
+
+    pub(crate) fn settle(&mut self, doubted: bool, succeeded: bool) {
+        if succeeded {
+            self.spoiled = doubted;
+        }
+    }
+}
+
+impl Deref for Transaction {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &PgConnection {
+        &self.inner
+    }
+}
+
+impl DerefMut for Transaction {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.inner
+    }
+}
+
 /// A transaction whose commit returns only once it is on disk.
-pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+pub(crate) async fn begin(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
     let mut transaction = pool.begin_with(BEGIN).await?;
     sqlx::query(durable!("true"))
         .execute(&mut *transaction)
@@ -53,7 +140,7 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres
 pub(crate) async fn begin_bounded(
     pool: &PgPool,
     patience: Duration,
-) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
     let mut transaction = begin(pool).await?;
     sqlx::query(BOUNDS)
         .bind(format!("{}ms", patience.as_millis()))
@@ -70,7 +157,9 @@ pub(crate) fn timed_out(error: &sqlx::Error) -> bool {
 }
 
 /// A read-only transaction that sees one state of the database throughout.
-pub(crate) async fn snapshot(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+pub(crate) async fn snapshot(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
     pool.begin_with(BEGIN_SNAPSHOT).await
 }
 
