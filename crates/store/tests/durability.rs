@@ -16,6 +16,7 @@ use common::{DAY, backdate, check_in, migrate, run, session};
 use geekofio_audit::Outcome;
 use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::approval::{self, Claim};
+use geekofio_store::pilot::{self, Confirmations};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::{agents, audit, ledger, stop, text, transaction};
 use sqlx::PgPool;
@@ -70,12 +71,14 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.model_close
       for each row execute function public.note();
     create trigger note after insert or delete on geekofio.kept_text
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.pilot_end
       for each row execute function public.note()
 ";
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 32] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 34] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -114,7 +117,16 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 32] {
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
     let id = stop::stop(pool, None).await.unwrap();
     stop::resume(pool, id, "drill").await.unwrap();
-    // Logs the stop and the resume ahead of its own entry.
+    run(pool, "set role geekofio_steward").await;
+    let confirmed = Confirmations {
+        legal_entity_exists: true,
+        insured: true,
+        may_lawfully_employ: true,
+        pass_measures_met: true,
+    };
+    pilot::end(pool, confirmed).await.unwrap();
+    run(pool, "reset role").await;
+    // Logs the stop, the resume and the pilot's end ahead of its own entry.
     append(pool).await;
     let held = reservation::reserve(pool, "a", Token([7; 16]), micros(2))
         .await
@@ -157,6 +169,8 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 32] {
         "approval_use",
         "steward_stop",
         "steward_resume",
+        "pilot_end",
+        "audit_entry",
         "audit_entry",
         "audit_entry",
         "audit_entry",

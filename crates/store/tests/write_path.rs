@@ -223,6 +223,7 @@ fn every_write_goes_through_durable() {
         "audit.rs",
         "lease.rs",
         "ledger.rs",
+        "pilot.rs",
         "reservation.rs",
         "stop.rs",
         "text.rs",

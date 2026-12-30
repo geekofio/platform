@@ -1,5 +1,5 @@
-//! The entries for the steward's stops and resumes. The steward cannot write the log, so they
-//! go in ahead of the gateway's next entry.
+//! The entries for the steward's stops, resumes and end of the pilot. The steward cannot write
+//! the log, so they go in ahead of the gateway's next entry.
 
 use std::time::SystemTime;
 
@@ -10,15 +10,17 @@ use sqlx::PgConnection;
 
 use crate::StoreError;
 
-// Every stop and resume the log has no entry for, in the order they happened. The uids are the
-// ones `entry` writes, and the index `audit_entry_one_per_steward_act` names the actions.
+// Every act of the steward's the log has no entry for: the stops and resumes in the order they
+// happened, then the end of the pilot. The uids are the ones `entry` writes, and the indexes
+// `audit_entry_one_per_steward_act` and `audit_entry_one_pilot_end` name the actions.
 const UNLOGGED: &str = r#"
-    select act.stop_id, act.resumed,
+    select act.kind, act.stop_id,
            (pg_catalog.extract('epoch', act.at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as at_micros,
            act.words
       from (
-          select s.id as stop_id, false as resumed, s.stopped_at as at, s.note as words
+          select 'stop'::pg_catalog.text as kind, s.id as stop_id, s.stopped_at as at,
+                 s.note as words
             from geekofio.steward_stop s
            where not exists (
                      select from geekofio.audit_entry e
@@ -27,7 +29,7 @@ const UNLOGGED: &str = r#"
                             ('Geekofio::Stop::"' operator(pg_catalog.||)
                              s.id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
-          select r.stop_id, true, r.resumed_at, r.reason
+          select 'resume'::pg_catalog.text, r.stop_id, r.resumed_at, r.reason
             from geekofio.steward_resume r
            where not exists (
                      select from geekofio.audit_entry e
@@ -35,14 +37,23 @@ const UNLOGGED: &str = r#"
                         and e.resource operator(pg_catalog.=)
                             ('Geekofio::Stop::"' operator(pg_catalog.||)
                              r.stop_id::pg_catalog.text operator(pg_catalog.||) '"'))
+           union all
+          select 'pilotEnd'::pg_catalog.text, null::pg_catalog.int8, p.ended_at,
+                 null::pg_catalog.text
+            from geekofio.pilot_end p
+           where not exists (
+                     select from geekofio.audit_entry e
+                      where e.action operator(pg_catalog.=) 'Geekofio::Action::"endPilot"'
+                        and e.outcome operator(pg_catalog.=) 'allow'
+                        and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
       ) act
-     order by act.stop_id, act.resumed
+     order by act.stop_id nulls last, act.kind operator(pg_catalog.=) 'resume'
 "#;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Act {
-    stop_id: i64,
-    resumed: bool,
+    kind: String,
+    stop_id: Option<i64>,
     at_micros: i64,
     words: Option<String>,
 }
@@ -60,15 +71,30 @@ impl Act {
         previous: Option<&Entry>,
         now: SystemTime,
     ) -> Result<Entry, StoreError> {
-        let (action, words) = if self.resumed {
-            (r#"Geekofio::Action::"resumeSystem""#, "reason")
-        } else {
-            (r#"Geekofio::Action::"stopSystem""#, "note")
+        let stop = |id: Option<i64>| {
+            let id = id.ok_or_else(|| self.unreadable("resource"))?;
+            Ok::<_, StoreError>(format!(r#"Geekofio::Stop::"{id}""#))
+        };
+        let (action, resource, words) = match self.kind.as_str() {
+            "stop" => (
+                r#"Geekofio::Action::"stopSystem""#,
+                stop(self.stop_id)?,
+                "note",
+            ),
+            "resume" => (
+                r#"Geekofio::Action::"resumeSystem""#,
+                stop(self.stop_id)?,
+                "reason",
+            ),
+            "pilotEnd" => (
+                r#"Geekofio::Action::"endPilot""#,
+                r#"Geekofio::Pilot::"pilot""#.to_owned(),
+                "",
+            ),
+            _ => return Err(self.unreadable("action")),
         };
         let action: EntityUid = action.parse().map_err(|_| self.unreadable("action"))?;
-        let resource: EntityUid = format!(r#"Geekofio::Stop::"{}""#, self.stop_id)
-            .parse()
-            .map_err(|_| self.unreadable("resource"))?;
+        let resource: EntityUid = resource.parse().map_err(|_| self.unreadable("resource"))?;
         let mut record = vec![(
             "atMicros".to_owned(),
             RestrictedExpression::new_long(self.at_micros),

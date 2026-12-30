@@ -58,6 +58,8 @@ pub enum StoreError {
     Size,
     #[error("the gateway does not take this context: {0:?}")]
     Context(Box<geekofio_gateway::DenyReason>),
+    #[error("the record of the pilot's end cannot be trusted")]
+    PilotRecord,
     #[error("a stored request no longer matches its digest")]
     Altered,
     #[error("another writer held the audit log for too long")]
