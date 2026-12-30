@@ -119,7 +119,7 @@ async fn each_record_is_made_once_and_names_what_exists(pool: PgPool) {
 
     for (sql, constraint) in [
         (hold(none, request), "action_held_of_an_action"),
-        (hold(one, spare + 1), "action_held_request_id_fkey"),
+        (hold(one, spare + 1), "action_held_of_a_request"),
         (allow(none, 0), "action_allowed_of_an_action"),
         (allow(one, 2), "action_allowed_of_an_entry"),
         (end(none, "done", 0, "null"), "action_end_of_an_action"),
@@ -133,6 +133,7 @@ async fn each_record_is_made_once_and_names_what_exists(pool: PgPool) {
         (hold(one, spare), "action_held_once"),
         (hold(two, request), "action_held_request_once"),
         (allow(one, 0), "action_allowed_once"),
+        (allow(two, 0), "action_allowed_entry_once"),
     ] {
         refused(&gateway, sql, UNIQUE_VIOLATION, Some(constraint)).await;
     }

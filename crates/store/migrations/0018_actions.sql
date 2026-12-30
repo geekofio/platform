@@ -25,7 +25,7 @@ create table geekofio.action_held (
         constraint action_held_of_an_action references geekofio.action (id),
     request_id pg_catalog.int8 not null
         constraint action_held_request_once unique
-        references geekofio.approval_request (id)
+        constraint action_held_of_a_request references geekofio.approval_request (id)
 );
 
 -- An action was logged as allowed before its effect, which leaves the database. The log entries
@@ -34,7 +34,8 @@ create table geekofio.action_allowed (
     action_id pg_catalog.int8
         constraint action_allowed_once primary key
         constraint action_allowed_of_an_action references geekofio.action (id),
-    audit_sequence pg_catalog.int8 not null
+    audit_sequence pg_catalog.int8 not null,
+    constraint action_allowed_entry_once unique (audit_sequence)
 );
 
 -- How an action ended, the entry that says so, and what a retry is answered with.
@@ -146,6 +147,25 @@ end
 $$;
 
 -- A replica session skips foreign keys.
+create function geekofio.action_names_a_request() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    -- A null is left for the column to refuse.
+    if new.request_id is not null and not exists (
+        select from geekofio.approval_request r
+         where r.id operator(pg_catalog.=) new.request_id)
+    then
+        raise exception using
+            errcode = 'foreign_key_violation',
+            constraint = 'action_held_of_a_request',
+            message = 'no such approval request';
+    end if;
+    return new;
+end
+$$;
+
+-- A replica session skips foreign keys.
 create function geekofio.action_of_a_movement() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -174,6 +194,8 @@ create trigger action_names_an_entry before insert on geekofio.action_allowed
     for each row execute function geekofio.action_names_an_entry();
 create trigger action_names_an_entry before insert on geekofio.action_end
     for each row execute function geekofio.action_names_an_entry();
+create trigger action_names_a_request before insert on geekofio.action_held
+    for each row execute function geekofio.action_names_a_request();
 create trigger action_of_a_movement before insert on geekofio.ledger_transaction
     for each row when (new.action_id is not null)
     execute function geekofio.action_of_a_movement();
@@ -199,8 +221,10 @@ alter table geekofio.action_end enable always trigger action_open;
 alter table geekofio.action_allowed enable always trigger action_names_an_entry;
 alter table geekofio.action_end enable always trigger action_names_an_entry;
 alter table geekofio.ledger_transaction enable always trigger action_of_a_movement;
+alter table geekofio.action_held enable always trigger action_names_a_request;
 
 revoke all on function geekofio.action_authorise() from public;
+revoke all on function geekofio.action_names_a_request() from public;
 revoke all on function geekofio.action_names_an_entry() from public;
 revoke all on function geekofio.action_of_a_movement() from public;
 revoke all on function geekofio.action_open() from public;
@@ -233,6 +257,7 @@ begin
                 from pg_catalog.pg_proc p
                where p.oid operator(pg_catalog.=) any (array[
                          'geekofio.action_authorise()'::pg_catalog.regprocedure,
+                         'geekofio.action_names_a_request()'::pg_catalog.regprocedure,
                          'geekofio.action_names_an_entry()'::pg_catalog.regprocedure,
                          'geekofio.action_of_a_movement()'::pg_catalog.regprocedure,
                          'geekofio.action_open()'::pg_catalog.regprocedure

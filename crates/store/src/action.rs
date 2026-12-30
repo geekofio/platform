@@ -85,7 +85,8 @@ pub enum Begun {
     Seen(ActionId, State),
 }
 
-/// How far an action has got. Only `Begun` says that nothing is recorded past its key.
+/// How far an action has got, as far as the action tables say. `Begun` says that they hold
+/// nothing past its key: a steward's effect is read from the ledger, whose row names the action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Begun,

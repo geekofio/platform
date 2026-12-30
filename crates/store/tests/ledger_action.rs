@@ -8,6 +8,7 @@ mod common;
 
 use acts::*;
 use books::*;
+use common::audit::append;
 use common::session;
 use geekofio_store::action::{ActionId, Caller};
 use sqlx::PgPool;
@@ -91,6 +92,25 @@ async fn a_replica_session_cannot_name_one_either(pool: PgPool) {
     )
     .await;
     refused(&books.gateway, unknown, FOREIGN_KEY_VIOLATION, named).await;
+}
+
+/// An allow locks the action's row until it commits, and the ledger's foreign key shares its key.
+#[sqlx::test(migrations = false)]
+async fn a_movement_does_not_wait_for_an_allow_in_flight(pool: PgPool) {
+    let books = funded(pool).await;
+    append(&books.gateway).await;
+    let action = begun(&books.gateway, AGENT, "k").await;
+    let mut holder = books.gateway.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(allow(action.0, 0)))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let hurried = "set role geekofio_gateway; set lock_timeout = '2s'";
+    let other = session(&books.owner, hurried).await;
+    ok(&other, under("delegate", "root", "a", action)).await;
+
+    holder.commit().await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]

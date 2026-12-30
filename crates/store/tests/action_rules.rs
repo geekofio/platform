@@ -150,6 +150,7 @@ async fn a_replica_session_cannot_name_what_does_not_exist(pool: PgPool) {
         (hold(none, w.request), "action_held_of_an_action"),
         (allow(none, 0), "action_allowed_of_an_action"),
         (end(none, "done", 0, "null"), "action_end_of_an_action"),
+        (hold(w.action, w.request + 1), "action_held_of_a_request"),
         (allow(w.action, 2), "action_allowed_of_an_entry"),
         (end(w.action, "done", 2, "null"), "action_end_of_an_entry"),
     ] {
@@ -173,6 +174,15 @@ async fn the_foreign_keys_hold_without_the_trigger(pool: PgPool) {
         let constraint = format!("{table}_of_an_action");
         refused(&w.gateway, sql, FOREIGN_KEY_VIOLATION, Some(&constraint)).await;
     }
+
+    ok(
+        &pool,
+        "alter table geekofio.action_held disable trigger action_names_a_request",
+    )
+    .await;
+    let unfiled = hold(w.action, w.request + 1);
+    let key = Some("action_held_of_a_request");
+    refused(&w.gateway, unfiled, FOREIGN_KEY_VIOLATION, key).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -181,9 +191,13 @@ async fn a_result_is_at_most_4096_bytes(pool: PgPool) {
     // A JSON string is its characters and two quotes.
     let result = |bytes: usize| format!(r#"'"{}"'"#, "a".repeat(bytes - 2));
 
-    let over = end(w.action, "done", 0, &result(4097));
+    // Bytes are counted, not characters: these are 2050 characters in 4098 bytes.
+    let wide = format!(r#"'"{}"'"#, "é".repeat(2048));
     let small = Some("action_end_result_small");
-    refused(&w.gateway, over, CHECK_VIOLATION, small).await;
+    for over in [result(4097), wide] {
+        let over = end(w.action, "done", 0, &over);
+        refused(&w.gateway, over, CHECK_VIOLATION, small).await;
+    }
     ok(&w.gateway, end(w.action, "done", 0, &result(4096))).await;
 }
 
@@ -221,4 +235,11 @@ async fn what_a_record_must_say_cannot_be_null(pool: PgPool) {
         }
     }
     assert_eq!(accepted, []);
+
+    // No role is granted the time, so only the owner can leave it out.
+    let timeless = format!(
+        "insert into geekofio.action (caller, key, request_digest, begun_at)
+         values ('a', 'x', {digest}, null)"
+    );
+    refused(&pool, timeless, NOT_NULL_VIOLATION, None).await;
 }
