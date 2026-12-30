@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use crate::failure::Failure;
 use crate::report::Report;
 use crate::text::say;
-use crate::{agents, flagged, log};
+use crate::{agents, flagged, log, reservations};
 
 /// Prints every part it can, and fails with the first that it cannot.
 pub(crate) async fn show(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
@@ -39,6 +39,8 @@ pub(crate) async fn show(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Fail
         .map(|head| format!("{} entries, verifies", head.count));
     part(out, &mut failed, "audit log", log);
     failed = failed.and(flagged::status(pool, out).await);
+    let open = reservations::line(pool).await;
+    part(out, &mut failed, "open reservations", open);
     say!(out, "root agents");
     if let Err(failure) = agents::roots(pool, out).await {
         say!(out, "  CANNOT BE READ");

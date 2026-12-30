@@ -25,6 +25,7 @@ mod log;
 mod parse;
 mod report;
 mod requests;
+mod reservations;
 mod status;
 mod stop;
 mod target;
@@ -36,10 +37,11 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::error::ErrorKind;
+use geekofio_store::reservation::ReservationId;
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
-use cli::{AgentsCommand, AuditCommand, CapCommand, Cli, Command};
+use cli::{AgentsCommand, AuditCommand, CapCommand, Cli, Command, ReservationsCommand};
 use failure::Failure;
 use report::{Progress, Report};
 use text::say;
@@ -263,6 +265,10 @@ async fn dispatch(
         Command::Cap {
             command: CapCommand::Set { amount, yes },
         } => cap::set(pool, amount, yes, out).await,
+        Command::Reservations { command: None } => reservations::list(pool, out).await,
+        Command::Reservations {
+            command: Some(ReservationsCommand::Close { id, reason, yes }),
+        } => reservations::close(pool, ReservationId(id), &reason, yes, out).await,
         Command::Flagged(asked) => flagged::list(pool, &asked, setup.summary_timeout, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },

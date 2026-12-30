@@ -455,6 +455,8 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         functions,
         [
+            ("model_close_allowed", true),
+            ("model_close_settle", true),
             ("model_excess_allowed", true),
             ("model_excess_charge", false),
             ("model_reservation_allowed", true),
@@ -478,6 +480,9 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         triggers,
         [
+            "model_close_allowed",
+            "model_close_is_final",
+            "model_close_settle",
             "model_excess_allowed",
             "model_excess_charge",
             "model_excess_is_final",

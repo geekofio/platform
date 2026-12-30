@@ -16,8 +16,8 @@ use geekofio_gateway::{ActionRequest, Decision, DenyReason};
 use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
 use serde_json::json;
-use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, PgPool};
 
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const LAPSED: Decision = Decision::Deny(DenyReason::LeaseLapsed);
@@ -93,6 +93,22 @@ pub fn reading_code(reading: &LeaseReading) -> Option<String> {
         Some(StoreError::Database(error)) => code(error),
         _ => None,
     }
+}
+
+/// Makes a model reservation `age` old, which only the tables' owner can do.
+pub async fn backdate(owner: &PgPool, reservation: i64, age: Duration) {
+    let sql = format!(
+        "alter table geekofio.model_reservation disable trigger model_reservation_is_final;
+         update geekofio.model_reservation
+            set reserved_at = pg_catalog.clock_timestamp() - interval '{} seconds'
+          where id = {reservation};
+         alter table geekofio.model_reservation enable always trigger model_reservation_is_final",
+        age.as_secs()
+    );
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(owner)
+        .await
+        .unwrap();
 }
 
 /// Whether two clocks on one machine, or a machine and its container, roughly agree.

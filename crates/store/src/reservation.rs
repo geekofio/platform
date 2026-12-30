@@ -3,12 +3,16 @@
 //! An open reservation counts as spent against the month's cap and its agent's balance until
 //! it is settled. Nothing releases one by time.
 
+mod close;
+
 use std::time::SystemTime;
 
 use sqlx::PgPool;
 
 use crate::ledger::{LedgerError, Micros};
 use crate::{durable, time};
+
+pub use close::{CloseError, Found, MIN_CLOSE_AGE, close, find};
 
 /// Why a reservation was not made or settled. After `Ledger(Database)` or `Ledger(Busy)` it may
 /// or may not have been.
@@ -95,7 +99,17 @@ pub struct Open {
     pub reserved_at: SystemTime,
 }
 
-/// The most that one [`open`] lists.
+/// Every open reservation in sum, and the oldest of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outstanding {
+    pub oldest: Vec<Open>,
+    pub count: u64,
+    pub micro_usd: i64,
+    /// The database's clock when it was read.
+    pub as_of: SystemTime,
+}
+
+/// The most that one [`open`] or [`outstanding`] lists.
 pub const MAX_LISTED: u16 = 500;
 
 const RESERVE: &str = "
@@ -145,9 +159,14 @@ const FOUND: &str = "
      where r.id operator(pg_catalog.=) $1
 ";
 
+// The count and the sum are of every open one, whatever the limit.
 const OPEN: &str = "
     select r.id, a.agent_uid, r.amount_micros,
            (pg_catalog.extract('epoch', r.reserved_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+           pg_catalog.count(*) over (),
+           (pg_catalog.sum(r.amount_micros) over ())::pg_catalog.int8,
+           (pg_catalog.extract('epoch', pg_catalog.statement_timestamp())
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
       from geekofio.model_reservation r
       join geekofio.ledger_account a on a.id operator(pg_catalog.=) r.account_id
@@ -246,18 +265,35 @@ async fn write(
 
 /// The oldest open reservations, at most `limit` and [`MAX_LISTED`].
 pub async fn open(pool: &PgPool, limit: u16) -> Result<Vec<Open>, ReservationError> {
-    let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(OPEN)
-        .bind(i64::from(limit.min(MAX_LISTED)))
+    let mut oldest = outstanding(pool, limit).await?.oldest;
+    oldest.truncate(limit.into());
+    Ok(oldest)
+}
+
+/// What is open, listing the oldest `limit`, which is at least one and at most [`MAX_LISTED`].
+pub async fn outstanding(pool: &PgPool, limit: u16) -> Result<Outstanding, ReservationError> {
+    type Columns = (i64, String, i64, i64, i64, i64, i64);
+    let rows: Vec<Columns> = sqlx::query_as(OPEN)
+        .bind(i64::from(limit.clamp(1, MAX_LISTED)))
         .fetch_all(pool)
         .await?;
-    rows.into_iter()
-        .map(|(id, agent, micro_usd, at)| {
-            Ok(Open {
-                id: ReservationId(id),
-                agent,
-                micro_usd,
-                reserved_at: time::from_micros(at).ok_or(LedgerError::Time)?,
-            })
-        })
-        .collect()
+    let time = |micros| time::from_micros(micros).ok_or(LedgerError::Time);
+    let mut found = Outstanding {
+        oldest: Vec::with_capacity(rows.len()),
+        count: 0,
+        micro_usd: 0,
+        as_of: SystemTime::UNIX_EPOCH,
+    };
+    for (id, agent, micro_usd, at, count, total, as_of) in rows {
+        found.count = u64::try_from(count).unwrap_or_default();
+        found.micro_usd = total;
+        found.as_of = time(as_of)?;
+        found.oldest.push(Open {
+            id: ReservationId(id),
+            agent,
+            micro_usd,
+            reserved_at: time(at)?,
+        });
+    }
+    Ok(found)
 }
