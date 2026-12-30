@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.3.0](https://github.com/geekofio/platform/compare/v0.2.0...v0.3.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **store:** amounts in the store and service APIs are millionths of a US dollar, and ledger::open_account is removed.
+
+### Features
+
+* **audit:** record that an action was carried out ([#52](https://github.com/geekofio/platform/issues/52)) ([d009f3c](https://github.com/geekofio/platform/commit/d009f3ceda32e2435c7d4dde6d95fe9aa4c40419))
+* **billing:** reserve and settle every model call against the cap ([#47](https://github.com/geekofio/platform/issues/47)) ([82e3155](https://github.com/geekofio/platform/commit/82e315571fd7328fa79ddefbbe579854395e93e0))
+* **model:** call the model with a federated token and price every reply ([#39](https://github.com/geekofio/platform/issues/39)) ([06ad4d5](https://github.com/geekofio/platform/commit/06ad4d5aa5994dcf9e51587d48ec171de51dd6ee))
+* publish what the software enforces of each safeguard ([#54](https://github.com/geekofio/platform/issues/54)) ([a78c70c](https://github.com/geekofio/platform/commit/a78c70c912ff3cde29317f499f8b9c7f7b4606bf))
+* **service:** flag every forbidden action in the audit log ([#40](https://github.com/geekofio/platform/issues/40)) ([be8ff14](https://github.com/geekofio/platform/commit/be8ff14634e2802098d60895a5a7cd98a3c3d7b8))
+* **steward:** add the steward's command-line tool ([#34](https://github.com/geekofio/platform/issues/34)) ([b4b477b](https://github.com/geekofio/platform/commit/b4b477bb5a2cfa3f4b66ae1abb400d79cafbada1))
+* **steward:** show and set the spending cap, and list forbidden attempts ([#45](https://github.com/geekofio/platform/issues/45)) ([6aecf2e](https://github.com/geekofio/platform/commit/6aecf2e06c588cb2a6352c8a921d84f4196c27bd))
+* **store:** count the ledger in millionths of a dollar and guard who can be funded ([#42](https://github.com/geekofio/platform/issues/42)) ([760ae3c](https://github.com/geekofio/platform/commit/760ae3c5b95f723d5c17c2ab90dcbe11355dd193))
+* **store:** record a stop and require a reason to resume ([#44](https://github.com/geekofio/platform/issues/44)) ([bd4dfd2](https://github.com/geekofio/platform/commit/bd4dfd2474662689243753109a68c2add111bded))
+
+
+### Bug Fixes
+
+* **billing:** stop a retry after a stop ([#50](https://github.com/geekofio/platform/issues/50)) ([5b187b6](https://github.com/geekofio/platform/commit/5b187b696f646ecb6dbb6935ee836868be7ffa14))
+* **service:** recheck on one pool connection ([#49](https://github.com/geekofio/platform/issues/49)) ([9c2c8dc](https://github.com/geekofio/platform/commit/9c2c8dce5b849997614945b5be8f42b3a3b74dc0))
+
 ## [0.2.0](https://github.com/geekofio/platform/compare/v0.1.0...v0.2.0) (2026-12-29)
 
 
