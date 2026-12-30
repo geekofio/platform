@@ -36,25 +36,29 @@ const SHADOW: &str = "
 
 /// Spends through the Rust API and reads it back, with every refusal still in place.
 async fn assert_ledger_works(books: &Books, gateway: &PgPool, steward: &PgPool) {
-    ledger::fund(steward, "root", micros(100), "")
+    ledger::fund(steward, "root", micros(100), "", None)
         .await
         .unwrap();
-    ledger::delegate(gateway, "root", "a", micros(40), "")
+    ledger::delegate(gateway, "root", "a", micros(40), "", None)
         .await
         .unwrap();
-    ledger::give_back(gateway, "a", "root", micros(10), "")
+    ledger::give_back(gateway, "a", "root", micros(10), "", None)
         .await
         .unwrap();
     assert_overdraws(ledger::record_cost(gateway, "a", micros(31), "").await);
     ledger::record_cost(gateway, "a", micros(30), "")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, "root", micros(5), "")
+    ledger::record_simulated_pay(gateway, "root", micros(5), "", None)
         .await
         .unwrap();
-    assert!(ledger::fund(gateway, "root", micros(1), "").await.is_err());
     assert!(
-        ledger::delegate(gateway, "a", "c", micros(1), "")
+        ledger::fund(gateway, "root", micros(1), "", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        ledger::delegate(gateway, "a", "c", micros(1), "", None)
             .await
             .is_err()
     );

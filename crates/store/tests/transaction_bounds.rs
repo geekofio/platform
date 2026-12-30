@@ -134,7 +134,7 @@ async fn a_transaction_held_too_long_is_ended_and_lets_go(pool: PgPool) {
 async fn retiring_and_then_returning_runs_beside_creating(pool: PgPool) {
     let books = funded(pool).await;
     let (boss, peer) = (text("boss"), text("peer"));
-    ledger::delegate(&books.gateway, &boss, &peer, micros(10), "")
+    ledger::delegate(&books.gateway, &boss, &peer, micros(10), "", None)
         .await
         .unwrap();
     propose(&books, "a").await;
@@ -149,14 +149,14 @@ async fn retiring_and_then_returning_runs_beside_creating(pool: PgPool) {
         agents::retire_in(&mut retiring, &uid("peer"))
             .await
             .unwrap();
-        ledger::give_back_in(&mut retiring, &peer, &boss, micros(10), "")
+        ledger::give_back_in(&mut retiring, &peer, &boss, micros(10), "", None)
             .await
             .unwrap();
         retiring.commit().await.unwrap();
     };
     let create = async {
         tokio::time::sleep(A_WHILE).await;
-        ledger::delegate_in(&mut creating, &boss, &text("a"), micros(1), "")
+        ledger::delegate_in(&mut creating, &boss, &text("a"), micros(1), "", None)
             .await
             .unwrap();
         creating.commit().await.unwrap();
@@ -170,14 +170,14 @@ async fn retiring_and_then_returning_runs_beside_creating(pool: PgPool) {
     let mut creating = begin(&other).await;
     let retire = async {
         tokio::time::sleep(A_WHILE).await;
-        ledger::give_back_in(&mut retiring, &a, &boss, micros(1), "")
+        ledger::give_back_in(&mut retiring, &a, &boss, micros(1), "", None)
             .await
             .unwrap();
         retiring.commit().await.unwrap();
     };
     let create = async {
         agents::activate_in(&mut creating, &uid("b")).await.unwrap();
-        ledger::delegate_in(&mut creating, &boss, &text("b"), micros(1), "")
+        ledger::delegate_in(&mut creating, &boss, &text("b"), micros(1), "", None)
             .await
             .unwrap();
         creating.commit().await.unwrap();

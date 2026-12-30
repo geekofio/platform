@@ -44,16 +44,16 @@ async fn each_call_records_its_kind_amount_and_memo(pool: PgPool) {
     let books = funded(pool).await;
     let gateway = &books.gateway;
 
-    ledger::delegate(gateway, "root", "a", micros(40), "d")
+    ledger::delegate(gateway, "root", "a", micros(40), "d", None)
         .await
         .unwrap();
-    ledger::give_back(gateway, "a", "root", micros(3), "r")
+    ledger::give_back(gateway, "a", "root", micros(3), "r", None)
         .await
         .unwrap();
     ledger::record_cost(gateway, "a", micros(7), "c")
         .await
         .unwrap();
-    ledger::record_simulated_pay(gateway, "a", micros(11), "p")
+    ledger::record_simulated_pay(gateway, "a", micros(11), "p", None)
         .await
         .unwrap();
 
@@ -99,7 +99,9 @@ async fn a_refusal_that_is_not_an_overdraw_says_so(pool: PgPool) {
             CHECK_VIOLATION,
         ),
         (
-            ledger::delegate(gateway, "a", "c", micros(1), "").await,
+            ledger::delegate(gateway, "a", "c", micros(1), "", None)
+                .await
+                .map(drop),
             CHECK_VIOLATION,
         ),
         (
@@ -118,12 +120,12 @@ async fn a_name_with_no_account_is_an_error(pool: PgPool) {
     let one = micros(1);
 
     assert_unknown(ledger::balance(gateway, Account::Agent("nobody")).await);
-    assert_unknown(ledger::fund(&books.steward, "nobody", one, "").await);
-    assert_unknown(ledger::delegate(gateway, "root", "nobody", one, "").await);
-    assert_unknown(ledger::delegate(gateway, "nobody", "a", one, "").await);
-    assert_unknown(ledger::give_back(gateway, "a", "nobody", one, "").await);
+    assert_unknown(ledger::fund(&books.steward, "nobody", one, "", None).await);
+    assert_unknown(ledger::delegate(gateway, "root", "nobody", one, "", None).await);
+    assert_unknown(ledger::delegate(gateway, "nobody", "a", one, "", None).await);
+    assert_unknown(ledger::give_back(gateway, "a", "nobody", one, "", None).await);
     assert_unknown(ledger::record_cost(gateway, "nobody", one, "").await);
-    assert_unknown(ledger::record_simulated_pay(gateway, "nobody", one, "").await);
+    assert_unknown(ledger::record_simulated_pay(gateway, "nobody", one, "", None).await);
     assert_unknown(ledger::balance(gateway, Account::Agent("x")).await);
     assert_eq!(assert_balanced(&books.owner).await, 1);
 }

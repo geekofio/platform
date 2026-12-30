@@ -43,7 +43,7 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         .unwrap();
     agents::activate(&books, &uid("lead")).await.unwrap();
     let held_by_boss = Micros::new(9_000_000_000).unwrap();
-    ledger::fund(&steward, &uid("boss").to_string(), held_by_boss, "")
+    ledger::fund(&steward, &uid("boss").to_string(), held_by_boss, "", None)
         .await
         .unwrap();
     let config = Config {

@@ -16,7 +16,7 @@ use crate::common::audit::request;
 pub async fn funded(pool: PgPool) -> Books {
     let books = org(pool).await;
     ledger::set_cap(&books.steward, micros(100)).await.unwrap();
-    ledger::fund(&books.steward, &text("boss"), micros(100), "")
+    ledger::fund(&books.steward, &text("boss"), micros(100), "", None)
         .await
         .unwrap();
     books

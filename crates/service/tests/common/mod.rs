@@ -142,7 +142,7 @@ impl World {
             world.join(parent, agent).await;
         }
         let micros = |amount| Micros::new(amount).unwrap();
-        ledger::fund(&world.steward, &text("boss"), micros(10_000), "month")
+        ledger::fund(&world.steward, &text("boss"), micros(10_000), "month", None)
             .await
             .unwrap();
         for (parent, child, amount) in [
@@ -155,6 +155,7 @@ impl World {
                 &text(child),
                 micros(amount),
                 "budget",
+                None,
             )
             .await
             .unwrap();

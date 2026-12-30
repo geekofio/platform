@@ -82,20 +82,20 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 32] {
         .await
         .unwrap();
     check_in(pool, DAY).await;
-    ledger::fund(pool, "root", micros(100), "month")
+    ledger::fund(pool, "root", micros(100), "month", None)
         .await
         .unwrap();
     ledger::set_cap(pool, micros(100)).await.unwrap();
-    ledger::delegate(pool, "root", "a", micros(10), "task")
+    ledger::delegate(pool, "root", "a", micros(10), "task", None)
         .await
         .unwrap();
-    ledger::give_back(pool, "a", "root", micros(1), "unused")
+    ledger::give_back(pool, "a", "root", micros(1), "unused", None)
         .await
         .unwrap();
     ledger::record_cost(pool, "a", micros(2), "model")
         .await
         .unwrap();
-    ledger::record_simulated_pay(pool, "a", micros(3), "pay")
+    ledger::record_simulated_pay(pool, "a", micros(3), "pay", None)
         .await
         .unwrap();
     let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());
@@ -192,16 +192,16 @@ async fn write_together(pool: &PgPool) -> [&'static str; 15] {
     ledger::record_cost_in(&mut open, "a", micros(1), "model")
         .await
         .unwrap();
-    ledger::fund_in(&mut open, "root", micros(1), "more")
+    ledger::fund_in(&mut open, "root", micros(1), "more", None)
         .await
         .unwrap();
-    ledger::delegate_in(&mut open, "root", "a", micros(2), "task")
+    ledger::delegate_in(&mut open, "root", "a", micros(2), "task", None)
         .await
         .unwrap();
-    ledger::give_back_in(&mut open, "a", "root", micros(1), "unused")
+    ledger::give_back_in(&mut open, "a", "root", micros(1), "unused", None)
         .await
         .unwrap();
-    ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay")
+    ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay", None)
         .await
         .unwrap();
     approval::request_in(&mut open, &action.proposal(), DAY)

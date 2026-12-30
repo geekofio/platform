@@ -29,7 +29,7 @@ const FEBRUARY: u64 = JANUARY + 31 * 24 * 60 * 60;
 async fn january(pool: PgPool) -> Books {
     let books = tree(pool).await;
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, micros(1000), "")
+        ledger::fund(&books.steward, agent, micros(1000), "", None)
             .await
             .unwrap();
     }

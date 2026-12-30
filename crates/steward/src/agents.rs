@@ -214,7 +214,7 @@ pub(crate) async fn fund(
     say!(out, "balance before: {}", money(before));
     confirmed(funding.yes)?;
     out.sending();
-    ledger::fund(pool, &agent, amount, &funding.memo)
+    ledger::fund(pool, &agent, amount, &funding.memo, None)
         .await
         .map_err(unsure)?;
     out.written();

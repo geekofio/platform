@@ -65,15 +65,29 @@ pub async fn prepare(owner: &PgPool) {
     }
     ledger::set_cap(owner, micros(PLENTY)).await.unwrap();
     let text = |name| uid(name).to_string();
-    ledger::fund(owner, &text("boss"), micros(3 * PLENTY), "")
+    ledger::fund(owner, &text("boss"), micros(3 * PLENTY), "", None)
         .await
         .unwrap();
-    ledger::delegate(owner, &text("boss"), &text("lead"), micros(2 * PLENTY), "")
-        .await
-        .unwrap();
-    ledger::delegate(owner, &text("lead"), &text("worker"), micros(PLENTY), "")
-        .await
-        .unwrap();
+    ledger::delegate(
+        owner,
+        &text("boss"),
+        &text("lead"),
+        micros(2 * PLENTY),
+        "",
+        None,
+    )
+    .await
+    .unwrap();
+    ledger::delegate(
+        owner,
+        &text("lead"),
+        &text("worker"),
+        micros(PLENTY),
+        "",
+        None,
+    )
+    .await
+    .unwrap();
     lease::check_in(owner, DAY).await.unwrap();
 }
 
@@ -164,7 +178,7 @@ pub async fn brief(pool: &PgPool) {
         .unwrap();
     agents::activate(pool, &brief).await.unwrap();
     let (from, to) = (boss.to_string(), brief.to_string());
-    ledger::delegate(pool, &from, &to, micros(PLENTY), "")
+    ledger::delegate(pool, &from, &to, micros(PLENTY), "", None)
         .await
         .unwrap();
 }

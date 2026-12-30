@@ -33,7 +33,7 @@ async fn the_gateway_cannot_mint(pool: PgPool) {
     let before = budgets(&books.owner).await;
 
     denied(gateway, insert("fund", "funding", "root", "1")).await;
-    let fund = ledger::fund(gateway, "root", micros(1), "").await;
+    let fund = ledger::fund(gateway, "root", micros(1), "", None).await;
     assert!(
         matches!(&fund, Err(LedgerError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
         "{fund:?}"
