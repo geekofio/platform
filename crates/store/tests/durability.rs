@@ -78,7 +78,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 34] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 36] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -115,7 +115,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 34] {
     answer(pool, id, true).await;
     let outcome = claim(pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
-    let id = stop::stop(pool, None).await.unwrap();
+    let id = stop::stop(pool, Some("drill")).await.unwrap().id;
     stop::resume(pool, id, "drill").await.unwrap();
     run(pool, "set role geekofio_steward").await;
     let confirmed = Confirmations {
@@ -167,7 +167,9 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 34] {
         "approval_request",
         "approval_decision",
         "approval_use",
+        "kept_text",
         "steward_stop",
+        "kept_text",
         "steward_resume",
         "pilot_end",
         "audit_entry",

@@ -71,7 +71,7 @@ async fn a_stop_and_a_resume_do_not_move_it(pool: PgPool) {
     check_in(&pool, DAY).await;
     let held = last(&pool).await;
 
-    let second = stop::stop(&pool, None).await.unwrap();
+    let second = stop::stop(&pool, None).await.unwrap().id;
     assert_eq!(last(&pool).await, held);
     stop::resume(&pool, second, "reviewed").await.unwrap();
 

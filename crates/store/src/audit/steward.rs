@@ -9,6 +9,7 @@ use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::PgConnection;
 
 use crate::StoreError;
+use crate::text::Fingerprint;
 use crate::time::from_micros;
 
 // Every act of the steward's the log has no entry for: the stops and resumes in the order they
@@ -18,10 +19,10 @@ const UNLOGGED: &str = r#"
     select act.kind, act.stop_id,
            (pg_catalog.extract('epoch', act.at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as at_micros,
-           act.words, act.sound
+           act.fingerprint, act.sound
       from (
           select 'stop'::pg_catalog.text as kind, s.id as stop_id, s.stopped_at as at,
-                 s.note as words, true as sound
+                 s.fingerprint, true as sound
             from geekofio.steward_stop s
            where not exists (
                      select from geekofio.audit_entry e
@@ -30,7 +31,7 @@ const UNLOGGED: &str = r#"
                             ('Geekofio::Stop::"' operator(pg_catalog.||)
                              s.id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
-          select 'resume'::pg_catalog.text, r.stop_id, r.resumed_at, r.reason, true
+          select 'resume'::pg_catalog.text, r.stop_id, r.resumed_at, r.fingerprint, true
             from geekofio.steward_resume r
            where not exists (
                      select from geekofio.audit_entry e
@@ -40,7 +41,7 @@ const UNLOGGED: &str = r#"
                              r.stop_id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
           select 'pilotEnd'::pg_catalog.text, null::pg_catalog.int8, p.ended_at,
-                 null::pg_catalog.text,
+                 null::pg_catalog.bytea,
                  p.legal_entity_exists and p.insured and p.may_lawfully_employ
                      and p.results_published
             from geekofio.pilot_end p
@@ -58,7 +59,7 @@ pub(super) struct Act {
     kind: String,
     stop_id: Option<i64>,
     at_micros: i64,
-    words: Option<String>,
+    fingerprint: Option<Vec<u8>>,
     sound: Option<bool>,
 }
 
@@ -69,7 +70,8 @@ pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>,
 }
 
 impl Act {
-    /// The entry that records this act: no agent's chain, `allow`, and the steward's words.
+    /// The entry that records this act: no agent's chain, `allow`, and the fingerprint of the
+    /// steward's words, never the words.
     pub(super) fn entry(
         self,
         previous: Option<&Entry>,
@@ -83,16 +85,16 @@ impl Act {
             let id = id.ok_or_else(|| self.unreadable("resource"))?;
             Ok::<_, StoreError>(format!(r#"Geekofio::Stop::"{id}""#))
         };
-        let (action, resource, words) = match self.kind.as_str() {
+        let (action, resource, name) = match self.kind.as_str() {
             "stop" => (
                 r#"Geekofio::Action::"stopSystem""#,
                 stop(self.stop_id)?,
-                "note",
+                "noteFingerprint",
             ),
             "resume" => (
                 r#"Geekofio::Action::"resumeSystem""#,
                 stop(self.stop_id)?,
-                "reason",
+                "reasonFingerprint",
             ),
             "pilotEnd" => {
                 // The reader rejects a time it cannot hold.
@@ -111,9 +113,11 @@ impl Act {
             "atMicros".to_owned(),
             RestrictedExpression::new_long(self.at_micros),
         )];
-        if let Some(text) = &self.words {
-            let text = RestrictedExpression::new_string(text.clone());
-            record.push((words.to_owned(), text));
+        if let Some(bytes) = &self.fingerprint {
+            let bytes = bytes.as_slice().try_into();
+            let fingerprint = Fingerprint(bytes.map_err(|_| self.unreadable("fingerprint"))?);
+            let value = RestrictedExpression::new_string(fingerprint.to_string());
+            record.push((name.to_owned(), value));
         }
         let context = Context::from_pairs(record).map_err(|_| self.unreadable("context"))?;
         let entities = Entities::empty();

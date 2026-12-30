@@ -16,10 +16,10 @@ use geekofio_store::{StoreError, stop, transaction};
 use sqlx::{AssertSqlSafe, PgPool};
 
 const PERMISSION_DENIED: &str = "42501";
-const STOP: &str = "insert into geekofio.steward_stop (note) values (null)";
+const STOP: &str = "insert into geekofio.steward_stop default values";
 
 async fn halt(pool: &PgPool) -> stop::StopId {
-    stop::stop(pool, None).await.unwrap()
+    stop::stop(pool, None).await.unwrap().id
 }
 
 /// Ends the latest stop and renews the lease, as the steward does after a review.
