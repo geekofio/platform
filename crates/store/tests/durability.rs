@@ -17,10 +17,10 @@ use geekofio_audit::Outcome;
 use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::reservation::{self, Charge, Token};
-use geekofio_store::{agents, audit, ledger, stop, transaction};
+use geekofio_store::{agents, audit, ledger, stop, text, transaction};
 use sqlx::PgPool;
 
-/// Records the setting each insert commits under.
+/// Records the setting each write commits under.
 const WATCH: &str = "
     create table public.seen (id serial, name text, setting text, source text, level text);
     grant insert on public.seen to public;
@@ -68,12 +68,16 @@ const WATCH: &str = "
     create trigger note after insert on geekofio.model_excess
       for each row execute function public.note();
     create trigger note after insert on geekofio.model_close
+      for each row execute function public.note();
+    create trigger note after insert or delete on geekofio.kept_text
       for each row execute function public.note()
 ";
 
-/// Every write the store makes, and the table each inserts into. The ledger's agents, `root` and `a`,
+/// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 30] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 32] {
+    let (kept, _) = text::keep(pool, "x").await.unwrap();
+    assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
         .await
         .unwrap();
@@ -132,6 +136,8 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 30] {
     backdate(pool, dead.0, reservation::MIN_CLOSE_AGE * 2).await;
     reservation::close(pool, dead, "drill").await.unwrap();
     [
+        "kept_text",
+        "kept_text",
         "action",
         "steward_check_in",
         "ledger_transaction",
@@ -169,7 +175,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 30] {
 
 /// The writes one caller's transaction can hold, after `write_everything`, and the tables they
 /// insert into.
-async fn write_together(pool: &PgPool) -> [&'static str; 14] {
+async fn write_together(pool: &PgPool) -> [&'static str; 15] {
     let (boss, held, expires) = (uid("boss"), uid("held"), tomorrow());
     agents::propose_subordinate(pool, &boss, &held, expires - Duration::from_secs(60))
         .await
@@ -206,6 +212,7 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
     audit::append_in(&mut open, &request, &Outcome::Done)
         .await
         .unwrap();
+    text::keep_in(&mut open, "y").await.unwrap();
     open.commit().await.unwrap();
     [
         "ledger_account",
@@ -222,6 +229,7 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
         "ledger_transaction",
         "approval_request",
         "audit_entry",
+        "kept_text",
     ]
 }
 

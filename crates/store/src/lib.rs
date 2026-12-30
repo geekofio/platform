@@ -26,6 +26,7 @@ pub mod ledger;
 mod migration;
 pub mod reservation;
 pub mod stop;
+pub mod text;
 mod time;
 
 pub use durable::{Transaction, transaction};

@@ -159,6 +159,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "INSERT", "approval_request.resource"),
             grant("geekofio_gateway", "INSERT", "approval_use.request_id"),
             grant("geekofio_gateway", "INSERT", "audit_entry.*"),
+            grant("geekofio_gateway", "INSERT", "kept_text.body"),
             grant("geekofio_gateway", "INSERT", "ledger_transaction.action_id"),
             grant(
                 "geekofio_gateway",
@@ -261,6 +262,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "approval_request.*"),
             grant("geekofio_gateway", "SELECT", "approval_use.*"),
             grant("geekofio_gateway", "SELECT", "audit_entry.*"),
+            grant("geekofio_gateway", "SELECT", "kept_text.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
             grant("geekofio_gateway", "SELECT", "model_excess.*"),
@@ -272,6 +274,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "steward_resume.*"),
             grant("geekofio_gateway", "SELECT", "steward_stop.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
+            grant("geekofio_steward", "DELETE", "kept_text.*"),
             grant("geekofio_steward", "INSERT", "action.caller"),
             grant("geekofio_steward", "INSERT", "action.key"),
             grant("geekofio_steward", "INSERT", "action.request_digest"),
@@ -281,6 +284,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "INSERT", "approval_decision.approved"),
             grant("geekofio_steward", "INSERT", "approval_decision.digest"),
             grant("geekofio_steward", "INSERT", "approval_decision.request_id"),
+            grant("geekofio_steward", "INSERT", "kept_text.body"),
             grant("geekofio_steward", "INSERT", "ledger_transaction.action_id"),
             grant(
                 "geekofio_steward",
@@ -317,6 +321,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "approval_request.*"),
             grant("geekofio_steward", "SELECT", "approval_use.*"),
             grant("geekofio_steward", "SELECT", "audit_entry.*"),
+            grant("geekofio_steward", "SELECT", "kept_text.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
             grant("geekofio_steward", "SELECT", "model_close.*"),
@@ -472,6 +477,8 @@ async fn the_auditor_can_read_the_log_the_stops_and_the_closes_and_nothing_else(
         "action_held",
         "action_allowed",
         "action_end",
+        "kept_text",
+        "kept_text_id_seq",
     ] {
         let table = format!("geekofio.{table}");
         assert!(others.iter().any(|(name, _)| *name == table), "{table}");

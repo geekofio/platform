@@ -26,6 +26,7 @@ use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::stop;
+use geekofio_store::text;
 use geekofio_store::transaction;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -171,6 +172,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_stop(&gateway, &steward, &auditor).await;
     use_transaction(&gateway, &steward).await;
     use_actions(&gateway, &steward).await;
+    use_text(&gateway, &steward).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -300,6 +302,18 @@ async fn use_actions(gateway: &PgPool, steward: &PgPool) {
     let other = action::begin(steward, Caller::Steward, &key, &[2; 32]).await;
     assert!(matches!(other, Err(ActionError::Conflict)), "{other:?}");
     assert_eq!(action::state(gateway, id).await.unwrap(), State::Begun);
+}
+
+/// A text kept by each role, read, matched and deleted.
+async fn use_text(gateway: &PgPool, steward: &PgPool) {
+    let (id, _) = text::keep(gateway, "x").await.unwrap();
+    let mut open = transaction(steward).await.unwrap();
+    let (note, _) = text::keep_in(&mut open, "y").await.unwrap();
+    open.commit().await.unwrap();
+    assert_eq!(text::matches(gateway, id, "x").await.unwrap(), Some(true));
+    assert_eq!(text::read(gateway, note).await.unwrap(), None);
+    assert!(text::delete(steward, id).await.unwrap());
+    assert!(text::delete(steward, note).await.unwrap());
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {
