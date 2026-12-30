@@ -1,7 +1,10 @@
 //! Text that can be deleted, for what the audit log must not hold, charter 3.7.
 //!
-//! The log may keep a [`Fingerprint`]. Its key is deleted with the text, so that afterwards the
-//! fingerprint does not confirm a guess at what was written.
+//! The log may keep a [`Fingerprint`]. It confirms no guess at what was written once no copy of
+//! its key remains. [`delete`] removes the row, but the database's write-ahead log, backups,
+//! replicas and dead rows keep the key and the body for a time. The body travels as a bound
+//! parameter, which a server that logs statement parameters writes to its log, so the deployment
+//! must not log parameters for the statements on `geekofio.kept_text`.
 
 use std::fmt;
 
@@ -66,6 +69,10 @@ pub async fn keep(pool: &PgPool, body: &str) -> Result<(TextId, Fingerprint), Te
 }
 
 /// [`keep`] inside the caller's transaction.
+///
+/// The row's `by_steward` column reflects the role that inserts, and it hides the row from the
+/// gateway. A writer that runs as the table's owner or inside a definer function sets the column
+/// explicitly.
 pub async fn keep_in(
     transaction: &mut Transaction,
     body: &str,

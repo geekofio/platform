@@ -157,6 +157,48 @@ async fn a_key_is_at_least_16_bytes(pool: PgPool) {
     assert_eq!(rows(&pool).await, 1);
 }
 
+// Every default that draws a different key each time passes the other tests, a guessable one too.
+#[sqlx::test(migrations = false)]
+async fn a_key_is_two_random_uuids(pool: PgPool) {
+    migrate(&pool).await;
+
+    let default: String = sqlx::query_scalar(
+        "select pg_get_expr(d.adbin, d.adrelid)
+           from pg_attrdef d
+           join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+          where d.adrelid = 'geekofio.kept_text'::regclass and a.attname = 'key'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        default,
+        "(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn analyze_keeps_no_sample_of_a_key_or_a_body(pool: PgPool) {
+    let (gateway, _) = roles(&pool).await;
+    for body in ["one", "two"] {
+        text::keep(&gateway, body).await.unwrap();
+    }
+    run(&pool, "analyze geekofio.kept_text").await;
+
+    let sampled: Vec<String> = sqlx::query_scalar(
+        "select attname::text from pg_stats
+          where schemaname = 'geekofio' and tablename = 'kept_text'
+          order by 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    // The other columns show that `analyze` ran.
+    assert_eq!(sampled, ["by_steward", "id", "written_at"]);
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_body_is_at_most_4096_bytes(pool: PgPool) {
     let (gateway, _) = roles(&pool).await;

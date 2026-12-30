@@ -1,8 +1,11 @@
 -- This runs on the migrator's search path, so every name and operator here is schema-qualified.
 
 -- Text that must be deletable, so it stays out of the audit log. The log may keep the HMAC-SHA-256
--- of a body under its row's key. The key goes with the row, and without it that fingerprint does
--- not confirm a guess at the body. No column holds the body's length.
+-- of a body under its row's key. That fingerprint confirms no guess at the body once no copy of
+-- the key remains. After a delete, the write-ahead log, backups, replicas and dead rows keep the
+-- key and the body for a time. The body travels as a bound parameter, which a server that logs
+-- statement parameters writes to its log, so the deployment must not log parameters for this
+-- table's statements. No column holds the body's length.
 create table geekofio.kept_text (
     id pg_catalog.int8
         generated always as identity (increment by 1 cache 1 no cycle) primary key,
@@ -20,6 +23,11 @@ create table geekofio.kept_text (
     constraint kept_text_body_size
         check (pg_catalog.octet_length(body) operator(pg_catalog.<=) 4096)
 );
+
+-- `analyze` would copy sampled keys and bodies into `pg_statistic`, where they outlast a delete.
+alter table geekofio.kept_text
+    alter column key set statistics 0,
+    alter column body set statistics 0;
 
 alter table geekofio.kept_text enable row level security;
 
