@@ -185,7 +185,7 @@
       "does": [
         "The ledger can take a subordinate's budget out of its parent's balance and refuses to overdraw it, but so far only tests move one.",
         "A subordinate is permitted only what every agent above it is also permitted.",
-        "The steward sets a monthly cap, and the database refuses a new cost or a new amount set aside that would pass it, or any cost while no cap is set.",
+        "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
       ],
       "cases": [
@@ -217,7 +217,7 @@
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "The gateway permits a budget for a subordinate but moves no money, so the gateway and the ledger are not yet connected.",
-        "A model reply that costs more than was set aside is charged in full, so a month can end above the cap."
+        "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap."
       ]
     },
     {
