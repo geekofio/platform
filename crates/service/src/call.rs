@@ -128,6 +128,11 @@ impl Call {
         }
     }
 
+    /// The identifier as the caller gave it.
+    pub(crate) fn identifier(&self) -> &str {
+        self.names().2
+    }
+
     /// The schema's name for the resource's type.
     #[must_use]
     pub fn resource_type(&self) -> &'static str {

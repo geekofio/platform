@@ -10,10 +10,11 @@ use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
+use crate::act::Running;
 use crate::call::check_length;
 use crate::error::registry;
 use crate::flag::flagged;
-use crate::logged::{Logged, Subject, approval_named};
+use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
 use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError};
 
@@ -29,7 +30,9 @@ pub struct Config {
 pub struct Gateway {
     engine: Engine,
     pub(crate) pool: PgPool,
-    config: Config,
+    pub(crate) config: Config,
+    /// The keys being acted on now.
+    pub(crate) running: Running,
 }
 
 impl Gateway {
@@ -39,6 +42,7 @@ impl Gateway {
             engine,
             pool,
             config,
+            running: Running::default(),
         }
     }
 
@@ -213,14 +217,46 @@ impl Gateway {
         }
     }
 
-    /// Reads the records, asks the engine and appends its answer to the log. A refusal
-    /// met on the way is logged the same way.
-    async fn decide(
+    /// Judges the call and appends the answer to the log. A refusal met on the way is logged
+    /// the same way.
+    pub(crate) async fn decide(
         &self,
         agent: &EntityUid,
         call: &Call,
         stage: Stage,
     ) -> Result<Logged, ServiceError> {
+        let Judged {
+            subject,
+            mut record,
+            registered,
+            decision,
+        } = self.judge(agent, call, stage).await?;
+        let decision = match (stage, decision) {
+            // Logged as `allow`, it would stand for a permit that no claim gives.
+            (Stage::Claim(id), Decision::Allow) => {
+                record.push(approval_named(id));
+                let why = "the call needs no approval".to_owned();
+                Decision::Deny(DenyReason::Unclaimed { request: id.0, why })
+            }
+            (_, decision) => decision,
+        };
+        match subject.append(&self.pool, &record, &decision).await {
+            Ok(entry) => Ok(Logged::new(subject, record, registered, entry, decision)?),
+            Err(error) => {
+                // The log's error is the one to report.
+                let _ = self.withdraw(registered.as_ref()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Reads the records and asks the engine. The one write is a proposed subordinate.
+    pub(crate) async fn judge(
+        &self,
+        agent: &EntityUid,
+        call: &Call,
+        stage: Stage,
+    ) -> Result<Judged, ServiceError> {
         let records = Records {
             pool: &self.pool,
             approval_threshold_micros: self.config.approval_threshold_micros,
@@ -262,30 +298,12 @@ impl Gateway {
             }
             Err(reason) => Decision::Deny(*reason),
         };
-        let decision = flagged(agent, call, decision);
-        let decision = match (stage, decision) {
-            // Logged as `allow`, it would stand for a permit that no claim gives.
-            (Stage::Claim(id), Decision::Allow) => {
-                draft.record.push(approval_named(id));
-                let why = "the call needs no approval".to_owned();
-                Decision::Deny(DenyReason::Unclaimed { request: id.0, why })
-            }
-            (_, decision) => decision,
-        };
-        match subject.append(&self.pool, &draft.record, &decision).await {
-            Ok(entry) => Ok(Logged::new(
-                subject,
-                draft.record,
-                draft.registered,
-                entry,
-                decision,
-            )?),
-            Err(error) => {
-                // The log's error is the one to report.
-                let _ = self.withdraw(draft.registered.as_ref()).await;
-                Err(error)
-            }
-        }
+        Ok(Judged {
+            decision: flagged(agent, call, decision),
+            subject,
+            record: draft.record,
+            registered: draft.registered,
+        })
     }
 
     /// The chain to log when no chain may act: the registry's line, or else the agent the

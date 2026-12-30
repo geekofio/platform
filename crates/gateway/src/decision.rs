@@ -97,9 +97,13 @@ pub enum DenyReason {
     LedgerUnreadable {
         message: String,
     },
-    /// The proposed subordinate is not the acting agent's own.
-    ForeignProposal {
+    /// The subordinate is not the acting agent's own child.
+    ForeignSubordinate {
         agent: String,
+    },
+    /// The gateway cannot carry out this action, so it does not permit it to be asked for that.
+    NoExecutor {
+        action: String,
     },
     /// A subordinate's budget is more than its parent holds.
     OverBudget {

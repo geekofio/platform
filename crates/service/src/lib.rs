@@ -1,8 +1,10 @@
-//! The gateway's decision pipeline. Every call an agent makes is decided, logged, and then
-//! permitted, held for the steward or refused. Nothing is carried out here.
+//! The gateway's decision pipeline. Every call an agent makes is decided and logged.
+//! [`Gateway::act`] then carries it out, holds it for the steward or refuses it, under the
+//! caller's key. It carries out the three subordinate actions.
 //!
-//! The caller vouches for who the acting agent is. Code that carries an action out must take
-//! a [`Permit`] by value, and only [`Gateway::call`] and [`Gateway::claim`] make one.
+//! The caller vouches for who the acting agent is. [`Gateway::call`] and [`Gateway::claim`]
+//! permit and carry nothing out. Code of theirs that does must take a [`Permit`] by value,
+//! and only they make one.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -18,7 +20,9 @@
     )
 )]
 
+mod act;
 mod call;
+mod effect;
 mod error;
 mod flag;
 mod gateway;
@@ -27,7 +31,10 @@ mod outcome;
 mod recheck;
 mod request;
 
+pub use act::Acted;
 pub use call::{Call, MAX_AGENT_UID_CHARS, MAX_ID_BYTES, Tier};
+pub use effect::EffectError;
 pub use error::ServiceError;
 pub use gateway::{Config, Gateway};
+pub use geekofio_store::action::Key;
 pub use outcome::{ApprovalRefusal, Outcome, Permit, Refusal};

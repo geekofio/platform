@@ -199,11 +199,7 @@ const DIGEST_DOMAIN: &[u8] = b"geekofio.action.request.v1\0";
 /// The `request_digest` of a request: SHA-256 of `encode_request`, under its own domain, with
 /// no chain. `resource` is the identifier as the caller gave it, and `parameters` what else the
 /// caller supplied.
-pub fn digest(
-    action: &str,
-    resource: &str,
-    parameters: &Context,
-) -> Result<[u8; 32], StoreError> {
+pub fn digest(action: &str, resource: &str, parameters: &Context) -> Result<[u8; 32], StoreError> {
     let parameters = record_context(parameters)?;
     let bytes = encode_request(DIGEST_DOMAIN, &[], action, resource, &parameters);
     Ok(Sha256::digest(bytes).into())

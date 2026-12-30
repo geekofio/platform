@@ -60,8 +60,13 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
             "what happened",
         ),
         (
-            DenyReason::ForeignProposal { agent: text() },
-            ReasonCode::ForeignProposal,
+            DenyReason::ForeignSubordinate { agent: text() },
+            ReasonCode::ForeignSubordinate,
+            "what happened",
+        ),
+        (
+            DenyReason::NoExecutor { action: text() },
+            ReasonCode::NoExecutor,
             "what happened",
         ),
         (

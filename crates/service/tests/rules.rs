@@ -57,7 +57,8 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     let filed = world.pending().await;
     assert_eq!(
         filed.last().unwrap().context,
-        "{\"aboveApprovalBudget\": true, \"amountMicros\": 3000, \"withinParentBudget\": true}"
+        "{\"aboveApprovalBudget\": true, \"actorIsParent\": true, \"amountMicros\": 3000, \
+         \"withinParentBudget\": true}"
     );
 
     let over = world.call("lead", fund("worker", LEAD_HOLDS + 1)).await;
@@ -138,15 +139,18 @@ async fn an_amount_under_one_millionth_is_refused_before_anything_is_registered(
 #[sqlx::test(migrations = false)]
 async fn an_agent_acts_on_its_own_subordinates_only(pool: PgPool) {
     let world = World::new(pool).await;
-    for (agent, call, first_refused) in [
+    for (agent, call, target) in [
         ("worker", retire("lead"), "lead"),
         ("lead", retire("lead"), "lead"),
         ("boss", retire("boss"), "boss"),
-        ("peer", retire("worker"), "peer"),
-        ("peer", fund("worker", 1), "peer"),
+        ("peer", retire("worker"), "worker"),
+        ("peer", fund("worker", 1), "worker"),
         ("worker", fund("worker", 1), "worker"),
         ("worker", fund("lead", 1), "lead"),
-        ("lead", retire("peer"), "lead"),
+        ("lead", retire("peer"), "peer"),
+        // A grandchild is below the agent and is not its own.
+        ("boss", retire("worker"), "worker"),
+        ("boss", fund("worker", 1), "worker"),
     ] {
         if agent == "peer" && matches!(call, Call::FundSubordinate { .. }) {
             // With money of its own, so that only the parentage refuses.
@@ -163,11 +167,19 @@ async fn an_agent_acts_on_its_own_subordinates_only(pool: PgPool) {
             .unwrap();
         }
         let reason = denied(world.call(agent, call.clone()).await);
-        assert_eq!(reason, not_permitted(first_refused), "{agent}: {call:?}");
+        let refused = DenyReason::ForeignSubordinate {
+            agent: text(target),
+        };
+        assert_eq!(reason, refused, "{agent}: {call:?}");
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("foreign_subordinate"));
+        assert!(row.context.contains(r#"["actorIsParent","bool",false]"#));
     }
     allowed(world.call("lead", retire("worker")).await);
-    allowed(world.call("boss", retire("worker")).await);
+    allowed(world.call("boss", retire("lead")).await);
     allowed(world.call("lead", fund("worker", 1)).await);
+    let row = world.last().await;
+    assert!(row.context.contains(r#"["actorIsParent","bool",true]"#));
     world.finish().await;
 }
 
