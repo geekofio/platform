@@ -9,6 +9,7 @@ publish = false
 geekofio-audit = { path = "../audit", version = "0.1.0" }
 geekofio-gateway = { path = "../gateway", version = "0.1.0" }
 geekofio-timing = { path = "../timing", version = "0.1.0" }
+hmac = "0.13"
 serde = "1"
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false }

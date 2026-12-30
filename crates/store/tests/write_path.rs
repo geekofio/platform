@@ -225,6 +225,7 @@ fn every_write_goes_through_durable() {
         "ledger.rs",
         "reservation.rs",
         "stop.rs",
+        "text.rs",
     ] {
         assert!(checked.iter().any(|one| one == name), "{name} was not read");
     }

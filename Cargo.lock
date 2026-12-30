@@ -1327,6 +1327,7 @@ dependencies = [
  "geekofio-audit",
  "geekofio-gateway",
  "geekofio-timing",
+ "hmac",
  "serde",
  "serde_json",
  "sha2",
