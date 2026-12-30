@@ -172,7 +172,7 @@
         "The steward's decisions, funding, spending caps, new top-level agents and closes of dead reservations get no log entry of their own.",
         "Nothing keeps a fingerprint of the log outside the system by itself, because nothing runs the code that would store it.",
         "Nothing keeps personal data out of the log, since resource names and the steward's notes on stops are free text.",
-        "There is no separate store for personal data and no way to delete it on request.",
+        "There is a store for text that can be deleted, but nothing uses it yet, so there is still no way to delete personal data on request.",
         "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again.",
         "There is no public record yet.",
         "A person cannot yet see what is held about them."
