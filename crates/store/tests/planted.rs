@@ -310,6 +310,11 @@ async fn use_actions(gateway: &PgPool, steward: &PgPool) {
         let funded = ledger::fund(steward, &payee, micros(1), "", Some(id)).await;
         assert_eq!(funded.unwrap(), expected);
     }
+    // The same movement, looked up under the action's lock.
+    let mut open = transaction(steward).await.unwrap();
+    let funded = ledger::fund_in(&mut open, &payee, micros(1), "", Some(id)).await;
+    assert_eq!(funded.unwrap(), Written::Before);
+    open.commit().await.unwrap();
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {
@@ -356,7 +361,7 @@ async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
         .unwrap();
     let (top_text, under_text) = (agent::text("top"), agent::text("under"));
     let mut open = transaction(steward).await.unwrap();
-    ledger::fund_in(&mut open, &top_text, micros(20), "")
+    ledger::fund_in(&mut open, &top_text, micros(20), "", None)
         .await
         .unwrap();
     open.commit().await.unwrap();
@@ -380,13 +385,13 @@ async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
     ledger::record_cost_in(&mut open, &top_text, micros(1), "")
         .await
         .unwrap();
-    ledger::delegate_in(&mut open, &top_text, &under_text, micros(10), "")
+    ledger::delegate_in(&mut open, &top_text, &under_text, micros(10), "", None)
         .await
         .unwrap();
-    ledger::record_simulated_pay_in(&mut open, &under_text, micros(1), "")
+    ledger::record_simulated_pay_in(&mut open, &under_text, micros(1), "", None)
         .await
         .unwrap();
-    ledger::give_back_in(&mut open, &under_text, &top_text, micros(8), "")
+    ledger::give_back_in(&mut open, &under_text, &top_text, micros(8), "", None)
         .await
         .unwrap();
     approval::request_in(&mut open, &action.proposal(), DAY)

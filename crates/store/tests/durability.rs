@@ -175,16 +175,16 @@ async fn write_together(pool: &PgPool) -> [&'static str; 14] {
     ledger::record_cost_in(&mut open, "a", micros(1), "model")
         .await
         .unwrap();
-    ledger::fund_in(&mut open, "root", micros(1), "more")
+    ledger::fund_in(&mut open, "root", micros(1), "more", None)
         .await
         .unwrap();
-    ledger::delegate_in(&mut open, "root", "a", micros(2), "task")
+    ledger::delegate_in(&mut open, "root", "a", micros(2), "task", None)
         .await
         .unwrap();
-    ledger::give_back_in(&mut open, "a", "root", micros(1), "unused")
+    ledger::give_back_in(&mut open, "a", "root", micros(1), "unused", None)
         .await
         .unwrap();
-    ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay")
+    ledger::record_simulated_pay_in(&mut open, "a", micros(1), "pay", None)
         .await
         .unwrap();
     approval::request_in(&mut open, &action.proposal(), DAY)

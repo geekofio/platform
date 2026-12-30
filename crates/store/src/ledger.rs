@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
-use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 
 use crate::action::ActionId;
 use crate::{Transaction, durable, time};
@@ -121,6 +121,12 @@ const WRITTEN: &str = "
      where m.action_id operator(pg_catalog.=) $7
        and f.kind operator(pg_catalog.=) $1
        and ($2::pg_catalog.text is null or f.agent_uid operator(pg_catalog.=) $2)
+";
+
+// Held by a caller's transaction from its look for an action's movement to its commit.
+const ACTION_LOCK: &str = "
+    select pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('geekofio.action', $1))
 ";
 
 // Open reservations count as spent, here and in `SPENDING`.
@@ -249,8 +255,8 @@ pub async fn record_cost(
     memo: &str,
 ) -> Result<(), LedgerError> {
     let from = Account::Agent(agent);
-    let query = transfer("cost", from, Account::Cost, amount, memo);
-    write_or_give_up(pool, query).await
+    let movement = transfer("cost", from, Account::Cost, amount, memo);
+    write_or_give_up(pool, movement.insert()).await
 }
 
 /// Records simulated pay out of an agent's budget. It is never revenue.
@@ -273,14 +279,27 @@ pub async fn record_simulated_pay(
 }
 
 /// [`fund`] inside `transaction`.
+///
+/// Here and in [`delegate_in`], [`give_back_in`] and [`record_simulated_pay_in`], an `action`
+/// is looked up before anything is inserted: a second insert under one action fails in the
+/// database, and that would leave the whole transaction failed. A lock on the action, held to
+/// the commit, makes a second transaction wait and then find what the first wrote.
 pub async fn fund_in(
     transaction: &mut Transaction,
     agent: &str,
     amount: Micros,
     memo: &str,
-) -> Result<(), LedgerError> {
-    let (from, to) = (Account::Funding, Account::Agent(agent));
-    add(transaction, transfer("fund", from, to, amount, memo)).await
+    action: Option<ActionId>,
+) -> Result<Written, LedgerError> {
+    let movement = Transfer {
+        kind: "fund",
+        from: Account::Funding,
+        to: Account::Agent(agent),
+        amount,
+        memo,
+        action,
+    };
+    add(transaction, movement).await
 }
 
 /// [`delegate`] inside `transaction`, but with one try: while another session writes the agent
@@ -291,9 +310,17 @@ pub async fn delegate_in(
     child: &str,
     amount: Micros,
     memo: &str,
-) -> Result<(), LedgerError> {
-    let (from, to) = (Account::Agent(parent), Account::Agent(child));
-    add(transaction, transfer("delegate", from, to, amount, memo)).await
+    action: Option<ActionId>,
+) -> Result<Written, LedgerError> {
+    let movement = Transfer {
+        kind: "delegate",
+        from: Account::Agent(parent),
+        to: Account::Agent(child),
+        amount,
+        memo,
+        action,
+    };
+    add(transaction, movement).await
 }
 
 /// [`give_back`] inside `transaction`.
@@ -307,9 +334,17 @@ pub async fn give_back_in(
     parent: &str,
     amount: Micros,
     memo: &str,
-) -> Result<(), LedgerError> {
-    let (from, to) = (Account::Agent(child), Account::Agent(parent));
-    add(transaction, transfer("return", from, to, amount, memo)).await
+    action: Option<ActionId>,
+) -> Result<Written, LedgerError> {
+    let movement = Transfer {
+        kind: "return",
+        from: Account::Agent(child),
+        to: Account::Agent(parent),
+        amount,
+        memo,
+        action,
+    };
+    add(transaction, movement).await
 }
 
 /// [`record_cost`] inside `transaction`.
@@ -320,7 +355,8 @@ pub async fn record_cost_in(
     memo: &str,
 ) -> Result<(), LedgerError> {
     let (from, to) = (Account::Agent(agent), Account::Cost);
-    add(transaction, transfer("cost", from, to, amount, memo)).await
+    let movement = transfer("cost", from, to, amount, memo);
+    add(transaction, movement).await.map(drop)
 }
 
 /// [`record_simulated_pay`] inside `transaction`.
@@ -329,24 +365,25 @@ pub async fn record_simulated_pay_in(
     agent: &str,
     amount: Micros,
     memo: &str,
-) -> Result<(), LedgerError> {
-    let (from, to) = (Account::Agent(agent), Account::SimulatedPay);
-    add(
-        transaction,
-        transfer("simulated_pay", from, to, amount, memo),
-    )
-    .await
+    action: Option<ActionId>,
+) -> Result<Written, LedgerError> {
+    let movement = Transfer {
+        kind: "simulated_pay",
+        from: Account::Agent(agent),
+        to: Account::SimulatedPay,
+        amount,
+        memo,
+        action,
+    };
+    add(transaction, movement).await
 }
 
 async fn add(
     transaction: &mut Transaction,
-    query: Query<'_, Postgres, PgArguments>,
-) -> Result<(), LedgerError> {
+    movement: Transfer<'_>,
+) -> Result<Written, LedgerError> {
     let doubted = transaction.doubt();
-    let added = match run(transaction, query).await {
-        Ok(done) => one_row(&done),
-        Err(error) => Err(error.into()),
-    };
+    let added = movement.add(transaction).await;
     transaction.settle(doubted, added.is_ok());
     added
 }
@@ -425,7 +462,7 @@ impl<'a> Transfer<'a> {
 
     /// Whether the action has made this movement. It is an error if it has moved something
     /// else out of the same account.
-    async fn written(self, pool: &PgPool) -> Result<bool, LedgerError> {
+    async fn written(self, reader: impl PgExecutor<'_>) -> Result<bool, LedgerError> {
         let Some(action) = self.action else {
             return Ok(false);
         };
@@ -439,13 +476,28 @@ impl<'a> Transfer<'a> {
             .bind(self.amount.get())
             .bind(self.memo)
             .bind(action.0)
-            .fetch_optional(pool)
+            .fetch_optional(reader)
             .await?;
         match same {
             None => Ok(false),
             Some(true) => Ok(true),
             Some(false) => Err(LedgerError::ActionMismatch),
         }
+    }
+
+    /// Makes the movement on a caller's transaction, unless the action has made it.
+    async fn add(self, transaction: &mut PgConnection) -> Result<Written, LedgerError> {
+        if let Some(action) = self.action {
+            sqlx::query(ACTION_LOCK)
+                .bind(action.0)
+                .execute(&mut *transaction)
+                .await?;
+            if self.written(&mut *transaction).await? {
+                return Ok(Written::Before);
+            }
+        }
+        one_row(&run(transaction, self.insert()).await?)?;
+        Ok(Written::Now)
     }
 
     /// Runs `write`, and if it fails, asks whether an earlier call under the action, or one
@@ -465,23 +517,22 @@ impl<'a> Transfer<'a> {
     }
 }
 
-/// The insert for a movement under no action.
+/// A movement under no action.
 fn transfer<'a>(
     kind: &'a str,
     from: Account<'a>,
     to: Account<'a>,
     amount: Micros,
     memo: &'a str,
-) -> Query<'a, Postgres, PgArguments> {
-    let movement = Transfer {
+) -> Transfer<'a> {
+    Transfer {
         kind,
         from,
         to,
         amount,
         memo,
         action: None,
-    };
-    movement.insert()
+    }
 }
 
 /// Records money given to an agent. A try that meets the registry being written is rolled
