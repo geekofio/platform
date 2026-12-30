@@ -8,7 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
+use std::time::Duration;
 
+use tokio::time::Instant;
 use tracing::Dispatch;
 use tracing::instrument::WithSubscriber;
 
@@ -18,8 +20,14 @@ type Answer = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type Check = Box<dyn FnMut() -> Answer + Send>;
 
 tokio::task_local! {
-    /// The gate of the call whose attempt is running.
-    pub(crate) static GATE: Arc<Gate>;
+    /// The gate of the call whose attempt is running, and when [`send_by`] that attempt ends.
+    pub(crate) static GATE: (Arc<Gate>, Instant);
+}
+
+/// The last moment a request may be let go in an attempt that starts now and has `timeout`: a
+/// tenth of it must be left, or the request is likely to be billed and its reply never read.
+pub(crate) fn send_by(timeout: Duration) -> Instant {
+    Instant::now() + (timeout - timeout / 10)
 }
 
 pub(crate) struct Gate {
@@ -76,7 +84,7 @@ impl Gate {
     }
 
     /// Whether the request about to be written may go.
-    pub(crate) async fn pass(&self) -> bool {
+    pub(crate) async fn pass(&self, by: Instant) -> bool {
         self.state().asking = true;
         let answer = self.ask().await;
         let mut state = self.state();
@@ -85,6 +93,7 @@ impl Gate {
         let again = state.ever_sent || state.retrying;
         state.held = match answer {
             Err(reason) => Some(Held::Refused(reason)),
+            Ok(()) if Instant::now() > by => Some(Held::Refused(TOO_LATE.to_owned())),
             Ok(()) if again && self.caller.strong_count() == 0 => Some(Held::CallerLeft),
             Ok(()) => None,
         };
@@ -134,3 +143,4 @@ impl Gate {
 }
 
 const PANICKED: &str = "the check panicked";
+const TOO_LATE: &str = "too little of the attempt's time was left to send";

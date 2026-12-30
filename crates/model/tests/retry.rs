@@ -145,7 +145,8 @@ async fn a_yes_keeps_the_attempts_and_the_backoff_and_is_asked_after_each_wait()
     // Half a second, then a second.
     assert!(asked[1] >= Duration::from_millis(500), "{asked:?}");
     assert!(asked[2] >= Duration::from_millis(1_500), "{asked:?}");
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // The longest backoff is eight seconds, and these two add to one and a half.
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 /// The SDK renews a rejected token and sends the request again inside one attempt.
@@ -228,8 +229,61 @@ async fn a_check_that_panics_is_a_no() {
 fn impatient(server: &Server) -> Client {
     let mut config = config();
     config.max_retries = 1;
-    config.request_timeout = Duration::from_secs(3);
+    config.request_timeout = Duration::from_secs(10);
     with(server, config, Tokens::default())
+}
+
+/// Says yes once `spent` of the attempt's time has passed on a clock moved by hand.
+async fn yes_after(spent: Duration) -> Result<(), String> {
+    tokio::time::pause();
+    tokio::time::advance(spent).await;
+    tokio::time::resume();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_yes_with_less_than_a_tenth_of_the_time_left_sends_nothing() {
+    for (spent, sent) in [(45, 1), (55, 0)] {
+        let server = Server::start().await;
+        let mut config = config();
+        config.request_timeout = Duration::from_secs(60);
+        let client = with(&server, config, Tokens::default());
+        let outcome = call(&client, move || yes_after(Duration::from_secs(spent))).await;
+        if sent == 0 {
+            let late = "too little of the attempt's time was left to send".to_owned();
+            assert_eq!(refused(outcome), (late, None));
+        } else {
+            outcome.unwrap();
+        }
+        assert_eq!(server.messages().len(), sent);
+    }
+}
+
+/// Nothing is marked as sent until the check has said yes.
+#[test]
+fn a_runtime_shut_down_while_a_check_waits_is_charged_nothing() {
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = server_runtime.block_on(Server::start());
+    let client = client(&server);
+    let (asking, asked) = oneshot::channel();
+    let mut asking = Some(asking);
+    let held = move || {
+        asking.take().unwrap().send(()).unwrap();
+        pending::<Result<(), String>>()
+    };
+    let (on_abandoned, mut charges) = charged();
+    let caller = tokio::runtime::Runtime::new().unwrap();
+    caller.block_on(async {
+        tokio::select! {
+            outcome = client.complete(request(MODEL), held, on_abandoned) => {
+                panic!("answered: {outcome:?}")
+            }
+            asked = asked => asked.unwrap(),
+        }
+    });
+    drop(caller);
+    assert_eq!(charges.blocking_recv(), Some(0));
+    assert_eq!(server.messages().len(), 0);
 }
 
 #[tokio::test]

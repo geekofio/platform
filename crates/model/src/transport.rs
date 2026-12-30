@@ -114,8 +114,8 @@ impl HttpClient for ApiTransport {
         let exchange = uri.path() == TOKEN_PATH;
         if billable {
             // The SDK has set the token. From a yes, only the connection is left to wait for.
-            let may = match GATE.try_with(Arc::clone) {
-                Ok(gate) => gate.pass().await,
+            let may = match GATE.try_with(Clone::clone) {
+                Ok((gate, by)) => gate.pass(by).await,
                 Err(_) => false,
             };
             if !may {

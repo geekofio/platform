@@ -25,6 +25,7 @@ use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 pub const ACCESS_TOKEN: &str = "sk-ant-oat01-PLANTED-ACCESS";
 pub const JWT: &str = "eyJPLANTED.JWT";
@@ -40,6 +41,8 @@ pub struct Answer {
     pub hang_up: bool,
     /// Send the headers and then no body.
     pub stall: bool,
+    /// Do not answer until the test says so.
+    pub held: Option<Arc<Notify>>,
 }
 
 impl Answer {
@@ -51,6 +54,7 @@ impl Answer {
             delay: Duration::ZERO,
             hang_up: false,
             stall: false,
+            held: None,
         }
     }
 
@@ -74,6 +78,12 @@ impl Answer {
 
     pub fn after(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    /// Answered once `release` is notified, before or after the request arrives.
+    pub fn held(mut self, release: &Arc<Notify>) -> Self {
+        self.held = Some(release.clone());
         self
     }
 
@@ -229,6 +239,9 @@ async fn handle(
         }
     };
     tokio::time::sleep(answer.delay).await;
+    if let Some(release) = answer.held {
+        release.notified().await;
+    }
     if answer.hang_up {
         return Err(std::io::Error::other("hang up"));
     }

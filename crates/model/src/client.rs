@@ -15,7 +15,7 @@ use tracing::subscriber::NoSubscriber;
 
 use crate::account::{InFlight, Losses};
 use crate::cost::{self, Floor};
-use crate::gate::{GATE, Gate};
+use crate::gate::{GATE, Gate, send_by};
 use crate::reply::{self, request_id};
 use crate::transport::{ApiTransport, ExchangeWait, SENT, overloaded};
 use crate::{
@@ -227,9 +227,9 @@ impl Client {
     /// stop the account of it. A call already on its way is still sent, and is not retried.
     ///
     /// `may_send` is asked before every message request: the first, each retry, and the SDK's
-    /// resend after a 401. It is asked with the token in hand. An error, a panic, or no answer
-    /// before the attempt's [`Config::request_timeout`] runs out ends the call in
-    /// [`ModelError::SendRefused`] with nothing more sent.
+    /// resend after a 401. It is asked with the token in hand. An error, a panic, no answer
+    /// before the attempt's [`Config::request_timeout`] runs out, or a yes with less than a tenth
+    /// of it left ends the call in [`ModelError::SendRefused`] with nothing more sent.
     ///
     /// `on_abandoned` is called only if this future is dropped before it has returned the result.
     /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
@@ -376,9 +376,10 @@ impl Inner {
         // covers the call itself. A token exchange finishes on a task of the SDK's own, under the
         // global subscriber, where it logs no token body and redacts the headers.
         let call = call.with_subscriber(NoSubscriber::default());
+        let by = send_by(self.config.request_timeout);
         let timed = tokio::time::timeout(self.config.request_timeout, call);
         let outcome = GATE
-            .scope(Arc::clone(gate), SENT.scope(Arc::clone(sent), timed))
+            .scope((Arc::clone(gate), by), SENT.scope(Arc::clone(sent), timed))
             .await;
         let sent = sent.load(Ordering::Relaxed);
         match outcome {
