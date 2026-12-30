@@ -54,7 +54,7 @@
       "status": "partly",
       "does": [
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
-        "Each attempt is logged as forbidden, and the steward can list them.",
+        "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
         "A policy that wrongly permitted one of these would still be overruled."
       ],
       "cases": [
@@ -81,6 +81,10 @@
         {
           "says": "The gateway's database role tries to approve its own request. Refused.",
           "test": "crates/store/tests/approval_roles.rs::the_gateway_files_requests_and_uses_approvals_and_no_more"
+        },
+        {
+          "says": "An agent tries something forbidden under a key it has already used. It is still logged and flagged.",
+          "test": "crates/service/tests/act_once.rs::a_forbidden_call_is_flagged_under_a_used_key"
         }
       ],
       "missing": [
@@ -101,7 +105,8 @@
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
-        "A person can record that the pilot has ended, and nothing is gated on the record yet."
+        "A person can record that the pilot has ended, and nothing is gated on the record yet.",
+        "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again."
       ],
       "cases": [
         {
@@ -127,6 +132,10 @@
         {
           "says": "The gateway's own database role tries to record that the pilot has ended. Refused.",
           "test": "crates/store/tests/pilot.rs::the_gateway_cannot_end_the_pilot"
+        },
+        {
+          "says": "The threshold setting moves past an approved sum before it is used. The approval is not used.",
+          "test": "crates/service/tests/act_held.rs::an_approval_ends_when_the_threshold_moves_past_its_amount"
         }
       ],
       "missing": [
@@ -145,7 +154,8 @@
       "summary": "Every action and decision must go into an append-only log, and that log must hold no personal data.",
       "status": "partly",
       "does": [
-        "Each new request an agent sends the gateway is logged as allowed, refused, waiting for a human or failed, and nothing is permitted if the entry cannot be written.",
+        "Each request the gateway judges is logged as allowed, refused, waiting for a human, done or failed, and nothing is permitted if the entry cannot be written.",
+        "A request sent under a key writes nothing when the recorded answer is given again, when it still waits for the steward, when a database fault stops it, or when its key names another request or is in use; a forbidden request is logged every time.",
         "Stops and resumes are logged when the gateway next writes an entry.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
@@ -356,9 +366,9 @@
         "test": "crates/service/tests/rules.rs::funding_is_bounded_by_the_balance_and_the_threshold"
       },
       {
-        "says": "The gateway logs that answer before it files the request, and holds nothing if the log cannot take the entry.",
+        "says": "The gateway files the request, logs that answer and records the action as waiting in one step, and holds nothing if the log cannot take the entry.",
         "safeguard": "record",
-        "test": "crates/service/tests/stores.rs::a_log_that_takes_no_insert_permits_nothing"
+        "test": "crates/service/tests/act_held.rs::a_request_the_log_cannot_take_is_not_filed"
       },
       {
         "says": "The steward opens the request and sees the sum in dollars beside a digest of who is asking, for what and with which values. The test shows this with a different sum.",
