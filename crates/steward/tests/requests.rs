@@ -5,6 +5,7 @@ mod common;
 use common::store::approval::*;
 use common::*;
 use geekofio_store::approval::{Claim, RequestId};
+use geekofio_store::stop;
 use sqlx::{AssertSqlSafe, PgPool};
 
 async fn setup(pool: &PgPool) -> PgPool {
@@ -218,6 +219,55 @@ async fn a_request_rewritten_after_it_was_shown_is_not_approved(pool: PgPool) {
     rewrite(&pool, second, &whole).await;
     let id = second.0.to_string();
     neither(&pool, &id, &shown, "that is not the digest").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_a_stop_has_ended_is_neither_listed_nor_decided(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let waiting = file(&gateway, &publish()).await;
+    let approved = file(&gateway, &publish()).await;
+    let used = file(&gateway, &publish()).await;
+    let rejected = file(&gateway, &publish()).await;
+    let shown = digest(&pool, &waiting.0.to_string()).await;
+    answer(&pool, approved, true).await;
+    answer(&pool, used, true).await;
+    answer(&pool, rejected, false).await;
+    let outcome = claim(&pool, used, &publish()).await;
+    assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
+
+    stop::stop(&pool, None).await.unwrap();
+
+    assert_eq!(done(&pool, &["pending"]).await, "0 waiting\n");
+    for id in [waiting, approved] {
+        let why = format!("a stop came after request {} was filed", id.0);
+        neither(&pool, &id.0.to_string(), &shown, &why).await;
+        refused(&pool, &["show", &id.0.to_string()], &why).await;
+    }
+    for (id, why) in [
+        (used, "is already approved"),
+        (rejected, "is already refused"),
+    ] {
+        neither(&pool, &id.0.to_string(), &shown, why).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_that_lands_during_a_decision_is_named(pool: PgPool) {
+    let gateway = setup(&pool).await;
+    let id = file(&gateway, &publish()).await.0.to_string();
+    let digest = digest(&pool, &id).await;
+    plant(
+        &pool,
+        "approval_decision",
+        "raise exception using errcode = 'check_violation',
+                               constraint = 'approval_decision_before_stop';",
+    )
+    .await;
+
+    let line = ["approve", &id, "--digest", &digest, "--yes"];
+    let output = refused(&pool, &line, &format!("a stop came after request {id}")).await;
+
+    assert!(!output.err.contains("meanwhile"), "{output:?}");
 }
 
 #[sqlx::test(migrations = false)]
