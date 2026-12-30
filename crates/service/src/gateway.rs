@@ -113,7 +113,7 @@ impl Gateway {
     /// - a spent approval with no permit
     /// - for a create, a proposed subordinate that can then never start
     /// - an `allow` entry with no permit
-    /// - a refused or expired proposal not yet retired
+    /// - a refused, expired or ended proposal not yet retired
     ///
     /// As on [`Gateway::call`], an `allow` stays uncancelled when the `overtaken` entry
     /// cannot be written.
@@ -135,6 +135,7 @@ impl Gateway {
             Claim::Refused => Ok(ApprovalRefusal::Refused),
             Claim::Expired => Ok(ApprovalRefusal::Expired),
             Claim::AlreadyUsed => Ok(ApprovalRefusal::AlreadyUsed),
+            Claim::Ended => Ok(ApprovalRefusal::Ended),
             Claim::Unknown => Ok(ApprovalRefusal::Unknown),
             Claim::Unreadable(error) => Err(error),
         };
@@ -147,7 +148,7 @@ impl Gateway {
         let appended = self.append(&logged, Some(id), None, &decision).await;
         let ended = matches!(
             answered,
-            Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired)
+            Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired | ApprovalRefusal::Ended)
         );
         if let Err(error) = appended {
             if ended {

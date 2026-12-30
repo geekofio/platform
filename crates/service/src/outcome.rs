@@ -39,6 +39,8 @@ pub enum ApprovalRefusal {
     Refused,
     Expired,
     AlreadyUsed,
+    /// A stop came after the request was filed. Ask again with [`crate::Gateway::call`].
+    Ended,
     /// No request with this id is for this agent, this call and the records as they are.
     Unknown,
 }
@@ -51,6 +53,7 @@ impl fmt::Display for ApprovalRefusal {
             Self::Refused => "refused",
             Self::Expired => "expired",
             Self::AlreadyUsed => "already used",
+            Self::Ended => "ended by a stop",
             Self::Unknown => "unknown",
         })
     }

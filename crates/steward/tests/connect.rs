@@ -117,9 +117,9 @@ async fn busy(pool: &PgPool) -> Vec<Vec<String>> {
         &["agents"],
         &["audit", "verify"],
         &["check-in", "--for", "1d", "--resume", "--yes"],
-        &["stop", "--yes"],
         &["approve", &first, "--digest", digest, "--yes"],
         &["refuse", &second, "--digest", digest, "--yes"],
+        &["stop", "--yes"],
         &[
             "agents",
             "create-root",

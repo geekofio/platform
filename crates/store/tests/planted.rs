@@ -323,7 +323,14 @@ async fn use_lease(gateway: &PgPool, steward: &PgPool) {
 
 /// With the stop's and the resume's entries going into the log that `use_audit_log` began.
 async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    let action = publish();
+    let held = file(gateway, &action).await;
     let id = stop::stop(steward, Some("drill")).await.unwrap();
+    let ended = claim(gateway, held, &action).await;
+    assert!(matches!(ended, Claim::Ended), "{ended:?}");
+    let filed = approval::request(gateway, &action.proposal(), DAY).await;
+    assert!(filed.is_err(), "{filed:?}");
+    assert!(intact(steward).await.is_empty());
     let refused = lease::check_in(steward, DAY).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(decide(&lease::read(gateway).await), common::LAPSED);
