@@ -18,9 +18,9 @@ use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
 use common::{DAY, backdate, check_in, code, decide, migrate, run, session};
 use geekofio_audit::{Anchor, Outcome};
 use geekofio_gateway::Decision;
-use geekofio_store::action::{self, ActionError, Begun, Caller, Key, State};
+use geekofio_store::action::{self, ActionError, Begun, Caller, Ending, Key, State};
 use geekofio_store::agents;
-use geekofio_store::approval::{self, Claim};
+use geekofio_store::approval::{self, Claim, Standing};
 use geekofio_store::audit;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account, Written};
@@ -175,21 +175,27 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_actions(&gateway, &steward).await;
     use_text(&gateway, &steward).await;
     use_pilot(&gateway, &steward, &auditor).await;
+    use_acting(&gateway).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
     assert_eq!(bound, [""; 0]);
-    let open: i64 = sqlx::query_scalar(
-        "select pg_catalog.count(*) from pg_catalog.pg_proc p
+    let open: Vec<(String, String)> = sqlx::query_as(
+        "select p.proname::pg_catalog.text, pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text
+           from pg_catalog.pg_proc p
           cross join lateral pg_catalog.aclexplode(p.proacl) a
          where p.pronamespace operator(pg_catalog.=)
                    'geekofio'::pg_catalog.regnamespace::pg_catalog.oid
            and a.grantee operator(pg_catalog.<>) p.proowner",
     )
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(open, 0);
+    let granted = (
+        "ledger_hold_return".to_owned(),
+        "geekofio_gateway".to_owned(),
+    );
+    assert_eq!(open, [granted]);
     let stranger = session(&pool, "set role pg_monitor").await;
     assert_eq!(
         common::audit::database_code(&try_append(&stranger).await),
@@ -318,6 +324,44 @@ async fn use_actions(gateway: &PgPool, steward: &PgPool) {
     let mut open = transaction(steward).await.unwrap();
     let funded = ledger::fund_in(&mut open, &payee, micros(1), "", Some(id)).await;
     assert_eq!(funded.unwrap(), Written::Before);
+    open.commit().await.unwrap();
+}
+
+/// The right to a key, a held action and a free one each ended, and an account held for its
+/// return. It comes after `use_actions`, which opens the account.
+async fn use_acting(gateway: &PgPool) {
+    let caller = Caller::Agent("a");
+    let key = Key::new("acting").unwrap();
+    let entered = action::enter(gateway, caller, &key).await.unwrap();
+    entered.unwrap().release().await.unwrap();
+
+    let mut ids = Vec::new();
+    for name in ["held", "free"] {
+        let key = Key::new(name).unwrap();
+        let begun = action::begin(gateway, caller, &key, &[1; 32]).await;
+        let Ok(Begun::New(id)) = begun else {
+            panic!("{begun:?}");
+        };
+        ids.push(id);
+    }
+    let request = file(gateway, &publish()).await;
+    let standing = approval::standing(gateway, request).await.unwrap();
+    assert_eq!(standing, Standing::Pending);
+    let first = append(gateway).await.sequence;
+    let second = append(gateway).await.sequence;
+
+    let mut open = transaction(gateway).await.unwrap();
+    action::held_in(&mut open, ids[0], request).await.unwrap();
+    action::end_held_in(&mut open, ids[0], Ending::Refused, first, None)
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+    let mut open = transaction(gateway).await.unwrap();
+    action::end_in(&mut open, ids[1], Ending::Done, second, None)
+        .await
+        .unwrap();
+    let free = ledger::hold_return_in(&mut open, &agent::text("payee")).await;
+    assert_eq!(free.unwrap(), 1);
     open.commit().await.unwrap();
 }
 

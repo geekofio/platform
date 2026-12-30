@@ -100,7 +100,7 @@ async fn pass_on(mut client: TcpStream, database: (String, u16), commits: Arc<At
                 server.write_all(sent).await.unwrap();
                 let commit = sent.windows(7).any(|bytes| bytes == b"COMMIT\0");
                 let cut = commit
-                    && commits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    && commits.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
                     }) == Ok(1);
                 if cut {
