@@ -9,6 +9,7 @@ use geekofio_gateway::{ActionRequest, Decision};
 use sqlx::PgConnection;
 
 use crate::StoreError;
+use crate::time::from_micros;
 
 // Every act of the steward's the log has no entry for: the stops and resumes in the order they
 // happened, then the end of the pilot. The uids are the ones `entry` writes, and the indexes
@@ -17,10 +18,10 @@ const UNLOGGED: &str = r#"
     select act.kind, act.stop_id,
            (pg_catalog.extract('epoch', act.at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as at_micros,
-           act.words
+           act.words, act.sound
       from (
           select 'stop'::pg_catalog.text as kind, s.id as stop_id, s.stopped_at as at,
-                 s.note as words
+                 s.note as words, true as sound
             from geekofio.steward_stop s
            where not exists (
                      select from geekofio.audit_entry e
@@ -29,7 +30,7 @@ const UNLOGGED: &str = r#"
                             ('Geekofio::Stop::"' operator(pg_catalog.||)
                              s.id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
-          select 'resume'::pg_catalog.text, r.stop_id, r.resumed_at, r.reason
+          select 'resume'::pg_catalog.text, r.stop_id, r.resumed_at, r.reason, true
             from geekofio.steward_resume r
            where not exists (
                      select from geekofio.audit_entry e
@@ -39,7 +40,9 @@ const UNLOGGED: &str = r#"
                              r.stop_id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
           select 'pilotEnd'::pg_catalog.text, null::pg_catalog.int8, p.ended_at,
-                 null::pg_catalog.text
+                 null::pg_catalog.text,
+                 p.legal_entity_exists and p.insured and p.may_lawfully_employ
+                     and p.results_published
             from geekofio.pilot_end p
            where not exists (
                      select from geekofio.audit_entry e
@@ -56,6 +59,7 @@ pub(super) struct Act {
     stop_id: Option<i64>,
     at_micros: i64,
     words: Option<String>,
+    sound: Option<bool>,
 }
 
 pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>, StoreError> {
@@ -71,6 +75,10 @@ impl Act {
         previous: Option<&Entry>,
         now: SystemTime,
     ) -> Result<Entry, StoreError> {
+        // Only the pilot's record can be unsound, and the log never takes one back.
+        if self.sound != Some(true) {
+            return Err(StoreError::PilotRecord);
+        }
         let stop = |id: Option<i64>| {
             let id = id.ok_or_else(|| self.unreadable("resource"))?;
             Ok::<_, StoreError>(format!(r#"Geekofio::Stop::"{id}""#))
@@ -86,11 +94,15 @@ impl Act {
                 stop(self.stop_id)?,
                 "reason",
             ),
-            "pilotEnd" => (
-                r#"Geekofio::Action::"endPilot""#,
-                r#"Geekofio::Pilot::"pilot""#.to_owned(),
-                "",
-            ),
+            "pilotEnd" => {
+                // The reader rejects a time it cannot hold.
+                from_micros(self.at_micros).ok_or(StoreError::Time)?;
+                (
+                    r#"Geekofio::Action::"endPilot""#,
+                    r#"Geekofio::Pilot::"pilot""#.to_owned(),
+                    "",
+                )
+            }
             _ => return Err(self.unreadable("action")),
         };
         let action: EntityUid = action.parse().map_err(|_| self.unreadable("action"))?;

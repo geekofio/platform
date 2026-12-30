@@ -219,8 +219,9 @@ pub(crate) enum PilotCommand {
     Status,
     /// Record that the pilot has ended. This cannot be undone.
     ///
-    /// Each of the four gates takes its own flag. After it, agents may be permitted real
-    /// payments, contracts and outside messages once those actions exist.
+    /// Each of the four gates takes its own flag. Recording it changes no permission today,
+    /// because nothing is gated on the record yet. A later version may permit agents real
+    /// payments, contracts and outside messages once it is recorded.
     End {
         #[command(flatten)]
         gates: Gates,
@@ -238,8 +239,8 @@ pub(crate) struct Gates {
     pub insured: bool,
     #[arg(long, help = format!("Confirm that {}.", pilot::EMPLOY))]
     pub can_lawfully_employ: bool,
-    #[arg(long, help = format!("Confirm that {}.", pilot::MEASURES))]
-    pub pass_measures_met: bool,
+    #[arg(long, help = format!("Confirm that {}.", pilot::RESULTS))]
+    pub results_published: bool,
 }
 
 #[derive(Debug, Args)]

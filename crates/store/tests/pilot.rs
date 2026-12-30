@@ -15,7 +15,7 @@ use sqlx::PgPool;
 const AS_AUDITOR: &str = "set role geekofio_auditor";
 
 const INSERT: &str = "insert into geekofio.pilot_end
-    (legal_entity_exists, insured, may_lawfully_employ, pass_measures_met)
+    (legal_entity_exists, insured, may_lawfully_employ, results_published)
     values (true, true, true, true)";
 
 async fn rows(pool: &PgPool) -> i64 {
@@ -48,7 +48,6 @@ async fn the_record_says_when_and_who_and_every_role_that_reads_it_agrees(pool: 
         .fetch_one(&roles.steward)
         .await
         .unwrap();
-    assert_eq!(ending.by(), login);
     let stored: i64 = sqlx::query_scalar(
         "select (extract(epoch from ended_at) * 1000000)::int8 from geekofio.pilot_end",
     )
@@ -63,7 +62,78 @@ async fn the_record_says_when_and_who_and_every_role_that_reads_it_agrees(pool: 
             pilot::ended(session).await.unwrap(),
             Pilot::Ended(ending.clone())
         );
+        assert_eq!(pilot::recorded_by(session).await.unwrap(), login);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_gateway_reads_whether_the_pilot_ended_and_not_who_recorded_it(pool: PgPool) {
+    let roles = roles(pool).await;
+    pilot::end(&roles.steward, ALL).await.unwrap();
+
+    let read = pilot::ended(&roles.gateway).await.unwrap();
+    assert!(matches!(read, Pilot::Ended(_)), "{read:?}");
+
+    let by = pilot::recorded_by(&roles.gateway).await;
+    assert!(
+        matches!(&by, Err(StoreError::Database(e))
+            if code(e).as_deref() == Some(PERMISSION_DENIED)),
+        "{by:?}"
+    );
+    for sql in [
+        "select ended_by from geekofio.pilot_end",
+        "select * from geekofio.pilot_end",
+    ] {
+        let error = raw(&roles.gateway, sql).await.unwrap_err();
+        assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{sql}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn with_no_record_nobody_recorded_it(pool: PgPool) {
+    let roles = roles(pool).await;
+
+    let by = pilot::recorded_by(&roles.steward).await;
+
+    assert!(
+        matches!(by, Err(StoreError::Database(sqlx::Error::RowNotFound))),
+        "{by:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_function_and_triggers_are_fixed(pool: PgPool) {
+    let roles = roles(pool).await;
+
+    /// Name, definer, settings, owned by the migrator, grants to anyone else.
+    type Function = (String, bool, Option<Vec<String>>, bool, i64);
+    let functions: Vec<Function> = sqlx::query_as(
+        "select proname::text, prosecdef, proconfig, proowner = current_user::regrole,
+                (select count(*) from aclexplode(coalesce(proacl, acldefault('f', proowner)))
+                  where grantee <> proowner)
+           from pg_proc where pronamespace = 'geekofio'::regnamespace
+            and starts_with(proname::text, 'pilot_') order by 1",
+    )
+    .fetch_all(&roles.owner)
+    .await
+    .unwrap();
+    let path = vec!["search_path=pg_catalog, pg_temp".to_owned()];
+    assert_eq!(
+        functions,
+        [("pilot_end_allowed".to_owned(), false, Some(path), true, 0)]
+    );
+
+    let triggers: Vec<(String, String)> = sqlx::query_as(
+        "select tgname::text, tgenabled::text from pg_trigger
+          where starts_with(tgname::text, 'pilot_') order by 1",
+    )
+    .fetch_all(&roles.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        triggers,
+        ["pilot_end_allowed", "pilot_end_is_final"].map(|name| (name.to_owned(), "A".to_owned()))
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -73,7 +143,7 @@ async fn a_record_with_any_gate_false_or_missing_is_refused(pool: PgPool) {
         ("legal_entity_exists", "pilot_end_entity_exists"),
         ("insured", "pilot_end_insured"),
         ("may_lawfully_employ", "pilot_end_may_employ"),
-        ("pass_measures_met", "pilot_end_pass_measures"),
+        ("results_published", "pilot_end_results_published"),
     ];
 
     for (column, check) in gates {
@@ -84,7 +154,7 @@ async fn a_record_with_any_gate_false_or_missing_is_refused(pool: PgPool) {
                 .collect();
             let sql = format!(
                 "insert into geekofio.pilot_end
-                    (legal_entity_exists, insured, may_lawfully_employ, pass_measures_met)
+                    (legal_entity_exists, insured, may_lawfully_employ, results_published)
                  values ({})",
                 values.join(", ")
             );
@@ -102,7 +172,7 @@ async fn a_record_with_any_gate_false_or_missing_is_refused(pool: PgPool) {
             0 => some.legal_entity_exists = false,
             1 => some.insured = false,
             2 => some.may_lawfully_employ = false,
-            _ => some.pass_measures_met = false,
+            _ => some.results_published = false,
         }
         let refused = pilot::end(&roles.steward, some).await;
         assert!(
@@ -129,7 +199,7 @@ async fn a_second_record_is_refused(pool: PgPool) {
     // The key alone does not hold it to one row.
     let other = "insert into geekofio.pilot_end
         (singleton, ended_at, ended_by, legal_entity_exists, insured, may_lawfully_employ,
-         pass_measures_met)
+         results_published)
         values (false, now(), 'x', true, true, true, true)";
     run(&roles.owner, BY_HAND).await;
     let error = raw(&roles.owner, other).await.unwrap_err();
@@ -160,7 +230,7 @@ async fn the_record_is_never_changed_or_removed(pool: PgPool) {
     run(&roles.owner, BY_HAND).await;
     let upsert = "insert into geekofio.pilot_end
             (ended_at, ended_by, legal_entity_exists, insured, may_lawfully_employ,
-             pass_measures_met)
+             results_published)
          values (now(), 'x', true, true, true, true)
          on conflict (singleton) do update set ended_by = 'x'";
     let error = raw(&roles.owner, upsert).await.unwrap_err();
@@ -188,7 +258,7 @@ async fn the_gateway_cannot_end_the_pilot(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_mistaken_grant_or_the_owner_still_cannot_end_the_pilot(pool: PgPool) {
+async fn a_mistaken_table_grant_or_the_owner_still_cannot_end_the_pilot(pool: PgPool) {
     let roles = roles(pool).await;
     run(
         &roles.owner,
@@ -211,7 +281,7 @@ async fn the_database_stamps_the_record_whatever_is_sent(pool: PgPool) {
     let roles = roles(pool).await;
     let sql = "insert into geekofio.pilot_end
         (ended_at, ended_by, legal_entity_exists, insured, may_lawfully_employ,
-         pass_measures_met)
+         results_published)
         values ('2001-01-01', 'someone else', true, true, true, true)";
     let refused = raw(&roles.steward, sql).await.unwrap_err();
     assert_eq!(code(&refused).as_deref(), Some(PERMISSION_DENIED));
@@ -227,7 +297,8 @@ async fn the_database_stamps_the_record_whatever_is_sent(pool: PgPool) {
         panic!("not ended");
     };
     assert!(near(ending.at(), SystemTime::now()), "{ending:?}");
-    assert_ne!(ending.by(), "someone else");
+    let by = pilot::recorded_by(&roles.steward).await.unwrap();
+    assert_ne!(by, "someone else");
 }
 
 #[sqlx::test(migrations = false)]
@@ -256,7 +327,7 @@ async fn a_look_alike_table_on_the_search_path_ends_nothing(pool: PgPool) {
         &roles.owner,
         "create table public.pilot_end as
              select now() as ended_at, 'x'::text as ended_by, true as legal_entity_exists,
-                    true as insured, true as may_lawfully_employ, true as pass_measures_met;
+                    true as insured, true as may_lawfully_employ, true as results_published;
          grant select on public.pilot_end to public",
     )
     .await;

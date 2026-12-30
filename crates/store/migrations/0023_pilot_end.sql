@@ -14,11 +14,11 @@ create table geekofio.pilot_end (
         constraint pilot_end_insured check (insured),
     may_lawfully_employ pg_catalog.bool not null
         constraint pilot_end_may_employ check (may_lawfully_employ),
-    pass_measures_met pg_catalog.bool not null
-        constraint pilot_end_pass_measures check (pass_measures_met)
+    results_published pg_catalog.bool not null
+        constraint pilot_end_results_published check (results_published)
 );
 
--- The role is checked here too, so that a mistaken grant lets no other role write the record.
+-- The role is checked here too, so that a mistaken grant on the table lets no other role write.
 create function geekofio.pilot_end_allowed() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -85,6 +85,9 @@ begin
 end
 $$;
 
-grant select on geekofio.pilot_end to geekofio_gateway, geekofio_steward, geekofio_auditor;
-grant insert (legal_entity_exists, insured, may_lawfully_employ, pass_measures_met)
+-- The gateway reads whether the pilot has ended, and not who recorded it.
+grant select (ended_at, legal_entity_exists, insured, may_lawfully_employ, results_published)
+    on geekofio.pilot_end to geekofio_gateway;
+grant select on geekofio.pilot_end to geekofio_steward, geekofio_auditor;
+grant insert (legal_entity_exists, insured, may_lawfully_employ, results_published)
     on geekofio.pilot_end to geekofio_steward;

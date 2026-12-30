@@ -122,7 +122,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 34] {
         legal_entity_exists: true,
         insured: true,
         may_lawfully_employ: true,
-        pass_measures_met: true,
+        results_published: true,
     };
     pilot::end(pool, confirmed).await.unwrap();
     run(pool, "reset role").await;

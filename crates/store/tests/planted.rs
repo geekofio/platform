@@ -340,13 +340,14 @@ async fn use_pilot(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
         legal_entity_exists: true,
         insured: true,
         may_lawfully_employ: true,
-        pass_measures_met: true,
+        results_published: true,
     };
     pilot::end(steward, confirmed).await.unwrap();
     let mut open = transaction(gateway).await.unwrap();
     let read = pilot::ended_in(&mut open).await.unwrap();
     open.commit().await.unwrap();
     assert!(matches!(read, Pilot::Ended(_)), "{read:?}");
+    pilot::recorded_by(steward).await.unwrap();
     let before = assert_sound(auditor).await.count;
     append(gateway).await;
     assert_eq!(assert_sound(auditor).await.count, before + 2);

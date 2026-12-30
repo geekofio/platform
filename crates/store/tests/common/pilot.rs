@@ -13,7 +13,7 @@ pub const ALL: Confirmations = Confirmations {
     legal_entity_exists: true,
     insured: true,
     may_lawfully_employ: true,
-    pass_measures_met: true,
+    results_published: true,
 };
 
 /// Lets the owner plant a row the trigger would have stamped or refused.
@@ -55,7 +55,7 @@ pub async fn broken_row(owner: &PgPool, breaking: &str, at: &str, entity: &str) 
     let sql = format!(
         "insert into geekofio.pilot_end
             (ended_at, ended_by, legal_entity_exists, insured, may_lawfully_employ,
-             pass_measures_met)
+             results_published)
          values ({at}, 'x', {entity}, true, true, true)"
     );
     raw(owner, &sql).await.unwrap();

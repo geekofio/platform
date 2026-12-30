@@ -101,7 +101,7 @@
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
-        "A person can record that the pilot has ended, and nothing reads the record yet."
+        "A person can record that the pilot has ended, and nothing is gated on the record yet."
       ],
       "cases": [
         {

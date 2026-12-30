@@ -269,7 +269,19 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "model_excess.*"),
             grant("geekofio_gateway", "SELECT", "model_reservation.*"),
             grant("geekofio_gateway", "SELECT", "model_settlement.*"),
-            grant("geekofio_gateway", "SELECT", "pilot_end.*"),
+            grant("geekofio_gateway", "SELECT", "pilot_end.ended_at"),
+            grant("geekofio_gateway", "SELECT", "pilot_end.insured"),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "pilot_end.legal_entity_exists"
+            ),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "pilot_end.may_lawfully_employ"
+            ),
+            grant("geekofio_gateway", "SELECT", "pilot_end.results_published"),
             grant("geekofio_gateway", "SELECT", "spending_cap.*"),
             grant("geekofio_gateway", "SELECT", "spending_total.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
@@ -318,7 +330,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "INSERT",
                 "pilot_end.may_lawfully_employ"
             ),
-            grant("geekofio_steward", "INSERT", "pilot_end.pass_measures_met"),
+            grant("geekofio_steward", "INSERT", "pilot_end.results_published"),
             grant("geekofio_steward", "INSERT", "spending_cap.micros"),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
             grant("geekofio_steward", "INSERT", "steward_resume.reason"),

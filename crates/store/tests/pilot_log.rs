@@ -168,3 +168,38 @@ async fn a_row_with_no_time_stops_the_log(pool: PgPool) {
     );
     assert_eq!(count(&pool).await, 0);
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_a_time_that_cannot_be_held_stops_the_log(pool: PgPool) {
+    broken_row(&pool, "select 1", "'1960-01-01'", "true").await;
+
+    let refused = try_append(&pool).await;
+
+    assert!(matches!(refused, Err(StoreError::Time)), "{refused:?}");
+    assert_eq!(count(&pool).await, 0);
+}
+
+/// A row the reader rejects is never logged as an end.
+async fn stops_the_log_unlogged(pool: PgPool, breaking: &str, entity: &str) {
+    broken_row(&pool, breaking, "now()", entity).await;
+
+    let refused = try_append(&pool).await;
+
+    assert!(
+        matches!(refused, Err(StoreError::PilotRecord)),
+        "{refused:?}"
+    );
+    assert_eq!(count(&pool).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_a_false_gate_stops_the_log(pool: PgPool) {
+    let breaking = "alter table geekofio.pilot_end drop constraint pilot_end_entity_exists";
+    stops_the_log_unlogged(pool, breaking, "false").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_a_null_gate_stops_the_log(pool: PgPool) {
+    let breaking = "alter table geekofio.pilot_end alter column legal_entity_exists drop not null";
+    stops_the_log_unlogged(pool, breaking, "null").await;
+}

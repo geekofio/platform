@@ -23,19 +23,12 @@ pub enum Pilot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ending {
     at: SystemTime,
-    by: String,
 }
 
 impl Ending {
     #[must_use]
     pub fn at(&self) -> SystemTime {
         self.at
-    }
-
-    /// The database user whose session recorded it.
-    #[must_use]
-    pub fn by(&self) -> &str {
-        &self.by
     }
 }
 
@@ -46,8 +39,8 @@ pub struct Confirmations {
     pub insured: bool,
     /// Directly or through an employer of record, where the workers are.
     pub may_lawfully_employ: bool,
-    /// The pilot's own, charter 5.7.
-    pub pass_measures_met: bool,
+    /// Against the measures in charter 5.7, pass or fail.
+    pub results_published: bool,
 }
 
 /// Why the end was not recorded. Only `Unknown` can have recorded it all the same.
@@ -69,7 +62,7 @@ pub enum EndError {
 
 const END: &str = "
     insert into geekofio.pilot_end
-        (legal_entity_exists, insured, may_lawfully_employ, pass_measures_met)
+        (legal_entity_exists, insured, may_lawfully_employ, results_published)
     values ($1, $2, $3, $4)
 ";
 
@@ -77,11 +70,12 @@ const END: &str = "
 const READ: &str = "
     select (pg_catalog.extract('epoch', ended_at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
-           ended_by,
-           legal_entity_exists and insured and may_lawfully_employ and pass_measures_met
+           legal_entity_exists and insured and may_lawfully_employ and results_published
       from geekofio.pilot_end
      limit 2
 ";
+
+const RECORDED_BY: &str = "select ended_by from geekofio.pilot_end";
 
 /// Records that the pilot has ended. The pool's sessions must be the steward's.
 pub async fn end(pool: &PgPool, confirmations: Confirmations) -> Result<(), EndError> {
@@ -92,7 +86,7 @@ pub async fn end(pool: &PgPool, confirmations: Confirmations) -> Result<(), EndE
         .bind(confirmations.legal_entity_exists)
         .bind(confirmations.insured)
         .bind(confirmations.may_lawfully_employ)
-        .bind(confirmations.pass_measures_met)
+        .bind(confirmations.results_published)
         .execute(&mut *transaction)
         .await
         .map_err(refusal)?;
@@ -113,15 +107,20 @@ pub async fn ended_in(transaction: &mut Transaction) -> Result<Pilot, StoreError
     pilot
 }
 
+/// The database user whose session recorded the end. The steward and the auditor may read it,
+/// and it is an error when there is no record.
+pub async fn recorded_by(pool: &PgPool) -> Result<String, StoreError> {
+    Ok(sqlx::query_scalar(RECORDED_BY).fetch_one(pool).await?)
+}
+
 async fn read(executor: impl PgExecutor<'_>) -> Result<Pilot, StoreError> {
-    let rows = sqlx::query_as::<_, (i64, String, Option<bool>)>(READ)
+    let rows = sqlx::query_as::<_, (i64, Option<bool>)>(READ)
         .fetch_all(executor)
         .await?;
     match rows.as_slice() {
         [] => Ok(Pilot::Running),
-        [(at, by, Some(true))] => Ok(Pilot::Ended(Ending {
+        [(at, Some(true))] => Ok(Pilot::Ended(Ending {
             at: from_micros(*at).ok_or(StoreError::Time)?,
-            by: by.clone(),
         })),
         _ => Err(StoreError::PilotRecord),
     }
@@ -140,7 +139,7 @@ fn refusal(error: sqlx::Error) -> EndError {
             "pilot_end_entity_exists"
             | "pilot_end_insured"
             | "pilot_end_may_employ"
-            | "pilot_end_pass_measures",
+            | "pilot_end_results_published",
         ) => EndError::Unconfirmed,
         Some("pilot_end_by_the_steward") => EndError::NotSteward,
         _ => EndError::Database(error),

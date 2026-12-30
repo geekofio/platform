@@ -12,16 +12,18 @@ const FLAGS: [&str; 4] = [
     "--legal-entity-exists",
     "--insured",
     "--can-lawfully-employ",
-    "--pass-measures-met",
+    "--results-published",
 ];
 const GATES: &str = "pilot end: record that the pilot has ended, confirming\n  \
     --legal-entity-exists: a legal entity exists\n  \
     --insured: it is insured\n  \
     --can-lawfully-employ: it can lawfully employ where its workers are, directly or through an \
     employer of record\n  \
-    --pass-measures-met: the pilot's own pass measures in charter 5.7 are met\n\
-    This cannot be undone. After it, agents may be permitted real payments, contracts and \
-    outside messages once those actions exist.\n";
+    --results-published: the pilot's results against the measures in charter 5.7 are published, \
+    pass or fail\n\
+    This cannot be undone. Recording it changes no permission today, because nothing is gated on \
+    the record yet. A later version may permit agents real payments, contracts and outside \
+    messages once it is recorded.\n";
 const NOT_ENDED: &str = "the pilot has not ended\n";
 
 fn end<'a>(flags: &[&'a str]) -> Vec<&'a str> {
@@ -63,8 +65,8 @@ async fn without_the_employ_flag_nothing_is_recorded(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn without_the_pass_measures_flag_nothing_is_recorded(pool: PgPool) {
-    refused_without(pool, "--pass-measures-met").await;
+async fn without_the_results_flag_nothing_is_recorded(pool: PgPool) {
+    refused_without(pool, "--results-published").await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -139,8 +141,10 @@ async fn the_help_says_what_each_flag_confirms(pool: PgPool) {
         "Confirm that it is insured.",
         "Confirm that it can lawfully employ where its workers are, directly or through an \
          employer of record.",
-        "Confirm that the pilot's own pass measures in charter 5.7 are met.",
+        "Confirm that the pilot's results against the measures in charter 5.7 are published, pass \
+         or fail.",
         "This cannot be undone.",
+        "Recording it changes no permission today, because nothing is gated on the record yet.",
         "--yes",
     ] {
         assert!(help.contains(confirmed), "{confirmed}: {help}");
