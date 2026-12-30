@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/geekofio/platform/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### Features
+
+* **steward:** list open reservations and close a dead one ([#51](https://github.com/geekofio/platform/issues/51)) ([042437d](https://github.com/geekofio/platform/commit/042437d77fe654f93a8c82104021a3ea3e945734))
+* **store:** end every waiting request and unused approval at a stop ([#59](https://github.com/geekofio/platform/issues/59)) ([357d2d2](https://github.com/geekofio/platform/commit/357d2d202da10166d4973bcbbba2f38d9f190648))
+* **store:** keep written text where it can be deleted, with a keyed fingerprint ([#57](https://github.com/geekofio/platform/issues/57)) ([cb6cefd](https://github.com/geekofio/platform/commit/cb6cefd6232b9fd0b9ef014d09bf5a6168c2c98f))
+* **store:** move money once per action ([#58](https://github.com/geekofio/platform/issues/58)) ([ee1f492](https://github.com/geekofio/platform/commit/ee1f492dbd9a4152085f1fd2eece506202929913))
+* **store:** record actions under a caller's key ([#53](https://github.com/geekofio/platform/issues/53)) ([1bf0edf](https://github.com/geekofio/platform/commit/1bf0edf81949ff2c333d9ebb903fe5d27bf324c9))
+
 ## [0.3.0](https://github.com/geekofio/platform/compare/v0.2.0...v0.3.0) (2026-12-30)
 
 
