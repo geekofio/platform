@@ -9,7 +9,7 @@ use common::store::backdate;
 use common::*;
 use geekofio_steward::{REFUSED, USAGE};
 use geekofio_store::ledger::Micros;
-use geekofio_store::reservation::{self, ReservationError, Token};
+use geekofio_store::reservation::{self, MIN_CLOSE_AGE, ReservationError, Token};
 use sqlx::PgPool;
 
 const BOSS: &str = r#"Geekofio::Agent::"boss""#;
@@ -258,12 +258,16 @@ async fn a_commit_that_fails_is_not_claimed_either_way(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_help_says_what_a_close_can_lose(pool: PgPool) {
+async fn the_help_states_the_minimum_age_and_what_a_close_can_lose(pool: PgPool) {
     let out = done(&pool, &["reservations", "close", "--help"]).await;
 
     let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    for warning in [UNCOUNTED, OVER_CAP] {
-        assert!(words.contains(warning), "{out}");
+    let age = format!(
+        "Only one at least {}h old.",
+        MIN_CLOSE_AGE.as_secs() / HOUR.as_secs()
+    );
+    for said in [&age, UNCOUNTED, OVER_CAP] {
+        assert!(words.contains(said), "{said:?} not in {out}");
     }
 }
 
