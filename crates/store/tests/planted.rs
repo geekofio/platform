@@ -24,6 +24,7 @@ use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account, Written};
+use geekofio_store::pilot::{self, Confirmations, Pilot};
 use geekofio_store::reservation::{self, Charge, Token};
 use geekofio_store::stop;
 use geekofio_store::text;
@@ -173,6 +174,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_transaction(&gateway, &steward).await;
     use_actions(&gateway, &steward).await;
     use_text(&gateway, &steward).await;
+    use_pilot(&gateway, &steward, &auditor).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -329,6 +331,26 @@ async fn use_text(gateway: &PgPool, steward: &PgPool) {
     assert_eq!(text::read(gateway, note).await.unwrap(), None);
     assert!(text::delete(steward, id).await.unwrap());
     assert!(text::delete(steward, note).await.unwrap());
+}
+
+/// Recorded, read every way, and logged by the gateway's next entry.
+async fn use_pilot(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    assert_eq!(pilot::ended(gateway).await.unwrap(), Pilot::Running);
+    let confirmed = Confirmations {
+        legal_entity_exists: true,
+        insured: true,
+        may_lawfully_employ: true,
+        results_published: true,
+    };
+    pilot::end(steward, confirmed).await.unwrap();
+    let mut open = transaction(gateway).await.unwrap();
+    let read = pilot::ended_in(&mut open).await.unwrap();
+    open.commit().await.unwrap();
+    assert!(matches!(read, Pilot::Ended(_)), "{read:?}");
+    pilot::recorded_by(steward).await.unwrap();
+    let before = assert_sound(auditor).await.count;
+    append(gateway).await;
+    assert_eq!(assert_sound(auditor).await.count, before + 2);
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {

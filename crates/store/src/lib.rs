@@ -24,6 +24,7 @@ mod error;
 pub mod lease;
 pub mod ledger;
 mod migration;
+pub mod pilot;
 pub mod reservation;
 pub mod stop;
 pub mod text;

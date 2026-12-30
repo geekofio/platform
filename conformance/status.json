@@ -100,7 +100,8 @@
       "does": [
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
-        "An approval works once, for the agent and the request it was given for."
+        "An approval works once, for the agent and the request it was given for.",
+        "A person can record that the pilot has ended, and nothing is gated on the record yet."
       ],
       "cases": [
         {
@@ -122,6 +123,10 @@
         {
           "says": "The steward gives a shortened or wrong digest. Nothing is decided.",
           "test": "crates/steward/tests/requests.rs::only_the_requests_own_whole_digest_decides_it"
+        },
+        {
+          "says": "The gateway's own database role tries to record that the pilot has ended. Refused.",
+          "test": "crates/store/tests/pilot.rs::the_gateway_cannot_end_the_pilot"
         }
       ],
       "missing": [

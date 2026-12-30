@@ -128,6 +128,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         [
             grant("geekofio_auditor", "SELECT", "audit_entry.*"),
             grant("geekofio_auditor", "SELECT", "model_close.*"),
+            grant("geekofio_auditor", "SELECT", "pilot_end.*"),
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
             grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
@@ -268,6 +269,19 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "model_excess.*"),
             grant("geekofio_gateway", "SELECT", "model_reservation.*"),
             grant("geekofio_gateway", "SELECT", "model_settlement.*"),
+            grant("geekofio_gateway", "SELECT", "pilot_end.ended_at"),
+            grant("geekofio_gateway", "SELECT", "pilot_end.insured"),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "pilot_end.legal_entity_exists"
+            ),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "pilot_end.may_lawfully_employ"
+            ),
+            grant("geekofio_gateway", "SELECT", "pilot_end.results_published"),
             grant("geekofio_gateway", "SELECT", "spending_cap.*"),
             grant("geekofio_gateway", "SELECT", "spending_total.*"),
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
@@ -305,6 +319,18 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             ),
             grant("geekofio_steward", "INSERT", "model_close.reason"),
             grant("geekofio_steward", "INSERT", "model_close.reservation_id"),
+            grant("geekofio_steward", "INSERT", "pilot_end.insured"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "pilot_end.legal_entity_exists"
+            ),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "pilot_end.may_lawfully_employ"
+            ),
+            grant("geekofio_steward", "INSERT", "pilot_end.results_published"),
             grant("geekofio_steward", "INSERT", "spending_cap.micros"),
             grant("geekofio_steward", "INSERT", "steward_check_in.expires_at"),
             grant("geekofio_steward", "INSERT", "steward_resume.reason"),
@@ -328,6 +354,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "model_excess.*"),
             grant("geekofio_steward", "SELECT", "model_reservation.*"),
             grant("geekofio_steward", "SELECT", "model_settlement.*"),
+            grant("geekofio_steward", "SELECT", "pilot_end.*"),
             grant("geekofio_steward", "SELECT", "spending_cap.*"),
             grant("geekofio_steward", "SELECT", "spending_total.*"),
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
@@ -411,7 +438,7 @@ async fn the_roles_reach_the_lease_without_the_public_schema(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_auditor_can_read_the_log_the_stops_and_the_closes_and_nothing_else(pool: PgPool) {
+async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_more(pool: PgPool) {
     migrate(&pool).await;
     append(&pool).await;
     let auditor = session(&pool, AS_AUDITOR).await;
@@ -434,10 +461,12 @@ async fn the_auditor_can_read_the_log_the_stops_and_the_closes_and_nothing_else(
         "delete from geekofio.steward_resume",
         "insert into geekofio.model_close default values",
         "delete from geekofio.model_close",
+        "insert into geekofio.pilot_end default values",
+        "delete from geekofio.pilot_end",
     ] {
         assert_denied(&auditor, sql).await;
     }
-    for table in ["steward_stop", "steward_resume", "model_close"] {
+    for table in ["steward_stop", "steward_resume", "model_close", "pilot_end"] {
         let sql = format!("select * from geekofio.{table}");
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .fetch_all(&auditor)
@@ -451,7 +480,7 @@ async fn the_auditor_can_read_the_log_the_stops_and_the_closes_and_nothing_else(
           where relnamespace = 'geekofio'::regnamespace
             and relkind in ('r', 'p', 'v', 'm', 'f', 'S')
             and relname not in
-                ('audit_entry', 'model_close', 'steward_stop', 'steward_resume')",
+                ('audit_entry', 'model_close', 'pilot_end', 'steward_stop', 'steward_resume')",
     )
     .fetch_all(&pool)
     .await

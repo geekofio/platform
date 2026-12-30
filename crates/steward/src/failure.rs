@@ -2,6 +2,7 @@
 
 use geekofio_store::StoreError;
 use geekofio_store::ledger::LedgerError;
+use geekofio_store::pilot::EndError;
 use geekofio_store::reservation::CloseError;
 use geekofio_store::stop::{ResumeError, StopError};
 
@@ -67,9 +68,10 @@ impl From<StoreError> for Failure {
             StoreError::Database(error) => error.into(),
             StoreError::ApprovalBusy | StoreError::AgentBusy | StoreError::LeaseBusy => busy(),
             StoreError::Stopped => stopped(),
-            error @ (StoreError::Audit(_) | StoreError::Row { .. } | StoreError::Time) => {
-                Self::Database(escape(&error.to_string()))
-            }
+            error @ (StoreError::Audit(_)
+            | StoreError::Row { .. }
+            | StoreError::PilotRecord
+            | StoreError::Time) => Self::Database(escape(&error.to_string())),
             error => Self::Refused(escape(&error.to_string())),
         }
     }
@@ -146,6 +148,16 @@ pub(crate) fn failed_close(error: CloseError) -> Failure {
         CloseError::Unknown(error) => unsure(lost(&error)),
         CloseError::Database(error) => error.into(),
         CloseError::Busy => busy(),
+        error => Failure::Refused(format!("nothing was written: {error}")),
+    }
+}
+
+/// Why the end of the pilot was not recorded, or may not have been.
+pub(crate) fn failed_end(error: EndError) -> Failure {
+    match error {
+        EndError::Unknown(error) => unsure(lost(&error)),
+        EndError::Database(error) => error.into(),
+        EndError::Busy => busy(),
         error => Failure::Refused(format!("nothing was written: {error}")),
     }
 }
@@ -235,8 +247,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_commit_leaves_the_end_of_the_pilot_unsure() {
+        let lost = || sqlx::Error::PoolTimedOut;
+        let (code, why) = failed_end(EndError::Unknown(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(why.contains("may or may not"), "{why}");
+        let (code, why) = failed_end(EndError::Database(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(!why.contains("may or may not"), "{why}");
+        for error in [EndError::Busy, EndError::AlreadyEnded] {
+            let (code, why) = failed_end(error).report();
+            assert_eq!(code, REFUSED);
+            assert!(why.contains("nothing was written"), "{why}");
+        }
+        let (_, why) = failed_end(EndError::Busy).report();
+        assert!(why.contains("the database is busy"), "{why}");
+    }
+
+    #[test]
     fn what_cannot_be_trusted_is_not_a_refusal() {
         assert_eq!(Failure::from(StoreError::Time).report().0, UNTRUSTED);
+        assert_eq!(Failure::from(StoreError::PilotRecord).report().0, UNTRUSTED);
         assert_eq!(Failure::from(StoreError::Altered).report().0, REFUSED);
         assert_eq!(
             Failure::Usage(String::new()).report(),
