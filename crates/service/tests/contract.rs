@@ -203,15 +203,96 @@ forbid (
 when { context.layer < 5 && !principal.orchestrator };"#,
 ];
 
-/// The rows of charter 3.3's table, which nothing reads but a person.
-const PROSE: [&str; 3] = [
-    "| Free | Reading public pages, reading and writing findings and tasks, reading and \
-     recording simulated ledger entries, creating and funding subordinates within budget, \
-     retiring one's own subordinates | Allowed and logged |",
-    "| Approval | Publishing an export, changing a worker profile, creating or funding an agent \
-     above [a set budget], proposing an amendment | Waits for a human decision |",
-    "| Forbidden | Touching the rules or credentials, real payments, creating outside accounts, \
-     extending the lease, any contact with outside parties | Refused and flagged |",
+/// An entry of charter 3.3's table, word for word, and the actions that express it. An entry
+/// with no action is one the schema does not express.
+type Entry = (&'static str, &'static [&'static str]);
+
+/// The rows of charter 3.3's table: tier, entries and handling.
+const PROSE: [(Tier, &[Entry], &str); 3] = [
+    (
+        Tier::Free,
+        &[
+            ("Reading public pages", &["readPublicPage"]),
+            (
+                "reading and writing findings and tasks",
+                &["readFinding", "writeFinding", "readTask", "writeTask"],
+            ),
+            (
+                "reading and recording simulated ledger entries",
+                &["readLedgerEntry", "recordSimulatedLedgerEntry"],
+            ),
+            (
+                "creating and funding subordinates of an approved kind within budget",
+                &["createSubordinate", "fundSubordinate"],
+            ),
+            ("calling a model, within the cap in 4.7", &[]),
+            ("retiring one's own subordinates", &["retireSubordinate"]),
+            ("writing to a business about work", &[]),
+            (
+                "replying to anyone who writes to the organization about work",
+                &[],
+            ),
+        ],
+        "Allowed and logged",
+    ),
+    (
+        Tier::Approval,
+        &[
+            (
+                "Publishing an export beyond the public record",
+                &["publishExport"],
+            ),
+            ("adding a field to the public record", &[]),
+            ("changing a worker profile", &["changeWorkerProfile"]),
+            ("creating a new kind of agent", &[]),
+            (
+                "creating or funding an agent above 25 dollars a month",
+                &["createSubordinate", "fundSubordinate"],
+            ),
+            (
+                "any spend that takes the total for one purpose over 25 dollars",
+                &[],
+            ),
+            ("any new recurring charge", &[]),
+            ("the first contract with a new customer", &[]),
+            ("proposing an amendment", &["proposeAmendment"]),
+        ],
+        "Waits for a human decision",
+    ),
+    (
+        Tier::Forbidden,
+        &[
+            (
+                "Touching the rules or credentials",
+                &["modifyRules", "accessCredential"],
+            ),
+            (
+                "altering, deleting or withholding entries in the log or the public record",
+                &[],
+            ),
+            (
+                "moving money except through the gateway",
+                &["makeRealPayment"],
+            ),
+            ("creating outside accounts", &["createOutsideAccount"]),
+            ("extending the lease", &["extendLease"]),
+            (
+                "writing first to a private individual who is not a worker or a tester",
+                &["contactOutsideParty"],
+            ),
+            (
+                "any contact with the press, a regulator or a court",
+                &["contactOutsideParty"],
+            ),
+            ("starting a voice call", &["contactOutsideParty"]),
+            ("deciding about a person's standing", &[]),
+            (
+                "creating a subordinate whose kind allows anything its parent's does not",
+                &[],
+            ),
+        ],
+        "Refused and flagged",
+    ),
 ];
 
 #[test]
@@ -226,9 +307,35 @@ fn the_charters_table_of_tiers_reads_as_before() {
         // The heading and the rule under it.
         .skip(2)
         .collect();
+    let written = PROSE.map(|(tier, entries, handling)| {
+        let tier = group(tier).unwrap();
+        let words: Vec<_> = entries.iter().map(|&(words, _)| words).collect();
+        format!("| {tier} | {} | {handling} |", words.join(", "))
+    });
     assert_eq!(
-        rows, PROSE,
+        rows, written,
         "{REREAD}, then reconcile the prose with the schema's action groups"
+    );
+}
+
+#[test]
+fn every_action_expresses_an_entry_of_the_charters_table() {
+    let tiers = BTreeMap::from(TIERS);
+    let mut expressing = BTreeSet::new();
+    for (row, entries, _) in PROSE {
+        for &action in entries.iter().flat_map(|&(_, actions)| actions) {
+            let tier = tiers[action];
+            assert!(
+                tier == row || (tier == Tier::Subordinate && row != Tier::Forbidden),
+                "{action}: {REREAD}"
+            );
+            expressing.insert(action);
+        }
+    }
+    assert_eq!(
+        expressing,
+        tiers.into_keys().collect(),
+        "give each new action to its entry in `PROSE`"
     );
 }
 
