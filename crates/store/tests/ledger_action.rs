@@ -8,6 +8,7 @@ mod common;
 
 use acts::*;
 use books::*;
+use common::session;
 use geekofio_store::action::{ActionId, Caller};
 use sqlx::PgPool;
 
@@ -70,6 +71,26 @@ async fn a_row_cannot_name_an_action_that_does_not_exist(pool: PgPool) {
     .await;
 
     assert_eq!(assert_balanced(&books.owner).await, 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_replica_session_cannot_name_one_either(pool: PgPool) {
+    let books = funded(pool).await;
+    let replica = "set session_replication_role = replica; set role geekofio_gateway";
+    let replica = session(&books.owner, replica).await;
+    let unknown = under("delegate", "root", "a", ActionId(99));
+    let named = Some("ledger_transaction_of_an_action");
+
+    refused(&replica, unknown.clone(), FOREIGN_KEY_VIOLATION, named).await;
+    ok(&replica, insert("delegate", "root", "a", "1")).await;
+
+    // The foreign key holds without the trigger.
+    ok(
+        &books.owner,
+        "alter table geekofio.ledger_transaction disable trigger action_of_a_movement",
+    )
+    .await;
+    refused(&books.gateway, unknown, FOREIGN_KEY_VIOLATION, named).await;
 }
 
 #[sqlx::test(migrations = false)]

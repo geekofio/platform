@@ -18,24 +18,6 @@ const AGENT: Caller<'_> = Caller::Agent("a");
 const RESTRICT: &str = "23001";
 const TABLES: [&str; 4] = ["action", "action_held", "action_allowed", "action_end"];
 
-fn held(action: i64, request: i64) -> String {
-    format!("insert into geekofio.action_held (action_id, request_id) values ({action}, {request})")
-}
-
-fn allowed(action: i64, sequence: u64) -> String {
-    format!(
-        "insert into geekofio.action_allowed (action_id, audit_sequence)
-         values ({action}, {sequence})"
-    )
-}
-
-fn end(action: i64, outcome: &str, sequence: u64, result: &str) -> String {
-    format!(
-        "insert into geekofio.action_end (action_id, outcome, audit_sequence, result)
-         values ({action}, '{outcome}', {sequence}, {result})"
-    )
-}
-
 #[sqlx::test(migrations = false)]
 async fn the_state_is_the_furthest_the_action_has_got(pool: PgPool) {
     migrate(&pool).await;
@@ -53,9 +35,9 @@ async fn the_state_is_the_furthest_the_action_has_got(pool: PgPool) {
     };
 
     assert_eq!(seen().await, State::Begun);
-    ok(&gateway, held(id.0, request.0)).await;
+    ok(&gateway, hold(id.0, request.0)).await;
     assert_eq!(seen().await, State::Held(request));
-    ok(&gateway, allowed(id.0, 0)).await;
+    ok(&gateway, allow(id.0, 0)).await;
     assert_eq!(seen().await, State::Allowed { sequence: 0 });
     ok(&gateway, end(id.0, "done", 1, r#"'{"b": 1,  "a": 2}'"#)).await;
     let done = State::Ended {
@@ -74,24 +56,25 @@ async fn the_state_is_the_furthest_the_action_has_got(pool: PgPool) {
 async fn each_ending_reads_back_and_no_other_is_stored_or_read(pool: PgPool) {
     migrate(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
-    append(&gateway).await;
-    for (word, ending) in [
-        ("refused", Ending::Refused),
-        ("done", Ending::Done),
-        ("failed", Ending::Failed),
+    for (sequence, word, ending) in [
+        (0, "refused", Ending::Refused),
+        (1, "done", Ending::Done),
+        (2, "failed", Ending::Failed),
     ] {
+        append(&gateway).await;
         let id = begun(&gateway, AGENT, word).await;
-        ok(&gateway, end(id.0, word, 0, "null")).await;
+        ok(&gateway, end(id.0, word, sequence, "null")).await;
         let ended = State::Ended {
             ending,
-            sequence: 0,
+            sequence: sequence.try_into().unwrap(),
             result: None,
         };
         assert_eq!(action::state(&gateway, id).await.unwrap(), ended);
     }
 
+    append(&gateway).await;
     let id = begun(&gateway, AGENT, "k").await;
-    let other = end(id.0, "other", 0, "null");
+    let other = end(id.0, "other", 3, "null");
     let known = Some("action_end_outcome_known");
     refused(&gateway, other.clone(), CHECK_VIOLATION, known).await;
     ok(
@@ -108,11 +91,11 @@ async fn each_ending_reads_back_and_no_other_is_stored_or_read(pool: PgPool) {
 
     ok(
         &pool,
-        "alter table geekofio.action_allowed drop constraint action_allowed_sequence_not_negative",
+        "alter table geekofio.action_allowed disable trigger action_names_an_entry",
     )
     .await;
     let id = begun(&gateway, AGENT, "l").await;
-    ok(&gateway, allowed(id.0, 0).replace(", 0)", ", -1)")).await;
+    ok(&gateway, allow(id.0, -1)).await;
     let state = action::state(&gateway, id).await;
     assert!(
         matches!(state, Err(ActionError::Unreadable("log entry number"))),
@@ -127,42 +110,36 @@ async fn each_record_is_made_once_and_names_what_exists(pool: PgPool) {
     let request = file(&gateway, &publish()).await.0;
     let spare = file(&gateway, &publish()).await.0;
     append(&gateway).await;
+    append(&gateway).await;
     let (one, two) = (
         begun(&gateway, AGENT, "one").await.0,
         begun(&gateway, AGENT, "two").await.0,
     );
     let none = two + 1;
 
-    for sql in [
-        held(none, request),
-        held(one, spare + 1),
-        allowed(none, 0),
-        end(none, "done", 0, "null"),
+    for (sql, constraint) in [
+        (hold(none, request), "action_held_of_an_action"),
+        (hold(one, spare + 1), "action_held_request_id_fkey"),
+        (allow(none, 0), "action_allowed_of_an_action"),
+        (allow(one, 2), "action_allowed_of_an_entry"),
+        (end(none, "done", 0, "null"), "action_end_of_an_action"),
+        (end(one, "done", 2, "null"), "action_end_of_an_entry"),
     ] {
-        refused(&gateway, sql, FOREIGN_KEY_VIOLATION, None).await;
+        refused(&gateway, sql, FOREIGN_KEY_VIOLATION, Some(constraint)).await;
     }
-    for (table, sql) in [
-        (
-            "action_allowed",
-            "insert into geekofio.action_allowed values ({one}, -1)",
-        ),
-        (
-            "action_end",
-            "insert into geekofio.action_end values ({one}, 'done', -1)",
-        ),
+    ok(&gateway, hold(one, request)).await;
+    ok(&gateway, allow(one, 0)).await;
+    for (sql, constraint) in [
+        (hold(one, spare), "action_held_once"),
+        (hold(two, request), "action_held_request_once"),
+        (allow(one, 0), "action_allowed_once"),
     ] {
-        let sql = sql.replace("{one}", &one.to_string());
-        let constraint = format!("{table}_sequence_not_negative");
-        refused(&pool, sql, CHECK_VIOLATION, Some(&constraint)).await;
+        refused(&gateway, sql, UNIQUE_VIOLATION, Some(constraint)).await;
     }
-    ok(&gateway, held(one, request)).await;
-    ok(&gateway, allowed(one, 0)).await;
     ok(&gateway, end(one, "done", 0, "null")).await;
     for (sql, constraint) in [
-        (held(one, spare), "action_held_once"),
-        (held(two, request), "action_held_request_once"),
-        (allowed(one, 0), "action_allowed_once"),
-        (end(one, "failed", 0, "null"), "action_end_once"),
+        (end(one, "failed", 1, "null"), "action_end_once"),
+        (end(two, "done", 0, "null"), "action_end_entry_once"),
     ] {
         refused(&gateway, sql, UNIQUE_VIOLATION, Some(constraint)).await;
     }
@@ -174,8 +151,8 @@ async fn recorded(pool: &PgPool) {
     let request = file(&gateway, &publish()).await.0;
     append(&gateway).await;
     let id = begun(&gateway, AGENT, "k").await.0;
-    ok(&gateway, held(id, request)).await;
-    ok(&gateway, allowed(id, 0)).await;
+    ok(&gateway, hold(id, request)).await;
+    ok(&gateway, allow(id, 0)).await;
     ok(&gateway, end(id, "done", 0, "null")).await;
 }
 
@@ -231,7 +208,7 @@ async fn the_roles_write_only_what_is_theirs(pool: PgPool) {
             }
         }
     }
-    for sql in [held(1, 1), allowed(1, 0), end(1, "done", 0, "null")] {
+    for sql in [hold(1, 1), allow(1, 0), end(1, "done", 0, "null")] {
         denied(&steward, sql.clone()).await;
         denied(&auditor, sql).await;
     }

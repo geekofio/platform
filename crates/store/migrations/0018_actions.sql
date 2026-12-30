@@ -21,33 +21,39 @@ create table geekofio.action (
 -- An action waits for the steward's answer to this request.
 create table geekofio.action_held (
     action_id pg_catalog.int8
-        constraint action_held_once primary key references geekofio.action (id),
+        constraint action_held_once primary key
+        constraint action_held_of_an_action references geekofio.action (id),
     request_id pg_catalog.int8 not null
         constraint action_held_request_once unique
         references geekofio.approval_request (id)
 );
 
--- An action was logged as allowed before its effect, which leaves the database.
+-- An action was logged as allowed before its effect, which leaves the database. The log entries
+-- named here and below have no foreign key, so that the log's owner can still rebuild it alone.
 create table geekofio.action_allowed (
     action_id pg_catalog.int8
-        constraint action_allowed_once primary key references geekofio.action (id),
-    audit_sequence pg_catalog.int8 not null,
-    constraint action_allowed_sequence_not_negative
-        check (audit_sequence operator(pg_catalog.>=) 0)
+        constraint action_allowed_once primary key
+        constraint action_allowed_of_an_action references geekofio.action (id),
+    audit_sequence pg_catalog.int8 not null
 );
 
 -- How an action ended, the entry that says so, and what a retry is answered with.
 create table geekofio.action_end (
     action_id pg_catalog.int8
-        constraint action_end_once primary key references geekofio.action (id),
+        constraint action_end_once primary key
+        constraint action_end_of_an_action references geekofio.action (id),
     outcome pg_catalog.text not null,
     audit_sequence pg_catalog.int8 not null,
     result pg_catalog.json,
-    constraint action_end_sequence_not_negative
-        check (audit_sequence operator(pg_catalog.>=) 0),
+    constraint action_end_entry_once unique (audit_sequence),
     constraint action_end_outcome_known check (outcome operator(pg_catalog.=) any
-        (array['refused', 'done', 'failed']::pg_catalog.text[]))
+        (array['refused', 'done', 'failed']::pg_catalog.text[])),
+    constraint action_end_result_small
+        check (pg_catalog.octet_length(result::pg_catalog.text) operator(pg_catalog.<=) 4096)
 );
+
+comment on column geekofio.action_end.result is
+    'What a retry is answered with. Never a body or a secret: no row here can be removed.';
 
 -- One action moves money out of an account once.
 alter table geekofio.ledger_transaction
@@ -77,8 +83,100 @@ begin
 end
 $$;
 
+-- The rows that say what became of one action take turns on its row, so that none is held or
+-- allowed once it has ended. Definer, to lock the action, which no role may update.
+create function geekofio.action_open() returns pg_catalog.trigger
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+declare
+    acted geekofio.action;
+begin
+    -- An older snapshot would not show an end committed during the wait below.
+    if (pg_catalog.current_setting('transaction_isolation')
+            operator(pg_catalog.=) 'read committed') is not true then
+        raise exception using
+            errcode = 'feature_not_supported',
+            message = 'an action is recorded at read committed only';
+    end if;
+    select * into acted from geekofio.action a
+     where a.id operator(pg_catalog.=) new.action_id
+       for no key update;
+    -- A replica session skips foreign keys.
+    if not found then
+        raise exception using
+            errcode = 'foreign_key_violation',
+            constraint = tg_table_name::pg_catalog.text operator(pg_catalog.||) '_of_an_action',
+            message = 'no such action';
+    end if;
+    if acted.caller operator(pg_catalog.=) 'steward' then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'action_record_not_the_stewards',
+            message = 'nothing records what became of a steward''s action';
+    end if;
+    if tg_table_name operator(pg_catalog.<>) 'action_end' and exists (
+        select from geekofio.action_end e
+         where e.action_id operator(pg_catalog.=) new.action_id)
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'action_not_ended',
+            message = 'the action has ended';
+    end if;
+    return new;
+end
+$$;
+
+create function geekofio.action_names_an_entry() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    -- A null is left for the column to refuse.
+    if new.audit_sequence is not null and not exists (
+        select from geekofio.audit_entry e
+         where e.sequence operator(pg_catalog.=) new.audit_sequence)
+    then
+        raise exception using
+            errcode = 'foreign_key_violation',
+            constraint = tg_table_name::pg_catalog.text operator(pg_catalog.||) '_of_an_entry',
+            message = 'no such log entry';
+    end if;
+    return new;
+end
+$$;
+
+-- A replica session skips foreign keys.
+create function geekofio.action_of_a_movement() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if not exists (
+        select from geekofio.action a where a.id operator(pg_catalog.=) new.action_id)
+    then
+        raise exception using
+            errcode = 'foreign_key_violation',
+            constraint = 'ledger_transaction_of_an_action',
+            message = 'no such action';
+    end if;
+    return new;
+end
+$$;
+
 create trigger action_authorise before insert on geekofio.action
     for each row execute function geekofio.action_authorise();
+create trigger action_open before insert on geekofio.action_held
+    for each row execute function geekofio.action_open();
+create trigger action_open before insert on geekofio.action_allowed
+    for each row execute function geekofio.action_open();
+create trigger action_open before insert on geekofio.action_end
+    for each row execute function geekofio.action_open();
+create trigger action_names_an_entry before insert on geekofio.action_allowed
+    for each row execute function geekofio.action_names_an_entry();
+create trigger action_names_an_entry before insert on geekofio.action_end
+    for each row execute function geekofio.action_names_an_entry();
+create trigger action_of_a_movement before insert on geekofio.ledger_transaction
+    for each row when (new.action_id is not null)
+    execute function geekofio.action_of_a_movement();
 create trigger action_is_final before update or delete or truncate on geekofio.action
     for each statement execute function geekofio.agent_is_final();
 create trigger action_held_is_final before update or delete or truncate on geekofio.action_held
@@ -95,8 +193,17 @@ alter table geekofio.action enable always trigger action_is_final;
 alter table geekofio.action_held enable always trigger action_held_is_final;
 alter table geekofio.action_allowed enable always trigger action_allowed_is_final;
 alter table geekofio.action_end enable always trigger action_end_is_final;
+alter table geekofio.action_held enable always trigger action_open;
+alter table geekofio.action_allowed enable always trigger action_open;
+alter table geekofio.action_end enable always trigger action_open;
+alter table geekofio.action_allowed enable always trigger action_names_an_entry;
+alter table geekofio.action_end enable always trigger action_names_an_entry;
+alter table geekofio.ledger_transaction enable always trigger action_of_a_movement;
 
 revoke all on function geekofio.action_authorise() from public;
+revoke all on function geekofio.action_names_an_entry() from public;
+revoke all on function geekofio.action_of_a_movement() from public;
+revoke all on function geekofio.action_open() from public;
 
 do $$
 declare
@@ -124,8 +231,12 @@ begin
                          p.oid::pg_catalog.regprocedure::pg_catalog.text,
                      p.proacl, p.proowner
                 from pg_catalog.pg_proc p
-               where p.oid operator(pg_catalog.=)
-                         'geekofio.action_authorise()'::pg_catalog.regprocedure::pg_catalog.oid
+               where p.oid operator(pg_catalog.=) any (array[
+                         'geekofio.action_authorise()'::pg_catalog.regprocedure,
+                         'geekofio.action_names_an_entry()'::pg_catalog.regprocedure,
+                         'geekofio.action_of_a_movement()'::pg_catalog.regprocedure,
+                         'geekofio.action_open()'::pg_catalog.regprocedure
+                     ]::pg_catalog.oid[])
           ) granted
          cross join lateral pg_catalog.aclexplode(granted.acl) a
           left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
