@@ -347,8 +347,7 @@ impl Gateway {
         let registered = judged.registered.clone();
         let registered = registered.as_ref();
         // A held create's name was registered by this action and by nothing else.
-        let proposed =
-            matches!(effect, Effect::Create(_)).then(|| judged.subject.resource.clone());
+        let proposed = matches!(effect, Effect::Create(_)).then(|| judged.subject.resource.clone());
         let mut pauses = BUSY_PAUSES.into_iter();
         loop {
             match self.make(acting, &judged, effect).await {

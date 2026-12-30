@@ -440,10 +440,7 @@ pub async fn hold_return_in(
     free
 }
 
-async fn free_under_lock(
-    transaction: &mut PgConnection,
-    child: &str,
-) -> Result<i64, LedgerError> {
+async fn free_under_lock(transaction: &mut PgConnection, child: &str) -> Result<i64, LedgerError> {
     let free: Option<i64> = sqlx::query_scalar(HOLD_RETURN)
         .bind(child)
         .fetch_one(&mut *transaction)

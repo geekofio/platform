@@ -311,9 +311,7 @@ pub async fn enter(
     key: &Key,
 ) -> Result<Option<Entered>, ActionError> {
     let mut transaction = durable::begin(pool).await?;
-    sqlx::query(UNBOUNDED)
-        .fetch_one(&mut *transaction)
-        .await?;
+    sqlx::query(UNBOUNDED).fetch_one(&mut *transaction).await?;
     let entered: bool = sqlx::query_scalar(ENTER)
         .bind(caller.name())
         .bind(key.as_str())

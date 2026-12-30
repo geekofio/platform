@@ -245,7 +245,10 @@ async fn the_lease_is_read_after_the_last_entry(pool: PgPool) {
     let acted = act(&world, "lead", "k", fund("worker", 1)).await;
 
     assert_eq!(refusal(acted), ReasonCode::Overtaken);
-    assert_eq!(world.last().await.detail(), "the steward has stopped the system");
+    assert_eq!(
+        world.last().await.detail(),
+        "the steward has stopped the system"
+    );
     assert_untouched(&world).await;
 }
 

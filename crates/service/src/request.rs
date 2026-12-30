@@ -135,9 +135,7 @@ impl Records<'_> {
         target: &EntityUid,
         draft: &mut Draft,
     ) -> Result<(String, RestrictedExpression), Box<DenyReason>> {
-        let line = agents::lineage(self.pool, target)
-            .await
-            .map_err(registry)?;
+        let line = agents::lineage(self.pool, target).await.map_err(registry)?;
         let is_child = line.iter().rev().nth(1) == Some(actor);
         let flag = (
             "actorIsParent".to_owned(),

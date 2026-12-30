@@ -52,7 +52,10 @@ async fn a_request_stands_where_its_records_leave_it(pool: PgPool) {
     assert_eq!(standing(ended).await, Standing::Ended);
 
     let unknown = approval::standing(&gateway, RequestId(99)).await;
-    assert!(matches!(unknown, Err(StoreError::Database(_))), "{unknown:?}");
+    assert!(
+        matches!(unknown, Err(StoreError::Database(_))),
+        "{unknown:?}"
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -109,15 +112,19 @@ async fn a_key_is_acted_on_by_one_at_a_time(pool: PgPool) {
     migrate(&pool).await;
     let one = session(&pool, AS_GATEWAY).await;
     let two = session(&pool, AS_GATEWAY).await;
-    let enter = async |pool, caller, name: &str| {
-        action::enter(pool, caller, &key(name)).await.unwrap()
-    };
+    let enter =
+        async |pool, caller, name: &str| action::enter(pool, caller, &key(name)).await.unwrap();
 
     let entered = enter(&one, AGENT, "k").await.unwrap();
     assert!(enter(&two, AGENT, "k").await.is_none());
     // Another key, and another caller's.
     for (caller, name) in [(AGENT, "l"), (Caller::Agent("b"), "k")] {
-        enter(&two, caller, name).await.unwrap().release().await.unwrap();
+        enter(&two, caller, name)
+            .await
+            .unwrap()
+            .release()
+            .await
+            .unwrap();
     }
 
     entered.release().await.unwrap();

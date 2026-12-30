@@ -84,7 +84,10 @@ async fn a_key_names_one_request(pool: PgPool) {
     }
     // A conflict writes nothing and registers nobody.
     assert_eq!(world.count("geekofio.audit_entry").await, entries);
-    assert_eq!(world.count("geekofio.agent where uid like '%other%'").await, 0);
+    assert_eq!(
+        world.count("geekofio.agent where uid like '%other%'").await,
+        0
+    );
     assert_eq!(world.holds("worker").await, WORKER_HOLDS + 1);
     // Each agent has its own keys.
     done(act(&world, "boss", "f", fund("lead", 1)).await);
