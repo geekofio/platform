@@ -205,6 +205,7 @@ when { context.layer < 5 && !principal.orchestrator };"#,
 
 /// An entry of charter 3.3's table, word for word, and the actions that express it. An entry
 /// with no action is one the schema does not express.
+/// A listed action may be stricter or looser than its words; `conformance/status.json` has the gaps.
 type Entry = (&'static str, &'static [&'static str]);
 
 /// The rows of charter 3.3's table: tier, entries and handling.
@@ -320,21 +321,25 @@ fn the_charters_table_of_tiers_reads_as_before() {
 
 #[test]
 fn every_action_expresses_an_entry_of_the_charters_table() {
-    let tiers = BTreeMap::from(TIERS);
-    let mut expressing = BTreeSet::new();
+    // The row of each entry an action is listed under.
+    let mut listed = BTreeMap::<_, Vec<Tier>>::new();
     for (row, entries, _) in PROSE {
         for &action in entries.iter().flat_map(|&(_, actions)| actions) {
-            let tier = tiers[action];
-            assert!(
-                tier == row || (tier == Tier::Subordinate && row != Tier::Forbidden),
-                "{action}: {REREAD}"
-            );
-            expressing.insert(action);
+            listed.entry(action).or_default().push(row);
         }
     }
+    let expected = TIERS.map(|(action, tier)| {
+        let rows = match action {
+            "createSubordinate" | "fundSubordinate" => vec![Tier::Free, Tier::Approval],
+            "retireSubordinate" => vec![Tier::Free],
+            "contactOutsideParty" => vec![Tier::Forbidden; 3],
+            _ => vec![tier],
+        };
+        (action, rows)
+    });
     assert_eq!(
-        expressing,
-        tiers.into_keys().collect(),
+        listed,
+        expected.into_iter().collect(),
         "give each new action to its entry in `PROSE`"
     );
 }
