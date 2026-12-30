@@ -118,6 +118,26 @@ async fn another_movement_out_of_the_same_account_is_refused(pool: PgPool) {
     assert_eq!(assert_balanced(&books.owner).await, 2);
 }
 
+/// The same accounts, amount and memo ask for a `delegate` one way and a `return` the other.
+#[sqlx::test(migrations = false)]
+async fn the_other_kind_between_the_same_accounts_is_refused(pool: PgPool) {
+    let books = funded(pool).await;
+    let gateway = &books.gateway;
+    let given = Some(begun(gateway, AGENT, "given").await);
+    let taken = Some(begun(gateway, AGENT, "taken").await);
+
+    ledger::delegate(gateway, "root", "a", micros(10), "", given)
+        .await
+        .unwrap();
+    assert_mismatch(ledger::give_back(gateway, "root", "a", micros(10), "", given).await);
+    ledger::give_back(gateway, "a", "root", micros(10), "", taken)
+        .await
+        .unwrap();
+    assert_mismatch(ledger::delegate(gateway, "a", "root", micros(10), "", taken).await);
+
+    assert_eq!(assert_balanced(&books.owner).await, 3);
+}
+
 #[sqlx::test(migrations = false)]
 async fn one_action_moves_money_out_of_each_account_once(pool: PgPool) {
     let books = funded(pool).await;

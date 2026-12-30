@@ -52,6 +52,8 @@ impl From<sqlx::Error> for LedgerError {
             Some("spending_cap_set") => Self::NoCap,
             Some("spending_month_not_past") => Self::Time,
             Some("ledger_transaction_of_an_action") => Self::UnknownAction,
+            // Another writer made the action's movement first. Run the transaction again.
+            Some("ledger_transaction_action_once") => Self::Busy,
             _ => Self::Database(error),
         }
     }
@@ -109,9 +111,11 @@ const RECORD: &str = "
 ";
 
 // Whether what an action moved out of an account is this movement: no row if it moved nothing
-// out of it. The two accounts fix the kind.
+// out of it. The kind is compared because a request with the accounts of a `delegate` or a
+// `return` can ask for the other.
 const WRITTEN: &str = "
-    select t.kind operator(pg_catalog.=) $3
+    select m.kind operator(pg_catalog.=) $8
+           and t.kind operator(pg_catalog.=) $3
            and ($4::pg_catalog.text is null or t.agent_uid operator(pg_catalog.=) $4)
            and m.amount_micros operator(pg_catalog.=) $5
            and m.memo operator(pg_catalog.=) $6
@@ -178,6 +182,8 @@ const REGISTRY_PAUSES: [Duration; 3] = [
 ];
 
 /// `Now` if the call moved the money, `Before` if it found the action's movement recorded.
+/// `Before` can answer the caller's own earlier attempt, whose commit reply was lost, so it does
+/// not say that someone else handled the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Written {
     Now,
@@ -476,6 +482,7 @@ impl<'a> Transfer<'a> {
             .bind(self.amount.get())
             .bind(self.memo)
             .bind(action.0)
+            .bind(self.kind)
             .fetch_optional(reader)
             .await?;
         match same {

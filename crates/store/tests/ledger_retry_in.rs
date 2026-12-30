@@ -179,18 +179,112 @@ async fn two_transactions_racing_one_action_leave_one_movement(pool: PgPool) {
 async fn a_second_transaction_moves_the_money_if_the_first_rolls_back(pool: PgPool) {
     let books = funded(pool).await;
     let callers = pool_of(&books.owner, AS_GATEWAY, 2).await;
+
+    // A delegation waits on accounts too, and pay on the ledger's index alone.
+    for kind in ["down", "pay"] {
+        let action = begun(&books.gateway, AGENT, kind).await;
+        let ask = async |open: &mut Transaction| match kind {
+            "down" => down(open, 1, action).await,
+            _ => pay(open, action).await,
+        };
+        let mut first = open(&callers).await;
+        let mut second = open(&callers).await;
+        ask(&mut first).await.unwrap();
+
+        let rollback = async {
+            until_blocked(&books.owner).await;
+            first.rollback().await.unwrap();
+        };
+        let (beside, ()) = tokio::join!(ask(&mut second), rollback);
+
+        assert_eq!(beside.unwrap(), Written::Now, "{kind}");
+        second.commit().await.unwrap();
+    }
+
+    assert_eq!(assert_balanced(&books.owner).await, 3);
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_transactions_racing_one_funding_leave_one_movement(pool: PgPool) {
+    let books = tree(pool).await;
+    let callers = pool_of(&books.owner, AS_STEWARD, 2).await;
+    let action = begun(&books.steward, Caller::Steward, "k").await;
+    let fund = async |open: &mut Transaction| {
+        ledger::fund_in(open, "root", micros(1), "", Some(action)).await
+    };
+    let mut first = open(&callers).await;
+    let mut second = open(&callers).await;
+    assert_eq!(fund(&mut first).await.unwrap(), Written::Now);
+
+    let commit = async {
+        until_blocked(&books.owner).await;
+        first.commit().await.unwrap();
+    };
+    let (beside, ()) = tokio::join!(fund(&mut second), commit);
+
+    assert_eq!(beside.unwrap(), Written::Before);
+    second.commit().await.unwrap();
+    assert_eq!(assert_balanced(&books.owner).await, 1);
+}
+
+fn assert_spoiled(commit: Result<(), StoreError>) {
+    assert!(matches!(commit, Err(StoreError::Spoiled)), "{commit:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wait_for_the_actions_lock_ends_in_busy(pool: PgPool) {
+    let books = funded(pool).await;
+    let callers = pool_of(&books.owner, AS_GATEWAY, 2).await;
     let action = begun(&books.gateway, AGENT, "k").await;
     let mut first = open(&callers).await;
     let mut second = open(&callers).await;
     down(&mut first, 1, action).await.unwrap();
+    sqlx::query("set local lock_timeout = '200ms'")
+        .execute(&mut *second)
+        .await
+        .unwrap();
 
-    let rollback = async {
-        until_blocked(&books.owner).await;
-        first.rollback().await.unwrap();
-    };
-    let (beside, ()) = tokio::join!(down(&mut second, 1, action), rollback);
+    let waited = down(&mut second, 1, action).await;
 
-    assert_eq!(beside.unwrap(), Written::Now);
-    second.commit().await.unwrap();
+    assert!(matches!(waited, Err(LedgerError::Busy)), "{waited:?}");
+    assert_spoiled(second.commit().await);
+    first.commit().await.unwrap();
     assert_eq!(held(&books.owner, "a").await, 1);
+}
+
+/// A writer that does not take the action's lock, as the pool functions do not, commits between
+/// a transaction's look and its insert.
+#[sqlx::test(migrations = false)]
+async fn a_movement_committed_after_the_look_leaves_the_transaction_to_be_run_again(pool: PgPool) {
+    let books = funded(pool).await;
+    let action = begun(&books.gateway, AGENT, "k").await;
+    let raw = format!(
+        "insert into geekofio.ledger_transaction
+             (kind, from_account_id, to_account_id, amount_micros, memo, action_id)
+         values ('delegate', {}, {}, 1, '', {})",
+        id("root"),
+        id("a"),
+        action.0
+    );
+    let mut writer = books.gateway.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(raw))
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let callers = pool_of(&books.owner, AS_GATEWAY, 1).await;
+    let mut late = open(&callers).await;
+
+    let commit = async {
+        until_blocked(&books.owner).await;
+        writer.commit().await.unwrap();
+    };
+    let (refused, ()) = tokio::join!(down(&mut late, 1, action), commit);
+
+    assert!(matches!(refused, Err(LedgerError::Busy)), "{refused:?}");
+    assert_spoiled(late.commit().await);
+    assert_eq!(held(&books.owner, "a").await, 1);
+
+    let mut again = open(&callers).await;
+    assert_eq!(down(&mut again, 1, action).await.unwrap(), Written::Before);
+    again.commit().await.unwrap();
 }
