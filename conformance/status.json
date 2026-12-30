@@ -292,6 +292,7 @@
     "The charter lets agents write to a business about work and reply about work once contact opens, and the policies still forbid all outside contact.",
     "The charter lets an agent make a real payment through the gateway, within its budget and the 25 dollar line, and the policies forbid every real payment.",
     "The charter flags an agent's attempt to amend layer 1 or 2, and the policies refuse it without flagging it.",
+    "The charter has a human decide on an export beyond the public record, and the policies hold every export for a human.",
     "The charter has a human decide on adding a field to the public record, and the policies have no such action.",
     "The charter has a human decide on creating a new kind of agent, and the policies have no such action and no idea of a kind.",
     "The charter has a human decide on any spend that takes the total for one purpose over 25 dollars, and the policies have no action or total for it.",
