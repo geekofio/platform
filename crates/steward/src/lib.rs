@@ -23,6 +23,7 @@ mod flagged;
 mod lease;
 mod log;
 mod parse;
+mod pilot;
 mod report;
 mod requests;
 mod reservations;
@@ -41,7 +42,9 @@ use geekofio_store::reservation::ReservationId;
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
-use cli::{AgentsCommand, AuditCommand, CapCommand, Cli, Command, ReservationsCommand};
+use cli::{
+    AgentsCommand, AuditCommand, CapCommand, Cli, Command, PilotCommand, ReservationsCommand,
+};
 use failure::Failure;
 use report::{Progress, Report};
 use text::say;
@@ -269,6 +272,12 @@ async fn dispatch(
         Command::Reservations {
             command: Some(ReservationsCommand::Close { id, reason, yes }),
         } => reservations::close(pool, ReservationId(id), &reason, yes, out).await,
+        Command::Pilot {
+            command: PilotCommand::Status,
+        } => pilot::status(pool, out).await,
+        Command::Pilot {
+            command: PilotCommand::End { gates, yes },
+        } => pilot::end(pool, &gates, yes, out).await,
         Command::Flagged(asked) => flagged::list(pool, &asked, setup.summary_timeout, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },

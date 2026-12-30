@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use geekofio_audit::Head;
 
-use crate::parse;
+use crate::{parse, pilot};
 
 /// The steward's tool for a geekofio instance.
 ///
@@ -114,6 +114,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Option<ReservationsCommand>,
     },
+    /// Whether the pilot has ended (charter 3.4), and the record that says so.
+    Pilot {
+        #[command(subcommand)]
+        command: PilotCommand,
+    },
     /// Attempts at forbidden actions, since the last check-in unless told otherwise.
     Flagged(Flagged),
     /// The audit log.
@@ -206,6 +211,35 @@ pub(crate) enum ReservationsCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PilotCommand {
+    /// Whether the pilot has ended, when, and who recorded it.
+    Status,
+    /// Record that the pilot has ended. This cannot be undone.
+    ///
+    /// Each of the four gates takes its own flag. After it, agents may be permitted real
+    /// payments, contracts and outside messages once those actions exist.
+    End {
+        #[command(flatten)]
+        gates: Gates,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct Gates {
+    #[arg(long, help = format!("Confirm that {}.", pilot::ENTITY))]
+    pub legal_entity_exists: bool,
+    #[arg(long, help = format!("Confirm that {}.", pilot::INSURED))]
+    pub insured: bool,
+    #[arg(long, help = format!("Confirm that {}.", pilot::EMPLOY))]
+    pub can_lawfully_employ: bool,
+    #[arg(long, help = format!("Confirm that {}.", pilot::MEASURES))]
+    pub pass_measures_met: bool,
 }
 
 #[derive(Debug, Args)]
