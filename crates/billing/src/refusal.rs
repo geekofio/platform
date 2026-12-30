@@ -7,7 +7,7 @@ use geekofio_store::stop::StopId;
 use crate::Record;
 
 /// Why there is no answer. Every variant but [`Refusal::Failed`] and [`Refusal::RetryRefused`]
-/// sent nothing to the API.
+/// means nothing was sent to the API.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
     #[error("the steward's lease is not current")]
@@ -43,8 +43,9 @@ pub enum Refusal {
         charged_micro_usd: u64,
         record: Record,
     },
-    /// The call was sent, failed, and may no longer be sent again. `why` is what would refuse it
-    /// now, and `error` is the model client's account of it.
+    /// A request of the call had been let go and had failed, and the next one was held back. A
+    /// request is let go by the check's yes, so one whose connection then failed never left. `why`
+    /// is what held the next one back, and `error` is the model client's account of it.
     #[error("a retry was refused, charged {charged_micro_usd}: {why}")]
     RetryRefused {
         #[source]

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::model::{Answer, Server, reply, usage};
@@ -173,22 +174,15 @@ async fn a_restart_counts_what_was_left_unwritten_at_its_reservation(pool: PgPoo
     assert_eq!(spent(&pool).await, bound);
 }
 
-/// A call whose caller has left, with the reply still to come.
-async fn abandoned(pool: &PgPool) -> (Server, Billing) {
-    let (server, billing) = started(pool).await;
-    let slow = Answer::ok(&reply(MODEL, usage(10, 2))).after(Duration::from_secs(1));
-    server.answer(slow);
-    let worker = uid("worker");
-    let call = billing.ask(&worker, ask_for());
-    assert!(tokio::time::timeout(SHORT, call).await.is_err());
-    (server, billing)
-}
-
 #[sqlx::test(migrations = false)]
 async fn a_shutdown_waits_for_the_call_in_flight_and_its_charge(pool: PgPool) {
-    let (_server, billing) = abandoned(&pool).await;
+    let (server, billing) = started(&pool).await;
+    let release = Arc::default();
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).held(&release));
+    leave_once_sent(&billing, &server).await;
 
-    let ended = billing.shutdown(PATIENCE).await;
+    // The join polls the shutdown first, so it is waiting before the reply is let go.
+    let (ended, ()) = tokio::join!(billing.shutdown(PATIENCE), async { release.notify_one() });
 
     assert_eq!(ended, Ok(()));
     assert_eq!(charges(&pool).await, (vec![2], vec![2]));

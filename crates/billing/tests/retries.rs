@@ -334,7 +334,8 @@ async fn a_check_that_panics_refuses_the_retry_as_unavailable(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_check_that_never_answers_refuses_the_retry_as_unavailable(pool: PgPool) {
     let hook = || -> Hook { Box::pin(pending()) };
-    let timeout = Duration::from_secs(3);
+    // Waited out in full, after a first attempt that must finish inside it.
+    let timeout = Duration::from_secs(20);
     let (server, billing) = rate_limited(&pool, PATIENCE, timeout, RETRY_CHECK, hook).await;
 
     let answer = billing.ask(&uid("worker"), ask_for()).await;

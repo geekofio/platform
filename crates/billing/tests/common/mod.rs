@@ -169,6 +169,15 @@ pub async fn brief(pool: &PgPool) {
         .unwrap();
 }
 
+/// Starts a call and drops it once the server has its request.
+pub async fn leave_once_sent(billing: &Billing, server: &Server) {
+    let worker = uid("worker");
+    tokio::select! {
+        answer = billing.ask(&worker, ask_for()) => panic!("answered: {answer:?}"),
+        () = until(async || !server.messages().is_empty()) => {}
+    }
+}
+
 /// Returns once `ready` says so.
 pub async fn until(mut ready: impl AsyncFnMut() -> bool) {
     for _ in 0..600 {
