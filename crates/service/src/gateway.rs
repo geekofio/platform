@@ -52,6 +52,11 @@ impl Gateway {
     /// - an `allow` entry with no permit
     /// - a refused proposal not yet retired
     ///
+    /// A stop that commits after the last look can have the database refuse the filing. That
+    /// returns [`ServiceError::Approval`] of [`StoreError::Stopped`], after an `overtaken` entry
+    /// that cancels the `needs_approval` one, unless the log cannot take it. A stop that commits
+    /// while the request is being filed leaves it [`Outcome::Held`] and already ended.
+    ///
     /// An `allow` also stays uncancelled when the `overtaken` entry cannot be written. The
     /// log then says more was permitted than was, never less.
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
@@ -83,6 +88,12 @@ impl Gateway {
                     Ok(id) => Ok(Outcome::Held(id)),
                     Err(error) => {
                         // The filing error is the one to report.
+                        if matches!(error, StoreError::Stopped) {
+                            let message = "the steward has stopped the system".to_owned();
+                            let decision = Decision::Deny(DenyReason::Overtaken { message });
+                            let cancels = Some(&logged.entry);
+                            let _ = self.append(&logged, None, cancels, &decision).await;
+                        }
                         let _ = self.withdraw(registered).await;
                         Err(ServiceError::Approval(error))
                     }
@@ -113,7 +124,7 @@ impl Gateway {
     /// - a spent approval with no permit
     /// - for a create, a proposed subordinate that can then never start
     /// - an `allow` entry with no permit
-    /// - a refused or expired proposal not yet retired
+    /// - a refused, expired or ended proposal not yet retired
     ///
     /// As on [`Gateway::call`], an `allow` stays uncancelled when the `overtaken` entry
     /// cannot be written.
@@ -135,6 +146,7 @@ impl Gateway {
             Claim::Refused => Ok(ApprovalRefusal::Refused),
             Claim::Expired => Ok(ApprovalRefusal::Expired),
             Claim::AlreadyUsed => Ok(ApprovalRefusal::AlreadyUsed),
+            Claim::Ended => Ok(ApprovalRefusal::Ended),
             Claim::Unknown => Ok(ApprovalRefusal::Unknown),
             Claim::Unreadable(error) => Err(error),
         };
@@ -147,7 +159,7 @@ impl Gateway {
         let appended = self.append(&logged, Some(id), None, &decision).await;
         let ended = matches!(
             answered,
-            Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired)
+            Ok(ApprovalRefusal::Refused | ApprovalRefusal::Expired | ApprovalRefusal::Ended)
         );
         if let Err(error) = appended {
             if ended {

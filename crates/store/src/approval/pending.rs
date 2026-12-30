@@ -54,11 +54,14 @@ const PENDING: &str = "
        and not exists (
            select from geekofio.approval_decision d
             where d.request_id operator(pg_catalog.=) r.id)
+       and not exists (
+           select from geekofio.steward_stop s
+            where s.id operator(pg_catalog.>) coalesce(r.after_stop_id, 0))
      order by r.id
 ";
 
-/// The requests that are undecided and not expired, oldest first. A row that cannot be read
-/// takes its own place in the list.
+/// The requests that are undecided, not expired and not ended by a stop, oldest first. A row
+/// that cannot be read takes its own place in the list.
 pub async fn pending(pool: &PgPool) -> Result<Vec<Pending>, StoreError> {
     let rows = sqlx::query(PENDING).fetch_all(pool).await?;
     rows.iter()

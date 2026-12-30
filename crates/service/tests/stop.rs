@@ -6,8 +6,8 @@ mod common;
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, Outcome, ServiceError};
-use geekofio_store::{agents, lease, stop};
+use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
+use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
 
 fn stopped_midway() -> DenyReason {
@@ -139,7 +139,7 @@ async fn a_stop_before_a_proposal_is_registered_registers_nothing(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_claim_on_a_stopped_system_keeps_its_approval(pool: PgPool) {
+async fn a_claim_on_a_stopped_system_uses_nothing_and_the_approval_is_void(pool: PgPool) {
     let world = World::new(pool).await;
     let id = held(world.call("lead", publish()).await);
     world.answer(id, true).await;
@@ -152,7 +152,8 @@ async fn a_claim_on_a_stopped_system_keeps_its_approval(pool: PgPool) {
     assert_eq!(world.count("geekofio.approval_use").await, 0);
     restart(&world).await;
     let outcome = world.gateway.claim(&uid("lead"), publish(), id).await;
-    allowed(outcome.unwrap());
+    assert_eq!(unclaimed(outcome.unwrap()), ApprovalRefusal::Ended);
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
     // The resume's entry and the claim's two.
     world.tally(3).await;
     world.finish().await;
@@ -190,8 +191,15 @@ async fn stop_during_claim(world: &World, entry: usize) -> Outcome {
 async fn a_stop_while_a_claim_is_logged_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     for entry in [0, 1] {
+        let uses = world.count("geekofio.approval_use").await;
         let outcome = stop_during_claim(&world, entry).await;
-        assert_eq!(denied(outcome), stopped_midway(), "{entry}");
+        // A stop ahead of the claim of the queue leaves the approval unused.
+        if entry == 0 {
+            assert_eq!(unclaimed(outcome), ApprovalRefusal::Ended);
+            assert_eq!(world.count("geekofio.approval_use").await, uses);
+        } else {
+            assert_eq!(denied(outcome), stopped_midway());
+        }
         assert!(actions(&world, 3).await.contains(&"stopSystem".to_owned()));
         restart(&world).await;
         let outcome = world.gateway.call(&uid("lead"), read_task()).await;
@@ -247,6 +255,66 @@ async fn a_stop_that_is_over_before_the_recheck_still_permits_nothing(pool: PgPo
     assert_eq!(denied(outcome.unwrap()), stopped_midway());
     // The stop, the resume, the call and the refusal that cancels it.
     world.tally(4).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_ends_a_held_call_whether_or_not_it_was_approved(pool: PgPool) {
+    let world = World::new(pool).await;
+    let approved = held(world.call("lead", publish()).await);
+    world.answer(approved, true).await;
+    let undecided = held(world.call("lead", create("new", THRESHOLD + 1)).await);
+
+    halt(&world).await;
+    restart(&world).await;
+
+    for (call, id) in [
+        (publish(), approved),
+        (create("new", THRESHOLD + 1), undecided),
+    ] {
+        let outcome = world.gateway.claim(&uid("lead"), call, id).await.unwrap();
+        assert_eq!(unclaimed(outcome), ApprovalRefusal::Ended);
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("unclaimed"));
+        let why = format!("request {}: ended by a stop", id.0);
+        assert!(row.detail().contains(&why), "{}", row.detail());
+    }
+    assert_never_starts(&world, "new").await;
+    assert!(agents::proposal(&world.books, &uid("new")).await.is_err());
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+
+    // Asked for again, it is approved and permitted.
+    let again = held(world.gateway.call(&uid("lead"), publish()).await.unwrap());
+    world.answer(again, true).await;
+    let outcome = world.gateway.claim(&uid("lead"), publish(), again).await;
+    allowed(outcome.unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_after_the_last_look_is_refused_at_the_filing_and_logged(pool: PgPool) {
+    let world = World::new(pool).await;
+    // Holds the filing back, and nothing ahead of it.
+    let held = world.hold_table("approval_request", "exclusive").await;
+
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, create("new", 501)), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        halt(&world).await;
+        held.commit().await.unwrap();
+    });
+
+    assert!(
+        matches!(outcome, Err(ServiceError::Approval(StoreError::Stopped))),
+        "{outcome:?}"
+    );
+    // The call, the stop's entry and the refusal that cancels the call's.
+    world.tally(3).await;
+    assert_eq!(
+        last_outcomes(&world, 3).await,
+        ["needs_approval", "allow", "overtaken"]
+    );
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    assert_never_starts(&world, "new").await;
     world.finish().await;
 }
 

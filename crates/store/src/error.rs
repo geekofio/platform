@@ -64,6 +64,8 @@ pub enum StoreError {
     Busy,
     #[error("another writer held the approval queue for too long")]
     ApprovalBusy,
+    #[error("a stop came after the request was filed")]
+    ApprovalEnded,
     #[error(transparent)]
     Audit(#[from] geekofio_audit::AuditError),
     #[error("the {column} of the stored entry {sequence:?} cannot be read back")]

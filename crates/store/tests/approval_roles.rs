@@ -263,11 +263,30 @@ async fn a_request_must_be_well_formed(pool: PgPool) {
     assert_happy_path(&pool).await;
 }
 
-const TRIGGERS: [(&str, &str); 4] = [
+const TRIGGERS: [(&str, &str); 14] = [
+    ("approval_decision", "approval_decision_awaits_stop"),
+    ("approval_decision", "approval_decision_before_stop"),
+    ("approval_decision", "approval_decision_commit_awaits_stop"),
     ("approval_decision", "approval_decision_in_time"),
+    ("approval_decision", "approval_decision_still_before_stop"),
     ("approval_decision", "approval_decision_still_in_time"),
+    ("approval_request", "approval_request_after_stop"),
+    ("approval_request", "approval_request_stop_is_final"),
     ("approval_use", "approval_use_allowed"),
+    ("approval_use", "approval_use_awaits_stop"),
+    ("approval_use", "approval_use_before_stop"),
+    ("approval_use", "approval_use_commit_awaits_stop"),
     ("approval_use", "approval_use_still_allowed"),
+    ("approval_use", "approval_use_still_before_stop"),
+];
+
+const FUNCTIONS: [&str; 6] = [
+    "approval_awaits_stop",
+    "approval_before_stop",
+    "approval_decision_in_time",
+    "approval_request_after_stop",
+    "approval_request_stop_is_final",
+    "approval_use_allowed",
 ];
 
 #[sqlx::test(migrations = false)]
@@ -299,12 +318,12 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(enabled, ["A"; 4]);
+    assert_eq!(enabled, ["A"; 14]);
 
     for role in [AS_GATEWAY, AS_STEWARD] {
         let session = session(&pool, role).await;
         let mut statements = Vec::new();
-        for function in ["approval_decision_in_time", "approval_use_allowed"] {
+        for function in FUNCTIONS {
             statements.extend([
                 format!(
                     "create or replace function geekofio.{function}() returns trigger
@@ -332,11 +351,11 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     }
 
     let executable: bool = sqlx::query_scalar(
-        "select bool_or(has_function_privilege(role, function, 'execute'))
+        "select bool_or(has_function_privilege(role, 'geekofio.' || name || '()', 'execute'))
            from unnest(array['geekofio_gateway', 'geekofio_steward', 'pg_monitor']) role,
-                unnest(array['geekofio.approval_decision_in_time()',
-                             'geekofio.approval_use_allowed()']) function",
+                unnest($1::text[]) name",
     )
+    .bind(&FUNCTIONS[..])
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -351,7 +370,7 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     .unwrap();
     assert_eq!(
         settings,
-        vec![Some(vec!["search_path=pg_catalog, pg_temp".to_owned()]); 2]
+        vec![Some(vec!["search_path=pg_catalog, pg_temp".to_owned()]); FUNCTIONS.len()]
     );
 }
 

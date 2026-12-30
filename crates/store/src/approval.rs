@@ -66,6 +66,8 @@ pub enum Claim {
     Refused,
     Expired,
     AlreadyUsed,
+    /// A stop came after the request was filed, so it has to be asked for again.
+    Ended,
     /// No request with this id is for this action.
     Unknown,
     Unreadable(StoreError),
@@ -96,7 +98,10 @@ const LOOK_UP: &str = "
         d.approved, d.digest,
         exists (
             select from geekofio.approval_use u
-             where u.request_id operator(pg_catalog.=) r.id)
+             where u.request_id operator(pg_catalog.=) r.id),
+        exists (
+            select from geekofio.steward_stop s
+             where s.id operator(pg_catalog.>) coalesce(r.after_stop_id, 0))
       from geekofio.approval_request r
       left join geekofio.approval_decision d on d.request_id operator(pg_catalog.=) r.id
      where r.id operator(pg_catalog.=) $1
@@ -117,15 +122,34 @@ const EXPIRED: &str = "
 // request expires meanwhile, is told that it expired.
 const PATIENCE: Duration = Duration::from_secs(15);
 
-fn busy(error: StoreError) -> StoreError {
-    match &error {
-        StoreError::Database(refusal) if durable::timed_out(refusal) => StoreError::ApprovalBusy,
+/// Names what the database turned a write down for.
+fn refusal(error: StoreError) -> StoreError {
+    let StoreError::Database(database) = &error else {
+        return error;
+    };
+    if durable::timed_out(database) {
+        return StoreError::ApprovalBusy;
+    }
+    match database.as_database_error().and_then(|e| e.constraint()) {
+        Some("approval_request_while_stopped") => StoreError::Stopped,
+        Some("approval_decision_before_stop" | "approval_use_before_stop") => {
+            StoreError::ApprovalEnded
+        }
         _ => error,
     }
 }
 
+/// What a claim that failed says.
+fn failed(error: StoreError) -> Claim {
+    match refusal(error) {
+        StoreError::ApprovalEnded => Claim::Ended,
+        error => Claim::Unreadable(error),
+    }
+}
+
 /// Files a request that the steward has `wait` to decide and the gateway to claim. `wait`
-/// is at most `MAX_WAIT`.
+/// is at most `MAX_WAIT`. It is refused while the system is stopped, and the next stop ends
+/// it.
 pub async fn request(
     pool: &PgPool,
     proposal: &Proposal<'_>,
@@ -135,7 +159,7 @@ pub async fn request(
         return Err(StoreError::Wait);
     }
     let request = proposal.to_request()?;
-    file(pool, &request, wait).await.map_err(busy)
+    file(pool, &request, wait).await.map_err(refusal)
 }
 
 /// [`request`] inside `transaction`.
@@ -149,7 +173,7 @@ pub async fn request_in(
         Err(StoreError::Wait)
     } else {
         match proposal.to_request() {
-            Ok(request) => insert(transaction, &request, wait).await.map_err(busy),
+            Ok(request) => insert(transaction, &request, wait).await.map_err(refusal),
             Err(error) => Err(error),
         }
     };
@@ -189,7 +213,7 @@ pub async fn decide(
     approved: bool,
     digest: &[u8; 32],
 ) -> Result<(), StoreError> {
-    record(pool, id, approved, digest).await.map_err(busy)
+    record(pool, id, approved, digest).await.map_err(refusal)
 }
 
 async fn record(
@@ -238,9 +262,7 @@ fn stored(
 /// Uses up the approval of request `id`, if it has one for exactly this proposal. Call it
 /// before carrying the action out.
 pub async fn claim(pool: &PgPool, id: RequestId, proposal: &Proposal<'_>) -> Claim {
-    try_claim(pool, id, proposal)
-        .await
-        .unwrap_or_else(|error| Claim::Unreadable(busy(error)))
+    try_claim(pool, id, proposal).await.unwrap_or_else(failed)
 }
 
 type Row = (
@@ -253,11 +275,17 @@ type Row = (
     Option<bool>,
     Option<Vec<u8>>,
     bool,
+    bool,
 );
 
 /// [`claim`] inside `transaction`, where the approval is used up only once that commits, so
 /// nothing may be carried out outside the database before then. Any answer but `Approved`
 /// spoils the transaction. It waits for a lock no longer than the transaction's other writes.
+///
+/// Effects written in the same transaction rest on the database's check at commit alone to
+/// stay behind a stop. `set constraints all immediate` moves that check ahead of the commit,
+/// and a stop can commit between the two. Before treating the claim as good, compare the
+/// request's `after_stop_id` with the latest stop.
 pub async fn claim_in(
     transaction: &mut Transaction,
     id: RequestId,
@@ -268,7 +296,7 @@ pub async fn claim_in(
         Ok(request) => use_up(transaction, id, request.digest()).await,
         Err(error) => Err(error),
     };
-    let claim = claim.unwrap_or_else(|error| Claim::Unreadable(busy(error)));
+    let claim = claim.unwrap_or_else(failed);
     transaction.settle(doubted, matches!(claim, Claim::Approved));
     claim
 }
@@ -296,10 +324,10 @@ async fn use_up(
         .bind(id.0)
         .fetch_optional(&mut *transaction)
         .await?;
-    let Some((chain, action, resource, context, digest, expired, approved, decided, used)) = row
-    else {
+    let Some(row) = row else {
         return Ok(Claim::Unknown);
     };
+    let (chain, action, resource, context, digest, expired, approved, decided, used, ended) = row;
     if digest != wanted {
         return Ok(Claim::Unknown);
     }
@@ -311,11 +339,11 @@ async fn use_up(
         return Ok(Claim::AlreadyUsed);
     }
     match approved {
-        None if expired => return Ok(Claim::Expired),
-        None => return Ok(Claim::Pending),
         Some(_) if decided.as_deref() != Some(&wanted[..]) => return Err(StoreError::Altered),
         Some(false) => return Ok(Claim::Refused),
-        Some(true) if expired => return Ok(Claim::Expired),
+        _ if expired => return Ok(Claim::Expired),
+        _ if ended => return Ok(Claim::Ended),
+        None => return Ok(Claim::Pending),
         Some(true) => {}
     }
     let inserted = sqlx::query(USE)

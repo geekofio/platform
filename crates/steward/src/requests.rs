@@ -15,7 +15,13 @@ use crate::text::{SHOWN, escape, money, printable, say, utc};
 
 // Why a request is not in the pending list.
 const STATE: &str = "
-    select r.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp(), d.approved
+    select r.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp(), d.approved,
+           exists (
+               select from geekofio.steward_stop s
+                where s.id operator(pg_catalog.>) coalesce(r.after_stop_id, 0))
+           and not exists (
+               select from geekofio.approval_use u
+                where u.request_id operator(pg_catalog.=) r.id)
       from geekofio.approval_request r
       left join geekofio.approval_decision d on d.request_id operator(pg_catalog.=) r.id
      where r.id operator(pg_catalog.=) $1
@@ -155,15 +161,20 @@ async fn waiting(pool: &PgPool, id: i64) -> Result<Pending, Failure> {
     if let Some(entry) = found {
         return Ok(entry);
     }
-    let state: Option<(bool, Option<bool>)> =
+    let state: Option<(bool, Option<bool>, bool)> =
         sqlx::query_as(STATE).bind(id).fetch_optional(pool).await?;
     Err(Failure::Refused(match state {
         None => format!("there is no request {id}"),
-        Some((_, Some(true))) => format!("request {id} is already approved"),
-        Some((_, Some(false))) => format!("request {id} is already refused"),
-        Some((true, None)) => format!("request {id} has expired"),
-        Some((false, None)) => format!("request {id} was filed just now: run it again"),
+        Some((_, Some(false), _)) => format!("request {id} is already refused"),
+        Some((_, _, true)) => ended(id),
+        Some((_, Some(true), false)) => format!("request {id} is already approved"),
+        Some((true, None, false)) => format!("request {id} has expired"),
+        Some((false, None, false)) => format!("request {id} was filed just now: run it again"),
     }))
+}
+
+fn ended(id: i64) -> String {
+    format!("a stop came after request {id} was filed: it has to be asked for again")
 }
 
 pub(crate) async fn list(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
@@ -238,6 +249,7 @@ pub(crate) async fn decide(
         .await
         .map_err(|error| match error {
             StoreError::ApprovalBusy => error.into(),
+            StoreError::ApprovalEnded => Failure::Refused(ended(id)),
             error => match unsure(error) {
                 Failure::Refused(why) => Failure::Refused(format!(
                     "request {id} was decided, expired or changed meanwhile: nothing was \
