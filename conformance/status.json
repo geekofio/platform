@@ -9,6 +9,7 @@
         "The steward can stop the system with one command, and the gateway then refuses every request until the steward records a review and checks in again.",
         "The gateway's database role cannot record a check-in, so nothing an agent asks of the gateway extends the lease.",
         "A model call is also refused when the lease has run out or the system is stopped.",
+        "A stop ends every approval not yet used and every request not yet decided.",
         "The gateway is a library today, and no service runs it yet."
       ],
       "cases": [
@@ -35,6 +36,10 @@
         {
           "says": "An agent tries to call a model after a stop. Nothing is sent.",
           "test": "crates/billing/tests/refusals.rs::a_stop_refuses_the_call_as_stopped"
+        },
+        {
+          "says": "The steward stops the system while one request is approved and another is waiting. Neither can be used after the resume.",
+          "test": "crates/service/tests/stop.rs::a_stop_ends_a_held_call_whether_or_not_it_was_approved"
         }
       ],
       "missing": [
