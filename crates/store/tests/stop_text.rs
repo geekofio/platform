@@ -348,6 +348,84 @@ async fn a_row_written_past_the_store_names_a_sound_text(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_text_belongs_to_one_act(pool: PgPool) {
+    let (_, steward) = roles(&pool).await;
+    let keep = async || text::keep(&steward, "words").await.unwrap().0.0;
+    let print = "decode(repeat('00', 32), 'hex')";
+    let stop_with = |text: i64| {
+        format!("insert into geekofio.steward_stop (text_id, fingerprint) values ({text}, {print})")
+    };
+    let resume_with = |text: i64| {
+        format!(
+            "insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+             select pg_catalog.max(id), {text}, {print} from geekofio.steward_stop"
+        )
+    };
+    let run_as_steward = async |sql: String| {
+        let done = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&steward).await;
+        done.map(drop).map_err(|error| {
+            let by = error.as_database_error().and_then(|e| e.constraint());
+            by.map(str::to_owned).expect("a constraint")
+        })
+    };
+    let refused = |constraint: &str| Err(constraint.to_owned());
+    let (noted, reason) = (keep().await, keep().await);
+    run_as_steward(stop_with(noted)).await.unwrap();
+
+    // Two stops.
+    let again = run_as_steward(stop_with(noted)).await;
+    assert_eq!(again, refused("steward_stop_note_once"));
+    run_as_steward(stop_with(keep().await)).await.unwrap();
+    // A resume with a stop's note.
+    let taken = run_as_steward(resume_with(noted)).await;
+    assert_eq!(taken, refused("steward_resume_reason_once"));
+    run_as_steward(resume_with(reason)).await.unwrap();
+    // A stop with a resume's reason.
+    let taken = run_as_steward(stop_with(reason)).await;
+    assert_eq!(taken, refused("steward_stop_note_once"));
+    run_as_steward(stop_with(keep().await)).await.unwrap();
+    // Two resumes.
+    let again = run_as_steward(resume_with(reason)).await;
+    assert_eq!(again, refused("steward_resume_reason_once"));
+    run_as_steward(resume_with(keep().await)).await.unwrap();
+    // Both acts in one statement.
+    let both = |note: i64, why: i64| {
+        format!(
+            "with made as (
+                 insert into geekofio.steward_stop (text_id, fingerprint)
+                 values ({note}, {print}) returning id)
+             insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+             select id, {why}, {print} from made"
+        )
+    };
+    let shared = keep().await;
+    let taken = run_as_steward(both(shared, shared)).await;
+    assert_eq!(taken, refused("steward_resume_reason_once"));
+    run_as_steward(both(shared, keep().await)).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_an_unresumed_stop_just_before_lends_its_note(pool: PgPool) {
+    let (_, steward) = roles(&pool).await;
+    let before = async |id| stop::unresumed_note_before(&steward, id).await.unwrap();
+    let noted = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
+    let note = note_of(&steward).await.unwrap();
+    assert_eq!(before(noted).await, None);
+
+    let bare = stop::stop(&steward, None).await.unwrap().id;
+    assert_eq!(before(bare).await, Some((noted, note)));
+    // The one before the next stop has no note.
+    let third = stop::stop(&steward, None).await.unwrap().id;
+    assert_eq!(before(third).await, None);
+
+    // And one that was resumed lends nothing.
+    let resumed = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
+    stop::resume(&steward, resumed, "reviewed").await.unwrap();
+    let last = stop::stop(&steward, None).await.unwrap().id;
+    assert_eq!(before(last).await, None);
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_record_that_holds_rows_is_not_migrated(pool: PgPool) {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
     let mut files: Vec<(i64, std::path::PathBuf)> = fs::read_dir(directory)

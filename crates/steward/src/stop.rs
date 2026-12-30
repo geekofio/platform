@@ -1,7 +1,7 @@
 //! The stop and the resume, charter 3.6.
 
 use geekofio_store::lease::{self, LeaseState};
-use geekofio_store::stop::{self, Stop, StopId, Written};
+use geekofio_store::stop::{self, NoteError, Stop, StopId, Written};
 use geekofio_store::text;
 use sqlx::PgPool;
 
@@ -34,7 +34,9 @@ pub(crate) async fn stop(
     let made = stop::stop(pool, note).await.map_err(failed_stop)?;
     out.written();
     if let Some(lost) = made.note_lost {
-        say!(out, "THE NOTE WAS NOT KEPT: {}", escape(&lost.to_string()));
+        let line = lost_note(lost);
+        say!(out, "{line}");
+        say!(out.notes, "{line}");
     }
     match lease::read(pool).await.state() {
         LeaseState::Stopped => {
@@ -63,6 +65,17 @@ pub(crate) async fn stop(
     }
 }
 
+fn lost_note(lost: NoteError) -> String {
+    match lost {
+        NoteError::Unknown(error) => format!(
+            "THE NOTE MAY NOT HAVE BEEN KEPT: the commit failed: {}\n\
+             A second stop was written without the note. An earlier stop may hold it.",
+            escape(&error.to_string())
+        ),
+        lost => format!("THE NOTE WAS NOT KEPT: {}", escape(&lost.to_string())),
+    }
+}
+
 /// The stop's number and times, and what was written about it. Fails if a text that may still
 /// be there cannot be read.
 pub(crate) async fn describe(
@@ -81,8 +94,19 @@ pub(crate) async fn describe(
         ),
     }
     let mut read = Ok(());
-    if let Some(note) = stop.note {
-        read = written(pool, out, "note", note).await;
+    match stop.note {
+        Some(note) => read = written(pool, out, "note", note).await,
+        None => match stop::unresumed_note_before(pool, stop.id).await {
+            Ok(Some((earlier, note))) => {
+                say!(out, "  from stop {}, never resumed:", earlier.0);
+                read = written(pool, out, "note", note).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                say!(out, "  the stop before this one CANNOT BE READ");
+                read = Err(error.into());
+            }
+        },
     }
     if let Some(resume) = &stop.resumed {
         read = read.and(written(pool, out, "reason", resume.reason).await);

@@ -39,7 +39,8 @@ pub struct Resume {
 #[derive(Debug)]
 pub struct Stopped {
     pub id: StopId,
-    /// Why the stop was recorded without the note it was given.
+    /// Why the stop was recorded without the note it was given. With [`NoteError::Unknown`], an
+    /// earlier stop may hold it, which [`unresumed_note_before`] reads.
     pub note_lost: Option<NoteError>,
 }
 
@@ -122,6 +123,18 @@ const LATEST: &str = "
       left join geekofio.steward_resume r on r.stop_id operator(pg_catalog.=) s.id
      order by s.id desc
      limit 1
+";
+
+const NOTE_BEFORE: &str = "
+    select s.id, s.text_id, s.fingerprint
+      from geekofio.steward_stop s
+     where s.id operator(pg_catalog.=) (
+               select p.id from geekofio.steward_stop p
+                where p.id operator(pg_catalog.<) $1
+                order by p.id desc
+                limit 1)
+       and not exists (
+               select from geekofio.steward_resume r where r.stop_id operator(pg_catalog.=) s.id)
 ";
 
 /// SQLSTATE `character_not_in_repertoire`, which a NUL in a text raises.
@@ -264,6 +277,21 @@ pub async fn latest(pool: &PgPool) -> Result<Option<Stop>, StoreError> {
         note: written(note, note_print)?,
         resumed,
     }))
+}
+
+/// The note of the stop before `id`, if that one has a note and was never resumed.
+pub async fn unresumed_note_before(
+    pool: &PgPool,
+    id: StopId,
+) -> Result<Option<(StopId, Written)>, StoreError> {
+    let row = sqlx::query_as::<_, (i64, Option<i64>, Option<Vec<u8>>)>(NOTE_BEFORE)
+        .bind(id.0)
+        .fetch_optional(pool)
+        .await?;
+    let Some((earlier, text, fingerprint)) = row else {
+        return Ok(None);
+    };
+    Ok(written(text, fingerprint)?.map(|note| (StopId(earlier), note)))
 }
 
 fn written(text: Option<i64>, fingerprint: Option<Vec<u8>>) -> Result<Option<Written>, StoreError> {
