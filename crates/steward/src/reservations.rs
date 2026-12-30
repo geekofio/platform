@@ -25,6 +25,11 @@ fn age(reservation: &Open, as_of: SystemTime) -> Duration {
         .unwrap_or_default()
 }
 
+/// The database draws the same line: a reservation exactly the minimum age may be closed.
+fn too_young(age: Duration) -> bool {
+    age < MIN_CLOSE_AGE
+}
+
 fn sum(micros: i64) -> String {
     format!("{} ({micros} millionths)", money(micros))
 }
@@ -95,7 +100,7 @@ pub(crate) async fn close(
     let held = found.reservation;
     print(out, &held, found.as_of);
     let old = age(&held, found.as_of);
-    if old < MIN_CLOSE_AGE {
+    if too_young(old) {
         return Err(refused(format!(
             "reservation {} is {} old, and one younger than {} may still be a call in flight",
             id.0,
@@ -127,4 +132,16 @@ pub(crate) async fn close(
     out.written();
     say!(out, "done. reservation {} is closed.", id.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exactly_the_minimum_age_is_old_enough() {
+        let just_under = MIN_CLOSE_AGE - Duration::from_micros(1);
+        assert!(too_young(just_under));
+        assert!(!too_young(MIN_CLOSE_AGE));
+    }
 }
