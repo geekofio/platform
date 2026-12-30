@@ -23,6 +23,7 @@ fn billed(error: &ModelError) -> bool {
         | ModelError::Unusable { .. }
         | ModelError::UnsafeToolInput { .. }
         | ModelError::CostOverflow => true,
+        ModelError::SendRefused { after, .. } => after.as_deref().is_some_and(billed),
     }
 }
 
@@ -86,6 +87,18 @@ fn every_failure_says_whether_it_may_have_been_billed() {
             request_id: id,
         },
         ModelError::CostOverflow,
+        ModelError::SendRefused {
+            reason: String::new(),
+            after: None,
+        },
+        ModelError::SendRefused {
+            reason: String::new(),
+            after: Some(Box::new(ModelError::Unreachable)),
+        },
+        ModelError::SendRefused {
+            reason: String::new(),
+            after: Some(Box::new(ModelError::TimedOutMayHaveBilled)),
+        },
     ];
     for error in &every {
         assert_eq!(error.may_have_been_billed(), billed(error), "{error:?}");

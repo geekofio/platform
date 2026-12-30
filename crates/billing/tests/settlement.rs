@@ -3,27 +3,19 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::model::{Answer, Server, reply, usage};
 use common::*;
-use geekofio_billing::{Billing, Record, Refusal, Unwritten};
+use geekofio_billing::{Record, Refusal, Unwritten};
 use geekofio_store::reservation::{self, Settled};
 use sqlx::PgPool;
 
 const AFTER: Duration = Duration::from_millis(800);
-const LEAVES: Duration = Duration::from_millis(300);
 
 fn slow(input: i64) -> Answer {
     Answer::ok(&reply(MODEL, usage(input, 2))).after(AFTER)
-}
-
-/// Starts a call and drops it while the server is still working on it.
-async fn leave(billing: &Billing) {
-    let worker = uid("worker");
-    let call = billing.ask(&worker, ask_for());
-    let left = tokio::time::timeout(LEAVES, call).await;
-    assert!(left.is_err(), "the server answered too soon");
 }
 
 async fn open(pool: &PgPool) -> usize {
@@ -35,11 +27,13 @@ async fn a_caller_that_leaves_mid_call_is_charged_once(pool: PgPool) {
     prepare(&pool).await;
     let server = Server::start().await;
     let billing = billing(&pool, &server).await;
-    server.answer(slow(10));
+    let release = Arc::default();
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).held(&release));
 
-    leave(&billing).await;
+    leave_once_sent(&billing, &server).await;
 
     assert_eq!(open(&pool).await, 1);
+    release.notify_one();
     until(async || open(&pool).await == 0).await;
     assert_eq!(charges(&pool).await, (vec![2], vec![2]));
     assert_eq!(spent(&pool).await, 2);
@@ -64,7 +58,7 @@ async fn a_runtime_shut_down_mid_call_waits_for_the_write(pool: PgPool) {
             .enable_all()
             .build()
             .unwrap();
-        runtime.block_on(leave(&billing));
+        runtime.block_on(leave_once_sent(&billing, &server));
         runtime
     });
     until(async || caller.is_finished()).await;
@@ -178,10 +172,12 @@ async fn a_charge_the_client_counts_lost_stops_every_call(pool: PgPool) {
     let server = Server::start().await;
     // With no patience the callback logs that it has not heard, and the subscriber panics.
     let billing = billing_with(&pool, &server, AS_GATEWAY, Duration::ZERO).await;
-    server.answer(slow(10));
+    let release = Arc::default();
+    server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).held(&release));
     let _broken = tracing::subscriber::set_default(Broken);
 
-    leave(&billing).await;
+    leave_once_sent(&billing, &server).await;
+    release.notify_one();
     until(async || open(&pool).await == 0).await;
     until(async || billing.unwritten() == Unwritten::default()).await;
     let why = billing.ask(&uid("worker"), ask_for()).await.unwrap_err();

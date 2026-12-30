@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,6 +15,7 @@ use tracing::subscriber::NoSubscriber;
 
 use crate::account::{InFlight, Losses};
 use crate::cost::{self, Floor};
+use crate::gate::{GATE, Gate, send_by};
 use crate::reply::{self, request_id};
 use crate::transport::{ApiTransport, ExchangeWait, SENT, overloaded};
 use crate::{
@@ -29,6 +31,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(8);
 const REMEMBERED_TOKENS: usize = 64;
 
 /// Makes model calls with an access token got by workload identity federation.
+#[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
 }
@@ -223,6 +226,11 @@ impl Client {
     /// Makes one model call, on a task of its own, so that a caller that stops waiting does not
     /// stop the account of it. A call already on its way is still sent, and is not retried.
     ///
+    /// `may_send` is asked before every message request: the first, each retry, and the SDK's
+    /// resend after a 401. It is asked with the token in hand. An error, a panic, no answer
+    /// before the attempt's [`Config::request_timeout`] runs out, or a yes with less than a tenth
+    /// of it left ends the call in [`ModelError::SendRefused`] with nothing more sent.
+    ///
     /// `on_abandoned` is called only if this future is dropped before it has returned the result.
     /// It is then the only record of that spend: ignoring it loses money. It belongs to this one
     /// call, so it can hold whoever is to be charged. If the runtime shuts down mid-call, it gets
@@ -235,8 +243,9 @@ impl Client {
     ///
     /// async fn call(client: Client, request: Request) {
     ///     let store = |_micro_usd| {};
+    ///     let may_send = || async { Ok(()) };
     ///     let _ = client
-    ///         .complete(request, move |abandoned| {
+    ///         .complete(request, may_send, move |abandoned| {
     ///             store(abandoned.charge_micro_usd);
     ///             Recorded::durably()
     ///         })
@@ -250,25 +259,33 @@ impl Client {
     /// use geekofio_model::{Client, Request};
     ///
     /// async fn call(client: Client, request: Request) {
-    ///     let _ = client.complete(request, drop).await;
+    ///     let _ = client.complete(request, || async { Ok(()) }, drop).await;
     /// }
     /// ```
-    pub async fn complete(
+    pub async fn complete<F>(
         &self,
         request: Request,
+        may_send: impl FnMut() -> F + Send + 'static,
         on_abandoned: impl FnOnce(Abandoned) -> Recorded + Send + 'static,
-    ) -> Result<Reply, ModelError> {
+    ) -> Result<Reply, ModelError>
+    where
+        F: Future<Output = Result<(), String>> + Send + 'static,
+    {
         let (params, bound) = self.inner.prepare(&request)?;
         let stream = request.max_tokens > MAX_UNSTREAMED_TOKENS;
         let inner = self.inner.clone();
         let (on_abandoned, losses) = (Box::new(on_abandoned), inner.losses.clone());
         let (mut flight, result) = InFlight::new(on_abandoned, losses, request.model, bound);
+        // Held by this future, so that the gate can tell when it is dropped.
+        let caller = Arc::new(());
+        let gate = Gate::new(may_send, Arc::downgrade(&caller));
         tokio::spawn(async move {
-            let outcome = inner.call(params, stream, bound, &mut flight).await;
+            let outcome = inner.call(params, stream, bound, gate, &mut flight).await;
             flight.finish(outcome);
         });
         // The task answers even when it is cancelled, so neither arm is expected to fail.
         let owed = result.await.ok().and_then(|mut owed| owed.take());
+        drop(caller);
         owed.unwrap_or(Err(ModelError::ConnectionLostMayHaveBilled))
     }
 }
@@ -279,12 +296,19 @@ impl Inner {
         params: MessageCreateParams,
         stream: bool,
         bound: u64,
+        gate: Arc<Gate>,
         flight: &mut InFlight,
     ) -> Result<Reply, ModelError> {
         // The range bounds the retries, whatever is decided about each one.
         let mut retries = 0..self.config.max_retries;
+        let mut previous = None;
         loop {
-            let error = match self.attempt(params.clone(), stream, &flight.sent).await {
+            let attempt = self.attempt(params.clone(), stream, &flight.sent, &gate);
+            let outcome = attempt.await;
+            if let Some(held) = gate.close(previous.take()) {
+                return Err(held);
+            }
+            let error = match outcome {
                 Ok((message, id)) => {
                     let id = request_id(id.as_deref());
                     return reply::read(message, id, &self.config, bound);
@@ -301,6 +325,7 @@ impl Inner {
             if flight.abandoned() {
                 return Err(error);
             }
+            previous = Some(error);
         }
     }
 
@@ -324,6 +349,7 @@ impl Inner {
         params: MessageCreateParams,
         stream: bool,
         sent: &Arc<AtomicBool>,
+        gate: &Arc<Gate>,
     ) -> Result<(BetaMessage, Option<String>), ModelError> {
         let call = async {
             let messages = self.api.beta().messages();
@@ -350,11 +376,10 @@ impl Inner {
         // covers the call itself. A token exchange finishes on a task of the SDK's own, under the
         // global subscriber, where it logs no token body and redacts the headers.
         let call = call.with_subscriber(NoSubscriber::default());
-        let outcome = SENT
-            .scope(
-                Arc::clone(sent),
-                tokio::time::timeout(self.config.request_timeout, call),
-            )
+        let by = send_by(self.config.request_timeout);
+        let timed = tokio::time::timeout(self.config.request_timeout, call);
+        let outcome = GATE
+            .scope((Arc::clone(gate), by), SENT.scope(Arc::clone(sent), timed))
             .await;
         let sent = sent.load(Ordering::Relaxed);
         match outcome {

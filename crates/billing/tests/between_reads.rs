@@ -4,12 +4,11 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
 
 use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal};
-use geekofio_store::{StoreError, agents, ledger};
+use geekofio_store::StoreError;
 use sqlx::PgPool;
 
 /// Replaces the built-in clock with one that gives `THEN` from the second reading it gives
@@ -46,20 +45,6 @@ fn at_expiry() -> String {
         "(select a.expires_at from geekofio.agent a where a.uid = '{}')",
         uid("brief")
     )
-}
-
-/// An agent that expires in half an hour, with money.
-async fn brief(pool: &PgPool) {
-    let soon = SystemTime::now() + Duration::from_secs(1800);
-    let (boss, brief) = (uid("boss"), uid("brief"));
-    agents::propose_subordinate(pool, &boss, &brief, soon)
-        .await
-        .unwrap();
-    agents::activate(pool, &brief).await.unwrap();
-    let (from, to) = (boss.to_string(), brief.to_string());
-    ledger::delegate(pool, &from, &to, micros(PLENTY), "")
-        .await
-        .unwrap();
 }
 
 async fn assert_expired(pool: &PgPool, billing: &Billing) {
@@ -144,6 +129,6 @@ async fn each_check_takes_one_connection_from_the_pool(pool: PgPool) {
 
     billing.ask(&uid("worker"), ask_for()).await.unwrap();
 
-    // The check on entry, the reservation, and the check after it.
-    assert_eq!(taken.load(Ordering::SeqCst) - before, 3);
+    // The check on entry, the reservation, the check after it, and the check at the send.
+    assert_eq!(taken.load(Ordering::SeqCst) - before, 4);
 }

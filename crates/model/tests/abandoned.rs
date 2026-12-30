@@ -29,7 +29,7 @@ fn charge_to(
 
 /// Starts a call and drops it while the server is still working on it.
 async fn leave(client: &Client, agent: &'static str, ledger: &Sender<Charge>) {
-    let call = client.complete(request(MODEL), charge_to(agent, ledger));
+    let call = client.complete(request(MODEL), yes, charge_to(agent, ledger));
     let left = tokio::time::timeout(LEAVES_AFTER, call).await;
     assert!(left.is_err(), "the server answered too soon");
 }
@@ -65,7 +65,7 @@ async fn of_two_agents_sharing_a_client_the_one_that_left_is_charged() {
     let (ledger, charges) = channel();
     leave(&client, "left", &ledger).await;
     client
-        .complete(request(MODEL), charge_to("stayed", &ledger))
+        .complete(request(MODEL), yes, charge_to("stayed", &ledger))
         .await
         .unwrap();
     let (agent, call) = charged(&charges).await;
@@ -113,12 +113,12 @@ async fn a_caller_that_waits_is_not_charged_through_the_callback() {
     let client = client(&server);
     let (ledger, charges) = channel();
     client
-        .complete(request(MODEL), charge_to("one", &ledger))
+        .complete(request(MODEL), yes, charge_to("one", &ledger))
         .await
         .unwrap();
     server.answer(Answer::error(500));
     client
-        .complete(request(MODEL), charge_to("one", &ledger))
+        .complete(request(MODEL), yes, charge_to("one", &ledger))
         .await
         .unwrap_err();
     drop(client);
@@ -132,7 +132,7 @@ async fn a_callback_that_panics_is_counted_as_money_unrecorded() {
     assert_eq!(client.unrecorded(), Unrecorded::default());
     for _ in 0..2 {
         server.answer(Answer::ok(&reply(MODEL, usage(10, 2))).after(ANSWERS_AFTER));
-        let call = client.complete(request(MODEL), |_| panic!("the ledger is down"));
+        let call = client.complete(request(MODEL), yes, |_| panic!("the ledger is down"));
         assert!(tokio::time::timeout(LEAVES_AFTER, call).await.is_err());
     }
     let lost = Unrecorded {
@@ -158,7 +158,7 @@ fn a_callback_that_panics_during_an_unwind_does_not_end_the_process() {
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let caller = tokio::runtime::Runtime::new().unwrap();
         caller.block_on(async {
-            let call = client.complete(request(MODEL), |_| panic!("the ledger is down"));
+            let call = client.complete(request(MODEL), yes, |_| panic!("the ledger is down"));
             assert!(tokio::time::timeout(LEAVES_AFTER, call).await.is_err());
         });
         // Dropping the runtime as this unwinds is what runs the callback.

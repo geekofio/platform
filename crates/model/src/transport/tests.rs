@@ -198,6 +198,15 @@ async fn count_connections() -> (String, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
+async fn a_message_request_outside_an_attempt_is_not_sent() {
+    let (url, accepted) = count_connections().await;
+    let transport = to(url.parse().unwrap(), RootCertStore::empty());
+    let sent = send(&transport, &format!("{url}v1/messages")).await;
+    assert_eq!(sent, Err(TransportErrorKind::Connect));
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn no_connection_is_used_twice() {
     let (url, accepted) = count_connections().await;
     let transport = to(url.parse().unwrap(), RootCertStore::empty());

@@ -21,6 +21,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::ConfigError;
+use crate::gate::GATE;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MESSAGES_PATH: &str = "/v1/messages";
@@ -112,6 +113,14 @@ impl HttpClient for ApiTransport {
         let billable = uri.path() == MESSAGES_PATH;
         let exchange = uri.path() == TOKEN_PATH;
         if billable {
+            // The SDK has set the token. From a yes, only the connection is left to wait for.
+            let may = match GATE.try_with(Clone::clone) {
+                Ok((gate, by)) => gate.pass(by).await,
+                Err(_) => false,
+            };
+            if !may {
+                return Err(TransportError::connect("the request was held back"));
+            }
             mark(true);
         }
         let response = match self.client.request(request).await {
