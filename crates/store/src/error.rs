@@ -60,6 +60,8 @@ pub enum StoreError {
     Context(Box<geekofio_gateway::DenyReason>),
     #[error("the record of the pilot's end cannot be trusted")]
     PilotRecord,
+    #[error("the record of the charter in force cannot be trusted")]
+    CharterRecord,
     #[error("a stored request no longer matches its digest")]
     Altered,
     #[error("another writer held the audit log for too long")]

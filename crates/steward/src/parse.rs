@@ -144,6 +144,15 @@ pub(crate) fn name(text: &str) -> Result<String, String> {
     }
 }
 
+/// A release of the charter, as its tag names it.
+pub(crate) fn release_tag(text: &str) -> Result<String, String> {
+    if geekofio_store::charter::is_release_tag(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("give a release tag such as v1.2.3".to_owned())
+    }
+}
+
 /// A head line as `audit verify` prints it, with or without its newline.
 pub(crate) fn head(text: &str) -> Result<Head, String> {
     let line = format!("{}\n", text.strip_suffix('\n').unwrap_or(text));
