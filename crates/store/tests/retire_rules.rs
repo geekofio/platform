@@ -13,6 +13,7 @@ use books::*;
 use common::any::agents;
 use common::{code, session};
 use sqlx::{AssertSqlSafe, PgPool};
+use std::time::Duration;
 use tree::*;
 
 const BY_ITS_ROLE: &str = "agent_retirement_by_its_role";
@@ -51,7 +52,7 @@ async fn each_role_retires_only_its_own(pool: PgPool) {
             "insert into geekofio.agent_retirement (agent_id, reason) values (1, 'expired')",
         )
         .await;
-        denied(role, "select geekofio.agent_send_back(1)").await;
+        denied(role, "select geekofio.agent_send_up(1)").await;
     }
     // Only a retired top-level agent's money goes back to the funding source.
     let back = insert("return", &text("boss"), "funding", "1");
@@ -268,4 +269,115 @@ async fn a_cascade_or_a_sweep_interrupted_part_way_leaves_nothing(pool: PgPool) 
     ok(&books.owner, "drop function public.planted() cascade").await;
     agents::retire_expired(&books.gateway).await.unwrap();
     assert_retired_once(&books).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_the_cascade_sends_a_top_level_agents_money_to_the_funding_source(pool: PgPool) {
+    let books = deep(pool).await;
+    // Retired with the cascade off, so that the account still holds its money.
+    ok(
+        &books.owner,
+        "alter table geekofio.agent_retirement disable trigger agent_retirement_cascade",
+    )
+    .await;
+    ok(&books.steward, retirement("other")).await;
+    let back = insert("return", &text("other"), "funding", "300");
+
+    refused(&books.gateway, back.clone(), CHECK_VIOLATION, Some(ROUTE)).await;
+
+    ok(&books.owner, back).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_retired_before_it_starts_was_withdrawn(pool: PgPool) {
+    let books = deep(pool).await;
+    ok(&books.gateway, child("asked", "peer")).await;
+
+    ok(&books.gateway, retirement("asked")).await;
+
+    assert_eq!(retired(&books).await, pairs(&[("asked", "withdrawn")]));
+}
+
+/// Holds a settlement of `leaf`, already retired, between releasing its reservation and going
+/// up the line, and runs `other` meanwhile.
+async fn settling_beside(pool: PgPool, other: String) -> (Books, Option<String>) {
+    let books = deep(pool).await;
+    let held = format!(
+        "insert into geekofio.model_reservation (account_id, token, amount_micros)
+         select id, '\\x00000000000000000000000000000001', 300 from geekofio.ledger_account
+          where agent_uid = '{}'",
+        text("leaf")
+    );
+    ok(&books.gateway, held).await;
+    ok(&books.gateway, retirement("worker")).await;
+    ok(
+        &books.owner,
+        "create function public.paused() returns trigger language plpgsql as $$
+         begin perform pg_catalog.pg_advisory_xact_lock_shared(99); return new; end $$;
+         create trigger paused before insert on geekofio.ledger_transaction
+             for each row when (new.kind = 'cost') execute function public.paused()",
+    )
+    .await;
+    let mut pause = books.owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(99)")
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    let beside = session(&books.owner, AS_GATEWAY).await;
+    let waiting = async |sessions: i64| {
+        let count = "select count(*) from pg_stat_activity
+                      where datname = current_database() and wait_event_type = 'Lock'";
+        for _ in 0..1000 {
+            let now: i64 = sqlx::query_scalar(count)
+                .fetch_one(&books.owner)
+                .await
+                .unwrap();
+            if now == sessions {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{sessions} sessions did not wait for a lock");
+    };
+    let settle = execute(
+        &books.gateway,
+        "insert into geekofio.model_settlement (reservation_id, amount_micros)
+         select id, 100 from geekofio.model_reservation",
+    );
+    let meanwhile = async {
+        waiting(1).await;
+        execute(&beside, other).await
+    };
+    let release = async {
+        waiting(2).await;
+        pause.commit().await.unwrap();
+    };
+
+    let (settled, ended, ()) = tokio::join!(settle, meanwhile, release);
+
+    settled.unwrap();
+    let ended = ended.err().map(|error| {
+        let constraint = error.as_database_error().and_then(|e| e.constraint());
+        constraint.map_or_else(|| code(&error).unwrap(), str::to_owned)
+    });
+    (books, ended)
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_settlement_and_a_retirement_above_it_do_not_deadlock(pool: PgPool) {
+    let (books, ended) = settling_beside(pool, retirement("lead")).await;
+
+    assert_eq!(ended, None);
+    assert_eq!(free(&books, SUBTREE).await, [0, 0, 0]);
+    assert_eq!(free(&books, ["boss"]).await, [8_900]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_settlement_and_a_funding_into_its_retired_line_do_not_deadlock(pool: PgPool) {
+    let funding = insert("delegate", &text("worker"), &text("leaf"), "1");
+
+    let (books, ended) = settling_beside(pool, funding).await;
+
+    assert_eq!(ended.as_deref(), Some("ledger_receiver_may_act"));
+    assert_eq!(free(&books, ["worker", "leaf"]).await, [0, 0]);
 }

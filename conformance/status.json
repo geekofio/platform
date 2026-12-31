@@ -199,7 +199,7 @@
         "A failed read of the lease, the registry or the ledger is logged as refused and ends the action under its key, and a create that had already registered its name has spent it.",
         "An approved action that is refused for now, or finds the money gone, stays waiting and is logged on each try.",
         "Stops and resumes are logged when the gateway next writes an entry.",
-        "Each agent retired, whether by its parent, by the steward, with an agent above it or on expiry, gets one entry of its own when the gateway next writes one.",
+        "Each agent retired, whether by its parent, by the steward, with an agent above it, on expiry or withdrawn before it started, gets one entry of its own when the gateway next writes one.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else.",
@@ -264,7 +264,7 @@
         "Each agent has a kind, and the gateway refuses an action that the agent's kind, or that of any agent above it, does not list.",
         "The gateway refuses a subordinate whose kind lists an action that its parent's does not.",
         "Retiring an agent retires every agent below it, and what none of them has spent or set aside goes back to the agent above, or to the funding source from a top-level agent.",
-        "An agent past its expiry is retired, with those below it, at the next request to the gateway or model call, whoever makes it.",
+        "An agent past its expiry is retired, with those below it, at the next request to the gateway or model call, whoever makes it, or a later one if that cannot finish.",
         "Only the steward retires a top-level agent, and the gateway every other."
       ],
       "cases": [
@@ -320,7 +320,7 @@
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "A model call that ends after its agent is retired, and costs more than was set aside, leaves that account short, because the rest has already gone back.",
+        "A cost recorded after a retired agent's money has gone back, such as one above what was set aside or a late one on a closed reservation, leaves that account short.",
         "Model calls are not checked against the agent's kind."
       ]
     },

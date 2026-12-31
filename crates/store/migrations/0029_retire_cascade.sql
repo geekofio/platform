@@ -1,7 +1,7 @@
 -- This runs on the migrator's search path, so every name and operator here is schema-qualified.
 
--- Charter 3.2: retiring an agent retires every agent below it, whoever retires it, an agent
--- past its expiry is treated as retired, and what they have not spent goes back.
+-- Retiring an agent retires every agent below it, whoever retires it, an agent past its expiry
+-- is retired too, and what they have not spent or set aside goes back.
 
 -- A retirement made before this left the agents below it unretired and their money with them.
 do $$
@@ -18,7 +18,8 @@ $$;
 alter table geekofio.agent_retirement
     add column reason pg_catalog.text not null
         constraint agent_retirement_reason check (reason operator(pg_catalog.=) any
-            (array['parent', 'lease_holder', 'ancestor', 'expired']::pg_catalog.text[]));
+            (array['parent', 'lease_holder', 'ancestor', 'expired', 'withdrawn']
+                ::pg_catalog.text[]));
 
 -- The steward retires a top-level agent and only that, the gateway any other and only those.
 -- The tables' owner is the role the two definer functions below insert as.
@@ -57,35 +58,80 @@ begin
             then 'expired'
         when owned and pg_catalog.pg_trigger_depth() operator(pg_catalog.>) 1 then 'ancestor'
         when retiring.parent_id is null then 'lease_holder'
+        -- A subordinate that never started.
+        when not exists (
+            select from geekofio.agent_activation v
+             where v.agent_id operator(pg_catalog.=) retiring.id) then 'withdrawn'
         else 'parent'
     end;
     return new;
 end
 $$;
 
--- What an agent has free goes to the account above it, and a top-level agent's to the funding
--- source it came from. The caller holds the registry's lock or the agent's account.
-create function geekofio.agent_send_back(sender pg_catalog.int8) returns pg_catalog.void
+-- While an agent is retired, what it has free goes to the account above it, and a top-level
+-- agent's to the funding source it came from. The caller holds the accounts' locks.
+create function geekofio.agent_send_up(sender pg_catalog.int8) returns pg_catalog.void
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
 declare
+    climbing pg_catalog.int8 := sender;
     account geekofio.ledger_account;
     free pg_catalog.int8;
 begin
-    select l.* into account
-      from geekofio.agent g
-      join geekofio.ledger_account l on l.agent_uid operator(pg_catalog.=) g.uid
-     where g.id operator(pg_catalog.=) sender;
-    free := geekofio.ledger_hold_return(account.agent_uid);
-    -- An account that overran holds nothing to give back.
-    if free operator(pg_catalog.>) 0 then
-        insert into geekofio.ledger_transaction
-            (kind, from_account_id, to_account_id, amount_micros, memo)
-        select 'return', account.id, t.id, free, 'returned at retirement'
-          from geekofio.ledger_account t
-         where case when account.parent_id is null then t.kind operator(pg_catalog.=) 'funding'
-                    else t.id operator(pg_catalog.=) account.parent_id end;
-    end if;
+    while exists (
+        select from geekofio.agent_retirement r
+         where r.agent_id operator(pg_catalog.=) climbing)
+    loop
+        select l.* into account
+          from geekofio.agent g
+          join geekofio.ledger_account l on l.agent_uid operator(pg_catalog.=) g.uid
+         where g.id operator(pg_catalog.=) climbing;
+        free := geekofio.ledger_hold_return(account.agent_uid);
+        -- An account that overran holds nothing to give back.
+        if free operator(pg_catalog.>) 0 then
+            insert into geekofio.ledger_transaction
+                (kind, from_account_id, to_account_id, amount_micros, memo)
+            select 'return', account.id, t.id, free, 'returned at retirement'
+              from geekofio.ledger_account t
+             where case when account.parent_id is null
+                        then t.kind operator(pg_catalog.=) 'funding'
+                        else t.id operator(pg_catalog.=) account.parent_id end;
+        end if;
+        select g.parent_id into climbing
+          from geekofio.agent g where g.id operator(pg_catalog.=) climbing;
+    end loop;
+end
+$$;
+
+-- Locks, in id order as `ledger_apply` locks them, every account money can move through from
+-- these agents: theirs, each retired agent's above, and the first that is not retired, or the
+-- funding source above a retired top-level agent.
+create function geekofio.agent_lock_line(agents pg_catalog.int8[]) returns pg_catalog.void
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    perform from geekofio.ledger_account a
+      where a.id operator(pg_catalog.=) any (array(
+                with recursive line as (
+                    select g.id, g.uid, g.parent_id from geekofio.agent g
+                     where g.id operator(pg_catalog.=) any (agents)
+                    union
+                    select p.id, p.uid, p.parent_id from line l
+                      join geekofio.agent p on p.id operator(pg_catalog.=) l.parent_id
+                     where exists (
+                               select from geekofio.agent_retirement r
+                                where r.agent_id operator(pg_catalog.=) l.id)
+                )
+                select x.id from line l
+                  join geekofio.ledger_account x on x.agent_uid operator(pg_catalog.=) l.uid
+                union
+                select f.id from line l
+                  join geekofio.agent_retirement r on r.agent_id operator(pg_catalog.=) l.id
+                  join geekofio.ledger_account f on f.kind operator(pg_catalog.=) 'funding'
+                 where l.parent_id is null
+            ))
+      order by a.id
+        for no key update;
 end
 $$;
 
@@ -101,27 +147,14 @@ begin
     if not exists (select from retired) then
         return null;
     end if;
-    -- Every account money can move through, locked in id order as `ledger_apply` locks them.
-    perform from geekofio.ledger_account a
-      where a.id operator(pg_catalog.=) any (array(
-                with recursive below as (
-                    select g.id, g.uid from geekofio.agent g
-                      join retired r on r.agent_id operator(pg_catalog.=) g.id
-                    union
-                    select c.id, c.uid from below b
-                      join geekofio.agent c on c.parent_id operator(pg_catalog.=) b.id
-                )
-                select l.id from below b
-                  join geekofio.ledger_account l on l.agent_uid operator(pg_catalog.=) b.uid
-                union
-                select case when l.parent_id is null then f.id else l.parent_id end
-                  from retired r
-                  join geekofio.agent g on g.id operator(pg_catalog.=) r.agent_id
-                  join geekofio.ledger_account l on l.agent_uid operator(pg_catalog.=) g.uid
-                  join geekofio.ledger_account f on f.kind operator(pg_catalog.=) 'funding'
-            ))
-      order by a.id
-        for no key update;
+    perform geekofio.agent_lock_line(array(
+        with recursive below as (
+            select r.agent_id as id from retired r
+            union
+            select c.id from below b
+              join geekofio.agent c on c.parent_id operator(pg_catalog.=) b.id
+        )
+        select b.id from below b));
     insert into geekofio.agent_retirement (agent_id)
     select c.id from geekofio.agent c
       join retired r on r.agent_id operator(pg_catalog.=) c.parent_id
@@ -135,9 +168,36 @@ begin
           join geekofio.agent g on g.id operator(pg_catalog.=) r.agent_id
          order by g.depth desc, g.id
     loop
-        perform geekofio.agent_send_back(sender);
+        perform geekofio.agent_send_up(sender);
     end loop;
     return null;
+end
+$$;
+
+-- Ahead of the settlement's or the close's own locks. A retirement under way ends first and
+-- none starts until this transaction ends, and a retired agent's accounts are then locked in
+-- id order before any is touched. The registry comes before the month's total, as everywhere.
+create function geekofio.model_await_retirements() returns pg_catalog.trigger
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+declare
+    sender pg_catalog.int8;
+begin
+    perform pg_catalog.pg_advisory_xact_lock_shared(
+        pg_catalog.hashtextextended('geekofio.agent', 0));
+    perform from geekofio.spending_total t for no key update;
+    select g.id into sender
+      from geekofio.model_reservation m
+      join geekofio.ledger_account l on l.id operator(pg_catalog.=) m.account_id
+      join geekofio.agent g on g.uid operator(pg_catalog.=) l.agent_uid
+     where m.id operator(pg_catalog.=) new.reservation_id;
+    if exists (
+        select from geekofio.agent_retirement r
+         where r.agent_id operator(pg_catalog.=) sender)
+    then
+        perform geekofio.agent_lock_line(array[sender]);
+    end if;
+    return new;
 end
 $$;
 
@@ -154,14 +214,7 @@ begin
       join geekofio.ledger_account l on l.id operator(pg_catalog.=) m.account_id
       join geekofio.agent g on g.uid operator(pg_catalog.=) l.agent_uid
      where m.id operator(pg_catalog.=) new.reservation_id;
-    while exists (
-        select from geekofio.agent_retirement r
-         where r.agent_id operator(pg_catalog.=) sender)
-    loop
-        perform geekofio.agent_send_back(sender);
-        select g.parent_id into sender
-          from geekofio.agent g where g.id operator(pg_catalog.=) sender;
-    end loop;
+    perform geekofio.agent_send_up(sender);
     return null;
 end
 $$;
@@ -170,11 +223,14 @@ $$;
 create function geekofio.agent_retire_expired() returns pg_catalog.void
     language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$
+declare
+    -- Read once, so that a parent and a child are judged at the same moment.
+    seen_at pg_catalog.timestamptz := pg_catalog.clock_timestamp();
 begin
     -- Every call runs this, so the registry is locked only when there is something to retire.
     if not exists (
         select from geekofio.agent a
-         where a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp()
+         where a.expires_at operator(pg_catalog.<=) seen_at
            and not exists (
                select from geekofio.agent_retirement r
                 where r.agent_id operator(pg_catalog.=) a.id))
@@ -186,14 +242,14 @@ begin
     -- The highest of each expired line. The cascade takes those below.
     insert into geekofio.agent_retirement (agent_id)
     select a.id from geekofio.agent a
-     where a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp()
+     where a.expires_at operator(pg_catalog.<=) seen_at
        and not exists (
            select from geekofio.agent_retirement r
             where r.agent_id operator(pg_catalog.=) a.id)
        and not exists (
            select from geekofio.agent p
             where p.id operator(pg_catalog.=) a.parent_id
-              and p.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp()
+              and p.expires_at operator(pg_catalog.<=) seen_at
               and not exists (
                   select from geekofio.agent_retirement r
                    where r.agent_id operator(pg_catalog.=) p.id))
@@ -201,8 +257,9 @@ begin
 end
 $$;
 
--- As in 0003, with two additions for `return`: the owner, as the functions above, may record
--- it, and a retired top-level agent's money may go back to the funding source.
+-- As in 0003, with two additions for the owner, as which the functions above insert: it may
+-- record a `return`, and only it may send a retired top-level agent's money to the funding
+-- source.
 create or replace function geekofio.ledger_authorise() returns pg_catalog.trigger
     language plpgsql security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -210,16 +267,17 @@ declare
     source geekofio.ledger_account;
     target geekofio.ledger_account;
     routed pg_catalog.bool;
+    owned pg_catalog.bool;
 begin
+    select current_user operator(pg_catalog.=) pg_catalog.pg_get_userbyid(c.relowner)
+      into owned
+      from pg_catalog.pg_class c
+     where c.oid operator(pg_catalog.=) tg_relid;
     if not pg_catalog.pg_has_role(
         case when new.kind operator(pg_catalog.=) 'fund'
              then 'geekofio_steward' else 'geekofio_gateway' end::pg_catalog.name,
         'usage')
-        and not (new.kind operator(pg_catalog.=) 'return' and exists (
-            select from pg_catalog.pg_class c
-             where c.oid operator(pg_catalog.=) tg_relid
-               and current_user operator(pg_catalog.=)
-                       pg_catalog.pg_get_userbyid(c.relowner)))
+        and not (new.kind operator(pg_catalog.=) 'return' and owned)
     then
         raise exception using
             errcode = 'insufficient_privilege',
@@ -242,7 +300,7 @@ begin
         when new.kind operator(pg_catalog.=) 'return' then
             (target.kind operator(pg_catalog.=) 'agent'
                 and source.parent_id operator(pg_catalog.=) target.id)
-            or (target.kind operator(pg_catalog.=) 'funding'
+            or (owned and target.kind operator(pg_catalog.=) 'funding'
                 and source.kind operator(pg_catalog.=) 'agent' and source.parent_id is null
                 and exists (
                     select from geekofio.agent g
@@ -270,13 +328,20 @@ $$;
 create trigger agent_retirement_cascade after insert on geekofio.agent_retirement
     referencing new table as retired
     for each statement execute function geekofio.agent_retirement_cascade();
--- Triggers fire in name order, so this follows `model_settlement_charge`.
+-- Triggers fire in name order: the first two come ahead of `model_close_allowed` and
+-- `model_settlement_allowed`, and the last follows `model_settlement_charge`.
+create trigger model_close_after_retirements before insert on geekofio.model_close
+    for each row execute function geekofio.model_await_retirements();
+create trigger model_settlement_after_retirements before insert on geekofio.model_settlement
+    for each row execute function geekofio.model_await_retirements();
 create trigger model_settlement_return after insert on geekofio.model_settlement
     for each row execute function geekofio.model_settlement_return();
 
 -- `always` keeps them firing under `session_replication_role = replica`.
 alter table geekofio.agent_retirement enable always trigger agent_retirement_cascade;
 alter table geekofio.model_settlement enable always trigger model_settlement_return;
+alter table geekofio.model_settlement enable always trigger model_settlement_after_retirements;
+alter table geekofio.model_close enable always trigger model_close_after_retirements;
 
 -- The log holds one entry for each retired agent. As for a kind, only an entry with an empty
 -- chain that is allowed takes its place.
@@ -285,7 +350,9 @@ create unique index audit_entry_one_agent_retirement on geekofio.audit_entry (re
       and outcome operator(pg_catalog.=) 'allow'
       and pg_catalog.cardinality(chain) operator(pg_catalog.=) 0;
 
-revoke all on function geekofio.agent_send_back(pg_catalog.int8) from public;
+revoke all on function geekofio.agent_send_up(pg_catalog.int8) from public;
+revoke all on function geekofio.agent_lock_line(pg_catalog.int8[]) from public;
+revoke all on function geekofio.model_await_retirements() from public;
 revoke all on function geekofio.agent_retirement_cascade() from public;
 revoke all on function geekofio.model_settlement_return() from public;
 revoke all on function geekofio.agent_retire_expired() from public;
@@ -302,7 +369,9 @@ begin
          cross join lateral pg_catalog.aclexplode(p.proacl) a
           left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
          where p.oid operator(pg_catalog.=) any (array[
-                   'geekofio.agent_send_back(pg_catalog.int8)'::pg_catalog.regprocedure,
+                   'geekofio.agent_send_up(pg_catalog.int8)'::pg_catalog.regprocedure,
+                   'geekofio.agent_lock_line(pg_catalog.int8[])'::pg_catalog.regprocedure,
+                   'geekofio.model_await_retirements()'::pg_catalog.regprocedure,
                    'geekofio.agent_retirement_cascade()'::pg_catalog.regprocedure,
                    'geekofio.model_settlement_return()'::pg_catalog.regprocedure,
                    'geekofio.agent_retire_expired()'::pg_catalog.regprocedure

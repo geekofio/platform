@@ -90,11 +90,12 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_kind_retirement_allowed",
         "agent_kind_within_parent",
         "agent_ledger_account",
+        "agent_lock_line",
         "agent_open_account",
         "agent_retire_expired",
         "agent_retirement_allowed",
         "agent_retirement_cascade",
-        "agent_send_back",
+        "agent_send_up",
         "agent_serialise",
     ]
     // Those that write what no role may run as the migrator.

@@ -617,7 +617,7 @@ async fn a_delegation_locks_the_older_account_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool: PgPool) {
+async fn a_delegation_ahead_of_a_retirement_at_a_row_gives_way_to_it(pool: PgPool) {
     let books = moneyed(pool).await;
     let owner = &books.owner;
     let mut holder = owner.begin().await.unwrap();
@@ -639,11 +639,12 @@ async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool:
         for _ in 0..1000 {
             let count: i64 = sqlx::query_scalar(waiting).fetch_one(owner).await.unwrap();
             if count == 2 {
-                break;
+                holder.commit().await.unwrap();
+                return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        holder.commit().await.unwrap();
+        panic!("the delegation and the retirement did not both wait");
     };
     let retire = async {
         until_blocked(owner).await;
