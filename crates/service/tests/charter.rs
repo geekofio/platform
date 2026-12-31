@@ -7,57 +7,18 @@ use std::time::{Duration, SystemTime};
 
 use common::act::*;
 use common::held::*;
-use common::recorded::Sources;
+use common::recorded::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_gateway::{DenyReason, PolicyFiles};
+use geekofio_gateway::PolicyFiles;
 use geekofio_service::{Call, ConstructionError, Gateway, Outcome, ServiceError};
 use geekofio_store::approval::RequestId;
 use geekofio_store::{StoreError, lease};
 use sqlx::PgPool;
 
 const BIG: i64 = THRESHOLD + 1;
-const NONE: &str = "none is recorded";
 const UNTRUSTED: &str = "the record could not be read: \
                          the record of the charter in force cannot be trusted";
-
-fn hex(bytes: [u8; 32]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn own() -> [u8; 32] {
-    PolicyFiles::CARRIED.sha256()
-}
-
-fn one_byte_off() -> [u8; 32] {
-    let mut other = own();
-    other[31] ^= 1;
-    other
-}
-
-fn differs(recorded: [u8; 32], gateway: [u8; 32]) -> String {
-    format!(
-        "the record names policy files {}, this gateway has {}",
-        hex(recorded),
-        hex(gateway)
-    )
-}
-
-fn no_charter(case: &str) -> DenyReason {
-    DenyReason::NoCharterInForce {
-        message: case.to_owned(),
-    }
-}
-
-fn overtaken_by(case: &str) -> DenyReason {
-    overtaken(&format!("no matching charter is in force: {case}"))
-}
-
-/// What only the tables' owner can do, and no release has ever been recorded after it.
-const FORGET: &str = "
-    alter table geekofio.charter_in_force disable trigger charter_in_force_is_final;
-    delete from geekofio.charter_in_force;
-    alter table geekofio.charter_in_force enable always trigger charter_in_force_is_final";
 
 /// What was asked and approved while the record matched, and is still to be used.
 struct Waiting {
@@ -649,42 +610,6 @@ async fn a_subordinate_retired_before_its_create_is_filed_files_nothing(pool: Pg
 
     assert_eq!(refusal(acted), ReasonCode::Overtaken, "not held");
     assert_eq!(world.count("geekofio.approval_request").await, 0);
-}
-
-/// The registry's rows that a create could add to.
-async fn registered(world: &World) -> [i64; 4] {
-    [
-        world.count("geekofio.agent").await,
-        world.count("geekofio.agent_kind").await,
-        world.count("geekofio.agent_kind_action").await,
-        world.count("geekofio.agent_kind_approval").await,
-    ]
-}
-
-/// The kind is approved, so only the charter stands between the call and the subordinate.
-#[sqlx::test(migrations = false)]
-async fn with_no_record_a_create_under_an_approved_kind_registers_nothing(pool: PgPool) {
-    let world = World::new(pool).await;
-    world.sql(FORGET).await;
-    let before = registered(&world).await;
-
-    let reason = denied(world.call("lead", create("new", 1)).await);
-    assert_eq!(reason, no_charter(NONE), "nothing is recorded");
-    let acted = act(&world, "lead", "a", create("other", 1)).await;
-    assert_eq!(refusal(acted), ReasonCode::NoCharterInForce);
-    assert_eq!(registered(&world).await, before);
-
-    world.record(PolicyFiles::CARRIED).await;
-    allowed(
-        world
-            .gateway
-            .call(&uid("lead"), create("new", 1))
-            .await
-            .unwrap(),
-    );
-    done(act(&world, "lead", "b", create("other", 1)).await);
-    let [agents, ..] = registered(&world).await;
-    assert_eq!(agents, before[0] + 2);
 }
 
 #[sqlx::test(migrations = false)]

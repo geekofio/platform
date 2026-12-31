@@ -1,11 +1,14 @@
 //! What the steward has recorded as in force, and gateways over other policy files.
 
-use geekofio_gateway::PolicyFiles;
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::Gateway;
 use geekofio_store::charter::{self, Release};
 
 use super::charter::charter_file;
+use super::held::overtaken;
 use super::*;
+
+pub const NONE: &str = "none is recorded";
 
 /// The charter's three policy files as text, for a test to change.
 pub struct Sources {
@@ -65,3 +68,41 @@ impl World {
         Gateway::new(sources.files(), self.books.clone(), config()).unwrap()
     }
 }
+
+pub fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn own() -> [u8; 32] {
+    PolicyFiles::CARRIED.sha256()
+}
+
+pub fn one_byte_off() -> [u8; 32] {
+    let mut other = own();
+    other[31] ^= 1;
+    other
+}
+
+pub fn differs(recorded: [u8; 32], gateway: [u8; 32]) -> String {
+    format!(
+        "the record names policy files {}, this gateway has {}",
+        hex(recorded),
+        hex(gateway)
+    )
+}
+
+pub fn no_charter(case: &str) -> DenyReason {
+    DenyReason::NoCharterInForce {
+        message: case.to_owned(),
+    }
+}
+
+pub fn overtaken_by(case: &str) -> DenyReason {
+    overtaken(&format!("no matching charter is in force: {case}"))
+}
+
+/// What only the tables' owner can do, and no release has ever been recorded after it.
+pub const FORGET: &str = "
+    alter table geekofio.charter_in_force disable trigger charter_in_force_is_final;
+    delete from geekofio.charter_in_force;
+    alter table geekofio.charter_in_force enable always trigger charter_in_force_is_final";
