@@ -26,6 +26,8 @@ pub struct Filed {
     pub context: String,
     /// The context's own whole numbers by name, from the values the digest covers.
     pub numbers: BTreeMap<String, i64>,
+    /// The context's own strings by name, likewise.
+    pub strings: BTreeMap<String, String>,
     /// What to hand back to `decide`.
     pub digest: [u8; 32],
 }
@@ -94,6 +96,7 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
         expires_at: time(2)?,
         context: render(&request.context),
         numbers: numbers(&request.context),
+        strings: strings(&request.context),
         chain: request.chain,
         action: request.action,
         resource: request.resource,
@@ -104,6 +107,14 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
     } else {
         Pending::Altered(filed)
     })
+}
+
+fn strings(context: &BTreeMap<String, ContextValue>) -> BTreeMap<String, String> {
+    let string = |(name, value): (&String, &ContextValue)| match value {
+        ContextValue::String(text) => Some((name.clone(), text.clone())),
+        _ => None,
+    };
+    context.iter().filter_map(string).collect()
 }
 
 fn numbers(context: &BTreeMap<String, ContextValue>) -> BTreeMap<String, i64> {

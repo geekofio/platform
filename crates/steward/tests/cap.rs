@@ -14,7 +14,15 @@ const BOSS: &str = r#"Geekofio::Agent::"boss""#;
 
 async fn migrated_with_boss(pool: &PgPool) {
     migrate(pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(pool, &[&root[..], &["--yes"]].concat()).await;
     done(pool, &["fund", "boss", "100", "--yes"]).await;
 }

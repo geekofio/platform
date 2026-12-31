@@ -5,11 +5,12 @@ mod common;
 
 use std::time::Duration;
 
+use common::any::agents;
 use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
 use geekofio_model::Refused;
-use geekofio_store::{StoreError, agents, lease, stop};
+use geekofio_store::{StoreError, lease, stop};
 use sqlx::{PgPool, Postgres, Transaction};
 
 #[sqlx::test(migrations = false)]

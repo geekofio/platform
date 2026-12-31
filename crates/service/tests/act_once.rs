@@ -64,6 +64,7 @@ async fn a_key_names_one_request(pool: PgPool) {
         agent: "new".to_owned(),
         expires_at: soon() - Duration::from_micros(1),
         budget_micros: 40,
+        kind: any::kind(),
     };
 
     for (name, call) in [

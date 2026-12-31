@@ -10,10 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent::*;
 use books::*;
+use common::any::{self, agents};
 use common::{code, session};
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::StoreError;
-use geekofio_store::agents::{self, Agent, Chain, MAX_CHAIN};
+use geekofio_store::agents::{Agent, Chain, MAX_CHAIN};
 use sqlx::PgPool;
 
 fn links(chain: &Chain) -> Vec<(EntityUid, bool)> {
@@ -61,7 +62,8 @@ async fn a_chain_runs_from_the_root_down_with_each_flag(pool: PgPool) {
         root.agents(),
         [Agent {
             uid: uid("other"),
-            orchestrator: false
+            orchestrator: false,
+            kind: any::kind(),
         }]
     );
 }
@@ -217,8 +219,8 @@ async fn a_chain_past_the_limit_is_refused(pool: PgPool) {
         &books.owner,
         &format!(
             "alter table geekofio.agent drop constraint agent_depth_bounded;
-             insert into geekofio.agent (uid, parent_id, depth, expires_at)
-             select '{}', id, 8, expires_at from geekofio.agent where uid = '{}';
+             insert into geekofio.agent (uid, parent_id, depth, expires_at, kind_id)
+             select '{}', id, 8, expires_at, kind_id from geekofio.agent where uid = '{}';
              insert into geekofio.agent_activation (agent_id) values ({})",
             text("8"),
             text("7"),

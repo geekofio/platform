@@ -58,7 +58,7 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     assert_eq!(
         filed.last().unwrap().context,
         "{\"aboveApprovalBudget\": true, \"actorIsParent\": true, \"amountMicros\": 3000, \
-         \"withinParentBudget\": true}"
+         \"kindApproved\": true, \"kindWithinParentKind\": true, \"withinParentBudget\": true}"
     );
 
     let over = world.call("lead", fund("worker", LEAD_HOLDS + 1)).await;
@@ -210,6 +210,7 @@ async fn a_subordinate_cannot_outlive_its_parent_or_start_expired(pool: PgPool) 
         agent: "new".to_owned(),
         expires_at,
         budget_micros: 1,
+        kind: any::kind(),
     };
     for expires_at in [
         SystemTime::now() + DAY * 2,

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use agent::{tomorrow, uid};
 use books::{assert_overdraws, micros};
+use common::any::agents;
 use common::approval::{claim, file, intact, publish};
 use common::audit::{append, assert_sound, raw_insert, try_append};
 use common::planted::{CALLED, OPEN_DEFAULTS, PLANTED};
@@ -19,7 +20,6 @@ use common::{DAY, backdate, check_in, code, decide, migrate, run, session};
 use geekofio_audit::{Anchor, Outcome};
 use geekofio_gateway::Decision;
 use geekofio_store::action::{self, ActionError, Begun, Caller, Ending, Key, State};
-use geekofio_store::agents;
 use geekofio_store::approval::{self, Claim, Standing};
 use geekofio_store::audit;
 use geekofio_store::lease;

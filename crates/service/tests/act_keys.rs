@@ -4,13 +4,13 @@
 mod common;
 
 use common::act::*;
+use common::any::agents;
 use common::charter::charter_engine;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_service::{
     Config, Gateway, MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, ServiceError, TooFewKeyConnections,
 };
-use geekofio_store::agents;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]

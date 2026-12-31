@@ -8,6 +8,7 @@ mod common;
 
 use agent::*;
 use books::*;
+use common::any::ID as ANY;
 use common::session;
 use sqlx::PgPool;
 
@@ -47,8 +48,8 @@ async fn an_agent_cannot_be_its_own_ancestor(pool: PgPool) {
     let own = child_of_id("x", &(next + 1).to_string());
     let pair = |first: i64| {
         format!(
-            "insert into geekofio.agent (uid, parent_id, depth, expires_at)
-             values ('x', {}, 1, {IN_AN_HOUR}), ('y', {first}, 1, {IN_AN_HOUR})",
+            "insert into geekofio.agent (uid, parent_id, depth, expires_at, kind_id)
+             values ('x', {}, 1, {IN_AN_HOUR}, {ANY}), ('y', {first}, 1, {IN_AN_HOUR}, {ANY})",
             first + 1
         )
     };
@@ -64,8 +65,8 @@ async fn an_agent_cannot_be_its_own_ancestor(pool: PgPool) {
     let older = Some("agent_parent_is_older");
     let next = next_id(&books.owner).await;
     let own = format!(
-        "insert into geekofio.agent (uid, parent_id, depth, expires_at)
-         values ('x', {}, 1, {IN_AN_HOUR})",
+        "insert into geekofio.agent (uid, parent_id, depth, expires_at, kind_id)
+         values ('x', {}, 1, {IN_AN_HOUR}, {ANY})",
         next
     );
     refused(&books.owner, own, CHECK_VIOLATION, older).await;
@@ -104,7 +105,10 @@ async fn an_agent_has_a_finite_future_expiry_and_a_bounded_uid(pool: PgPool) {
     .await;
 
     let named = |uid: String| {
-        format!("insert into geekofio.agent (uid, expires_at) values ({uid}, {IN_AN_HOUR})")
+        format!(
+            "insert into geekofio.agent (uid, expires_at, kind_id)
+             values ({uid}, {IN_AN_HOUR}, {ANY})"
+        )
     };
     for uid in ["''", "repeat('x', 257)"] {
         let length = Some("agent_uid_length");
@@ -137,8 +141,8 @@ async fn there_is_at_most_one_orchestrator(pool: PgPool) {
     ok(&books.steward, root("x", false, IN_AN_HOUR)).await;
     ok(&books.gateway, retirement("boss")).await;
     let pair = format!(
-        "insert into geekofio.agent (uid, orchestrator, expires_at)
-         values ('a', true, {IN_AN_HOUR}), ('b', true, {IN_AN_HOUR})"
+        "insert into geekofio.agent (uid, orchestrator, expires_at, kind_id)
+         values ('a', true, {IN_AN_HOUR}, {ANY}), ('b', true, {IN_AN_HOUR}, {ANY})"
     );
     refused(&books.steward, pair, UNIQUE_VIOLATION, one).await;
     ok(&books.steward, root("y", true, IN_AN_HOUR)).await;
@@ -160,8 +164,8 @@ async fn the_orchestrator_is_a_root(pool: PgPool) {
     let books = org(pool).await;
     ok(&books.gateway, retirement("boss")).await;
     let under = format!(
-        "insert into geekofio.agent (uid, parent_id, orchestrator, expires_at)
-         values ('x', {}, true, {IN_AN_HOUR})",
+        "insert into geekofio.agent (uid, parent_id, orchestrator, expires_at, kind_id)
+         values ('x', {}, true, {IN_AN_HOUR}, {ANY})",
         agent_id("other")
     );
 
@@ -320,8 +324,8 @@ async fn only_a_root_is_at_depth_0(pool: PgPool) {
     .await;
     let row = |name: &str, parent: &str, depth: i32| {
         format!(
-            "insert into geekofio.agent (uid, parent_id, depth, expires_at)
-             values ('{name}', {parent}, {depth}, {IN_AN_HOUR})"
+            "insert into geekofio.agent (uid, parent_id, depth, expires_at, kind_id)
+             values ('{name}', {parent}, {depth}, {IN_AN_HOUR}, {ANY})"
         )
     };
     let rule = Some("agent_only_a_root_is_at_depth_0");

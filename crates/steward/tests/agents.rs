@@ -5,11 +5,11 @@ mod common;
 use std::time::SystemTime;
 
 use common::store::DAY;
+use common::store::any::agents;
 use common::store::approval::{AS_GATEWAY, AS_STEWARD};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_steward::{DONE, UNTRUSTED, USAGE};
-use geekofio_store::agents;
 use geekofio_store::ledger::{self, Account};
 use sqlx::PgPool;
 
@@ -24,6 +24,8 @@ async fn create(pool: &PgPool, name: &str) {
         name,
         "--expires",
         "2099-12-31",
+        "--kind=reader",
+        "--actions=readTask",
         "--yes",
     ];
     done(pool, &line).await;
@@ -44,13 +46,17 @@ async fn a_root_is_created_as_asked(pool: PgPool) {
         "--expires",
         "2099-12-31",
         "--orchestrator",
+        "--kind=lead",
+        "--actions=writeTask,readTask",
     ];
     let before = rows(&pool).await;
     let output = refused(&pool, &line, "add --yes").await;
     assert_eq!(
         output.out,
         "create Geekofio::Agent::\"boss\" as the orchestrator, a root agent, expiring \
-         2100-01-01 00:00:00 UTC\nan agent's entry never changes\n"
+         2100-01-01 00:00:00 UTC\nof this kind, which creating it approves:\n\
+         \x20 kind      | lead\n\x20 may       | readTask, writeTask\n\
+         an agent's entry never changes, and nor does a kind\n"
     );
     assert_eq!(rows(&pool).await, before);
 
@@ -72,7 +78,16 @@ async fn a_root_is_created_as_asked(pool: PgPool) {
 async fn a_root_the_registry_will_not_take_is_refused(pool: PgPool) {
     migrate(&pool).await;
     let create = |name: &'static str, date: &'static str| {
-        ["agents", "create-root", name, "--expires", date, "--yes"]
+        [
+            "agents",
+            "create-root",
+            name,
+            "--expires",
+            date,
+            "--kind=reader",
+            "--actions=readTask",
+            "--yes",
+        ]
     };
     let second = |name| [&create(name, "2099-01-01")[..], &["--orchestrator"]].concat();
     done(&pool, &second("boss")).await;
@@ -174,6 +189,7 @@ async fn an_agent_cut_off_from_every_root_is_not_trusted(pool: PgPool) {
         &pool,
         "alter table geekofio.agent disable trigger all;
          alter table geekofio.agent drop constraint agent_parent_is_registered;
+         alter table geekofio.agent alter column kind_id drop not null;
          insert into geekofio.agent (uid, parent_id, depth, expires_at)
          values ('x', 0, 1, now() + interval '1 day')",
     )

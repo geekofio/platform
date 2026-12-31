@@ -144,6 +144,15 @@ pub(crate) fn name(text: &str) -> Result<String, String> {
     }
 }
 
+/// An action's name in the schema.
+pub(crate) fn action(text: &str) -> Result<String, String> {
+    if (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Ok(text.to_owned())
+    } else {
+        Err("an action is named in ASCII letters, such as readTask".to_owned())
+    }
+}
+
 /// A head line as `audit verify` prints it, with or without its newline.
 pub(crate) fn head(text: &str) -> Result<Head, String> {
     let line = format!("{}\n", text.strip_suffix('\n').unwrap_or(text));
@@ -340,6 +349,16 @@ mod tests {
         }
         for text in ["", "a b", "a\"", "a\\", "á", "а", "a\n", &"a".repeat(65)] {
             assert!(name(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_action_is_ascii_letters() {
+        for text in ["a", "readTask", &"a".repeat(64)] {
+            assert_eq!(action(text), Ok(text.to_owned()));
+        }
+        for text in ["", "read task", "read1", "a,b", "á", &"a".repeat(65)] {
+            assert!(action(text).is_err(), "{text:?}");
         }
     }
 

@@ -3,15 +3,16 @@
 
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
+use geekofio_store::agents::Chain;
 use geekofio_store::approval::RequestId;
 use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::ledger::{self, Account};
-use geekofio_store::{agents, lease};
+use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
-use crate::Call;
 use crate::call::check_actor;
 use crate::error::{ledger as ledger_refusal, registry, registry_refused};
+use crate::{Call, kind as kinds};
 
 /// Whether a proposed subordinate is registered now or was by the call that is claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub(crate) struct Draft {
 pub(crate) struct Asked {
     pub(crate) context: Context,
     pub(crate) entities: Vec<Entity>,
+    /// Whether the call is about a subordinate of a kind nobody has approved.
+    pub(crate) unapproved_kind: bool,
 }
 
 pub(crate) struct Records<'a> {
@@ -54,13 +57,16 @@ impl Records<'_> {
         draft.chain = chain.uids();
         let resource = call.resource()?;
         let mut entities = chain.entities().map_err(registry)?;
+        kinds::permits(&chain, call.action())?;
         let mut context = Vec::new();
+        let mut unapproved_kind = false;
         // Each subordinate arm sets it, and refuses when the target is not the actor's child.
         let mut parentage = None;
         match call {
             Call::CreateSubordinate {
                 expires_at,
                 budget_micros,
+                kind,
                 ..
             } => {
                 positive(*budget_micros)?;
@@ -72,6 +78,8 @@ impl Records<'_> {
                         return Err(lapsed(&lease).into());
                     }
                 }
+                // Before anything is written, so that a refused kind takes no name.
+                kinds::within_parent(Some(kind), &chain, actor, draft)?;
                 let (held, flags) = self.budget(actor, *budget_micros).await?;
                 context = flags;
                 if stage == Stage::Call {
@@ -80,7 +88,7 @@ impl Records<'_> {
                         draft.record.extend(context);
                         return Err(DenyReason::OverBudget { micros, held }.into());
                     }
-                    agents::propose_subordinate(self.pool, actor, &resource, *expires_at)
+                    agents::propose_subordinate(self.pool, actor, &resource, *expires_at, kind)
                         .await
                         .map_err(|error| registry_refused(&error))?;
                     draft.registered = Some(resource.clone());
@@ -89,17 +97,27 @@ impl Records<'_> {
                 let proposal = agents::proposal(self.pool, &resource)
                     .await
                     .map_err(registry)?;
+                if proposal.kind() != Some(kind) {
+                    let other = StoreError::KindDiffers(kind.name().to_owned());
+                    return Err(registry_refused(&other));
+                }
                 entities.extend(proposal.entities().map_err(registry)?);
+                unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
             }
             Call::FundSubordinate { amount_micros, .. } => {
                 positive(*amount_micros)?;
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
-                entities.extend(self.subordinate(&resource).await?);
+                let child = self.subordinate(&resource).await?;
+                entities.extend(child.entities().map_err(registry)?);
+                let kind = child.agents().last().map(|agent| &agent.kind);
+                let kind = kinds::within_parent(kind, &chain, actor, draft)?;
+                unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
                 context = self.budget(actor, *amount_micros).await?.1;
             }
             Call::RetireSubordinate { .. } => {
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
-                entities.extend(self.subordinate(&resource).await?);
+                let child = self.subordinate(&resource).await?;
+                entities.extend(child.entities().map_err(registry)?);
             }
             Call::ProposeAmendment { .. } => {
                 context = call.parameters();
@@ -118,13 +136,13 @@ impl Records<'_> {
         Ok(Asked {
             context: to_context(context)?,
             entities,
+            unapproved_kind,
         })
     }
 
     /// An active subordinate and all above it.
-    async fn subordinate(&self, agent: &EntityUid) -> Result<Vec<Entity>, Box<DenyReason>> {
-        let chain = agents::chain(self.pool, agent).await.map_err(registry)?;
-        chain.entities().map_err(registry)
+    async fn subordinate(&self, agent: &EntityUid) -> Result<Chain, Box<DenyReason>> {
+        agents::chain(self.pool, agent).await.map_err(registry)
     }
 
     /// What the record says of a target that is the actor's own child. Any other registered

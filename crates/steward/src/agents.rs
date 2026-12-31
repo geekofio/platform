@@ -5,11 +5,13 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::agents;
+use geekofio_store::kinds::Kind;
 use geekofio_store::ledger::{self, Account, LedgerError, Micros};
 use sqlx::PgPool;
 
 use crate::cli::{Funding, NewRoot};
 use crate::failure::{Failure, confirmed, unsure};
+use crate::kinds;
 use crate::report::Report;
 use crate::text::{SHOWN, escape, money, say, utc};
 
@@ -165,20 +167,25 @@ pub(crate) async fn create_root(
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let agent = uid(&new.name)?;
-    let kind = if new.orchestrator {
+    let kind = Kind::new(new.kind.as_str(), new.actions.iter().cloned())
+        .map_err(|error| Failure::Usage(error.to_string()))?;
+    let role = if new.orchestrator {
         "the orchestrator, a root agent"
     } else {
         "a root agent"
     };
     say!(
         out,
-        "create {agent} as {kind}, expiring {}",
+        "create {agent} as {role}, expiring {}",
         utc(new.expires)
     );
-    say!(out, "an agent's entry never changes");
+    say!(out, "of this kind, which creating it approves:");
+    out.field("kind", &escape(kind.name()), None);
+    out.field("may", &kinds::actions(&kind), None);
+    say!(out, "an agent's entry never changes, and nor does a kind");
     confirmed(new.yes)?;
     out.sending();
-    agents::create_root(pool, &agent, new.orchestrator, new.expires)
+    agents::create_root(pool, &agent, new.orchestrator, new.expires, &kind)
         .await
         .map_err(unsure)?;
     out.written();

@@ -335,7 +335,9 @@ async fn the_migration_counts_what_this_month_already_spent(pool: PgPool) {
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
     // The schema as it stood then counted cents, and opened no account by itself.
-    register(&pool, "root", None).await;
+    let root = "insert into geekofio.agent (uid, expires_at)
+                values ('root', now() + interval '1 day')";
+    ok(&pool, root).await;
     ok(
         &gateway,
         "insert into geekofio.ledger_account (agent_uid) values ('root')",

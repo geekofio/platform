@@ -40,6 +40,16 @@ pub enum StoreError {
     AgentBusy,
     #[error("`{0}` does not name an agent")]
     AgentUid(String),
+    #[error("a kind's name is 1 to 64 ASCII letters, digits, `.`, `_` or `-`")]
+    KindName,
+    #[error("a kind lists 1 to 64 actions, each of ASCII letters")]
+    KindActions,
+    #[error("the kind {0} is registered with another list of actions")]
+    KindDiffers(String),
+    #[error("the kind of {0} cannot be read")]
+    KindUnreadable(String),
+    #[error("nobody has approved the kind of {0}")]
+    KindUnapproved(String),
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the system is stopped by the steward")]

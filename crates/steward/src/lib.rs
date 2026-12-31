@@ -20,6 +20,7 @@ mod cli;
 mod connect;
 mod failure;
 mod flagged;
+mod kinds;
 mod lease;
 mod log;
 mod parse;
@@ -43,7 +44,8 @@ use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
 use cli::{
-    AgentsCommand, AuditCommand, CapCommand, Cli, Command, PilotCommand, ReservationsCommand,
+    AgentsCommand, AuditCommand, CapCommand, Cli, Command, KindsCommand, PilotCommand,
+    ReservationsCommand,
 };
 use failure::Failure;
 use report::{Progress, Report};
@@ -261,6 +263,9 @@ async fn dispatch(
         Command::Agents {
             command: Some(AgentsCommand::CreateRoot(new)),
         } => agents::create_root(pool, &new, out).await,
+        Command::Kinds {
+            command: KindsCommand::List,
+        } => kinds::list(pool, out).await,
         Command::Fund(funding) => agents::fund(pool, &funding, out).await,
         Command::Cap {
             command: CapCommand::Show,

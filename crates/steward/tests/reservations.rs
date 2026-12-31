@@ -21,7 +21,15 @@ const OVER_CAP: &str = "If the call turns out to be alive and the freed room has
 
 async fn migrated_with_boss(pool: &PgPool) {
     migrate(pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(pool, &[&root[..], &["--yes"]].concat()).await;
     done(pool, &["fund", "boss", "100", "--yes"]).await;
     done(pool, &["cap", "set", "10", "--yes"]).await;

@@ -228,10 +228,12 @@ async fn it_wraps_to_the_terminal_it_is_on(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn it_lists_and_closes_a_dead_reservation(pool: PgPool) {
     migrate(&pool).await;
+    common::store::any::seed(&pool).await;
     run(
         &pool,
-        r#"insert into geekofio.agent (uid, expires_at)
-           values ('Geekofio::Agent::"boss"', now() + interval '1 day');
+        r#"insert into geekofio.agent (uid, expires_at, kind_id)
+           select 'Geekofio::Agent::"boss"', now() + interval '1 day', k.id
+             from geekofio.agent_kind k;
            insert into geekofio.spending_cap (micros) values (10);
            insert into geekofio.ledger_transaction
                (kind, from_account_id, to_account_id, amount_micros, memo)

@@ -3,10 +3,10 @@
 mod common;
 
 use common::act::*;
+use common::any::agents;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_service::{Acted, Call};
-use geekofio_store::agents;
 use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

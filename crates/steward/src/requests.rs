@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use geekofio_store::StoreError;
 use geekofio_store::agents::MAX_CHAIN;
 use geekofio_store::approval::{self, AMOUNT_MICROS, BUDGET_MICROS, Filed, Pending, RequestId};
+use geekofio_store::kinds::{self, KIND_ACTIONS_HASH, KIND_NAME, Kind};
 use sqlx::PgPool;
 
 use crate::cli::Decision;
@@ -45,7 +46,67 @@ fn sums(filed: &Filed) -> impl Iterator<Item = String> {
         })
 }
 
-fn request(out: &mut Report<'_>, entry: &Pending, full: bool) {
+/// The kind a request names, and whether the list the request is about can be shown.
+enum Named {
+    Nothing,
+    Listed {
+        kind: Kind,
+        approved: bool,
+    },
+    /// Why not, escaped already.
+    Unshown(String),
+}
+
+async fn named(pool: &PgPool, entry: &Pending) -> Named {
+    let (Pending::Intact(filed) | Pending::Altered(filed)) = entry else {
+        return Named::Nothing;
+    };
+    let Some(name) = filed.strings.get(KIND_NAME) else {
+        return Named::Nothing;
+    };
+    listed(pool, name, filed.strings.get(KIND_ACTIONS_HASH))
+        .await
+        .unwrap_or_else(|error| Named::Unshown(escape(&error.to_string())))
+}
+
+async fn listed(pool: &PgPool, name: &str, hash: Option<&String>) -> Result<Named, StoreError> {
+    let Some(kind) = kinds::find(pool, name).await? else {
+        return Ok(Named::Unshown("no such kind is registered".to_owned()));
+    };
+    if hash != Some(&kind.actions_hash()) {
+        let why = "the registered list is not the one the request was filed with";
+        return Ok(Named::Unshown(why.to_owned()));
+    }
+    let approved = kinds::approved(pool, name, None).await?;
+    Ok(Named::Listed { kind, approved })
+}
+
+/// Prints the kind a request names, and says whether any of it was left out.
+fn kind_of(out: &mut Report<'_>, named: &Named, limit: Option<usize>) -> bool {
+    match named {
+        Named::Nothing => false,
+        Named::Listed { kind, approved } => {
+            let mut cut = out.field("kind", &escape(kind.name()), limit);
+            cut |= out.field("may", &crate::kinds::actions(kind), limit);
+            if *approved {
+                say!(out, "  This kind is approved already.");
+            } else {
+                say!(
+                    out,
+                    "  NEW KIND: approving this request approves it for good."
+                );
+            }
+            cut
+        }
+        Named::Unshown(why) => {
+            say!(out, "  The list of its kind cannot be shown:");
+            out.field("error", why, limit);
+            false
+        }
+    }
+}
+
+fn request(out: &mut Report<'_>, entry: &Pending, named: &Named, full: bool) {
     let limit = (!full).then_some(SHOWN);
     let (filed, intact) = match entry {
         Pending::Intact(filed) => (filed, true),
@@ -62,10 +123,10 @@ fn request(out: &mut Report<'_>, entry: &Pending, full: bool) {
     };
     let status = if intact { "intact" } else { "ALTERED" };
     say!(out, "request {}  {status}", filed.id.0);
-    body(out, filed, limit, intact);
+    body(out, filed, named, limit, intact);
 }
 
-fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool) {
+fn body(out: &mut Report<'_>, filed: &Filed, named: &Named, limit: Option<usize>, intact: bool) {
     say!(out, "  filed     {}", utc(filed.requested_at));
     say!(out, "  expires   {}", utc(filed.expires_at));
     let mut cut = false;
@@ -87,11 +148,17 @@ fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool)
     for sum in sums(filed) {
         out.field("money", &escape(&sum), None);
     }
-    again(out, filed);
+    cut |= kind_of(out, named, limit);
+    again(out, filed, named);
     if !intact {
         say!(
             out,
             "  digest    withheld: the fields are not what it was taken of"
+        );
+    } else if matches!(named, Named::Unshown(_)) {
+        say!(
+            out,
+            "  digest    withheld: the list of its kind cannot be shown"
         );
     } else if cut {
         say!(
@@ -112,7 +179,7 @@ fn body(out: &mut Report<'_>, filed: &Filed, limit: Option<usize>, intact: bool)
 }
 
 /// What the digest under this decides. A long context scrolls the fields above off the screen.
-fn again(out: &mut Report<'_>, filed: &Filed) {
+fn again(out: &mut Report<'_>, filed: &Filed, named: &Named) {
     let acting = filed.chain.last().map_or("", String::as_str);
     say!(out, "  again, above the digest:");
     say!(out, "  request   {}", filed.id.0);
@@ -121,6 +188,11 @@ fn again(out: &mut Report<'_>, filed: &Filed) {
     repeated(out, "resource", &escape(&filed.resource));
     for sum in sums(filed) {
         repeated(out, "money", &escape(&sum));
+    }
+    if let Named::Listed { kind, approved } = named {
+        let label = if *approved { "kind" } else { "new kind" };
+        repeated(out, label, &escape(kind.name()));
+        repeated(out, "may", &crate::kinds::actions(kind));
     }
     let lines = printable(&filed.context).len().div_ceil(out.width());
     say!(out, "  context   {lines} lines in all");
@@ -183,7 +255,7 @@ pub(crate) async fn list(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Fail
     say!(out, "{} waiting", entries.len());
     for entry in &entries {
         say!(out);
-        request(out, entry, false);
+        request(out, entry, &named(pool, entry).await, false);
     }
     Ok(())
 }
@@ -195,7 +267,8 @@ pub(crate) async fn show(
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     out.can_show_a_request()?;
-    request(out, &waiting(pool, id).await?, full);
+    let entry = waiting(pool, id).await?;
+    request(out, &entry, &named(pool, &entry).await, full);
     Ok(())
 }
 
@@ -208,21 +281,28 @@ pub(crate) async fn decide(
     out.can_show_a_request()?;
     let id = decision.id;
     let entry = waiting(pool, id).await?;
+    let named = named(pool, &entry).await;
     let filed = match &entry {
         Pending::Intact(filed) => filed,
         Pending::Altered(_) => {
-            request(out, &entry, false);
+            request(out, &entry, &named, false);
             return Err(Failure::Refused(format!(
                 "request {id} has been altered: nothing was written"
             )));
         }
         Pending::Unreadable(..) => {
-            request(out, &entry, false);
+            request(out, &entry, &named, false);
             return Err(Failure::Refused(format!(
                 "request {id} cannot be read: nothing was written"
             )));
         }
     };
+    if approved && matches!(named, Named::Unshown(_)) {
+        request(out, &entry, &named, false);
+        return Err(Failure::Refused(format!(
+            "the kind of request {id} cannot be shown: nothing was written"
+        )));
+    }
     // The whole digest: a prefix can be matched by grinding the context of another request.
     let digest = hex(&filed.digest);
     if decision.digest.len() != digest.len() {
@@ -241,7 +321,7 @@ pub(crate) async fn decide(
     } else {
         ("refuse", "refused")
     };
-    request(out, &entry, false);
+    request(out, &entry, &named, false);
     say!(out, "{verb} request {id}");
     confirmed(decision.yes)?;
     out.sending();

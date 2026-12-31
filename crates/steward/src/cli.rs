@@ -102,6 +102,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Option<AgentsCommand>,
     },
+    /// The kinds of agent a person has approved.
+    Kinds {
+        #[command(subcommand)]
+        command: KindsCommand,
+    },
     /// Move money from the funding source to a root agent. At most 300.00 at a time.
     Fund(Funding),
     /// The monthly spending cap.
@@ -146,6 +151,12 @@ pub(crate) enum AgentsCommand {
     CreateRoot(NewRoot),
 }
 
+#[derive(Debug, Subcommand)]
+pub(crate) enum KindsCommand {
+    /// Each approved kind with its actions, which is the public list (charter 2.11).
+    List,
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct NewRoot {
     /// ASCII letters, digits, `.`, `_` and `-`, at most 64.
@@ -156,6 +167,13 @@ pub(crate) struct NewRoot {
     pub expires: SystemTime,
     #[arg(long)]
     pub orchestrator: bool,
+    /// The agent's kind, named as an agent is. Creating the agent approves the kind.
+    #[arg(long, value_name = "NAME", value_parser = parse::name)]
+    pub kind: String,
+    /// What an agent of the kind may do, such as readTask,writeTask. A registered kind takes
+    /// its own list and no other.
+    #[arg(long, value_delimiter = ',', required = true, value_parser = parse::action)]
+    pub actions: Vec<String>,
     /// Write it.
     #[arg(long)]
     pub yes: bool,

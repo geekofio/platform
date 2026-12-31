@@ -72,6 +72,7 @@ impl From<StoreError> for Failure {
             error @ (StoreError::Audit(_)
             | StoreError::Row { .. }
             | StoreError::PilotRecord
+            | StoreError::KindUnreadable(_)
             | StoreError::Time) => Self::Database(escape(&error.to_string())),
             error => Self::Refused(escape(&error.to_string())),
         }

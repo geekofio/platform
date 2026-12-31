@@ -21,6 +21,7 @@ pub mod audit;
 mod context;
 mod durable;
 mod error;
+pub mod kinds;
 pub mod lease;
 pub mod ledger;
 mod migration;

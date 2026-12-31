@@ -5,13 +5,13 @@ mod common;
 
 use std::time::SystemTime;
 
+use common::store::any::{self, agents};
 use common::store::approval::{AS_GATEWAY, AS_STEWARD, context, file, publish};
 use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_service::{Call, Config, Gateway, Outcome};
 use geekofio_steward::{DONE, REFUSED, Setup};
-use geekofio_store::agents;
 use geekofio_store::ledger::{self, Micros};
 use serde_json::json;
 use sqlx::PgPool;
@@ -61,6 +61,7 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         agent: "new".to_owned(),
         expires_at,
         budget_micros: 25_000_001,
+        kind: any::kind(),
     };
     for (call, sum) in [
         (fund, "$2500.00 is amountMicros 2500000000 millionths"),
@@ -117,7 +118,15 @@ async fn the_narrowest_terminal_never_splits_the_dollar_figure(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
     migrate(&pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     // A retirement that lands between the tool's look at the agent and its transfer. The
     // trigger's name sorts ahead of the ledger's own.

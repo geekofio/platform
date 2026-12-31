@@ -8,8 +8,8 @@ mod common;
 
 use agent::*;
 use books::*;
+use common::any::agents;
 use common::{migrate, session};
-use geekofio_store::agents;
 use sqlx::PgPool;
 
 const SHADOW: &str = "
@@ -81,6 +81,10 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_activation_allowed",
         "agent_authorise",
         "agent_is_final",
+        "agent_kind_action_allowed",
+        "agent_kind_approval_allowed",
+        "agent_kind_listed",
+        "agent_kind_made",
         "agent_ledger_account",
         "agent_open_account",
         "agent_retirement_allowed",
@@ -111,6 +115,16 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     let mut expected: Vec<_> = TRIGGERS.to_vec();
     expected.push(("ledger_account", "agent_ledger_account"));
     expected.push(("ledger_account", "agent_ledger_account_is_final"));
+    expected.extend([
+        ("agent_kind", "agent_kind_is_final"),
+        ("agent_kind", "agent_kind_listed"),
+        ("agent_kind", "agent_kind_made"),
+        ("agent_kind_action", "agent_kind_action_allowed"),
+        ("agent_kind_action", "agent_kind_is_final"),
+        ("agent_kind_approval", "agent_kind_approval_allowed"),
+        ("agent_kind_approval", "agent_kind_is_final"),
+    ]);
+    expected.sort_unstable();
     let expected: Vec<_> = expected
         .into_iter()
         .map(|(table, name)| (table.to_owned(), name.to_owned(), "A".to_owned()))

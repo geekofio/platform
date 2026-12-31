@@ -1,0 +1,69 @@
+//! What a kind lets an agent do, charter 2.11 and 3.2. The pinned policies know nothing of
+//! kinds, so every decision the gateway makes about them is made here.
+
+use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
+use geekofio_gateway::{Decision, DenyReason};
+use geekofio_store::agents::Chain;
+use geekofio_store::kinds::{self, Kind};
+use sqlx::PgPool;
+
+use crate::error::registry;
+use crate::request::{Draft, Stage};
+
+/// Refuses `action` unless the kind of every agent in `chain` has it.
+pub(crate) fn permits(chain: &Chain, action: &str) -> Result<(), Box<DenyReason>> {
+    kinds::allows(chain, action).map_err(not_permitted)
+}
+
+/// The subordinate's kind, `child`, refused if it has an action that the kind of `actor` lacks.
+/// `actor` is the last agent of `chain`.
+pub(crate) fn within_parent<'a>(
+    child: Option<&'a Kind>,
+    chain: &Chain,
+    actor: &EntityUid,
+    draft: &mut Draft,
+) -> Result<&'a Kind, Box<DenyReason>> {
+    let parent = chain.agents().last();
+    let within = child
+        .zip(parent)
+        .filter(|(child, parent)| kinds::within(child, &parent.kind));
+    let value = RestrictedExpression::new_bool(within.is_some());
+    draft
+        .record
+        .push(("kindWithinParentKind".to_owned(), value));
+    within.map_or_else(|| Err(not_permitted(actor)), |(child, _)| Ok(child))
+}
+
+/// Whether nobody had approved `kind` when the request at `stage` was asked, which the record
+/// says either way.
+pub(crate) async fn unapproved(
+    pool: &PgPool,
+    kind: &Kind,
+    stage: Stage,
+    draft: &mut Draft,
+) -> Result<bool, Box<DenyReason>> {
+    let before = match stage {
+        Stage::Call => None,
+        Stage::Claim(request) => Some(request),
+    };
+    let approved = kinds::approved(pool, kind.name(), before)
+        .await
+        .map_err(registry)?;
+    let value = RestrictedExpression::new_bool(approved);
+    draft.record.push(("kindApproved".to_owned(), value));
+    Ok(!approved)
+}
+
+/// A subordinate of a kind nobody has approved waits for a person, whatever the policies say.
+pub(crate) fn held(decided: Decision, unapproved: bool) -> Decision {
+    match decided {
+        Decision::Allow if unapproved => Decision::NeedsApproval,
+        decided => decided,
+    }
+}
+
+fn not_permitted(agent: &EntityUid) -> Box<DenyReason> {
+    Box::new(DenyReason::NotPermitted {
+        principal: agent.clone(),
+    })
+}

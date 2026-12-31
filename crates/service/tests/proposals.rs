@@ -130,6 +130,7 @@ async fn a_claim_must_match_what_the_steward_was_shown(pool: PgPool) {
         agent: "new".to_owned(),
         expires_at: soon() - Duration::from_secs(1),
         budget_micros: BIG,
+        kind: any::kind(),
     };
     for call in [create("new", BIG + 1), other_expiry] {
         let outcome = world.claim("lead", call, id).await;
