@@ -155,9 +155,10 @@ async fn a_claim_is_for_the_agents_own_live_proposal(pool: PgPool) {
 
     let outcome = world.claim("boss", create("new", BIG), id).await;
     let agent = text("new");
-    assert_eq!(denied(outcome), DenyReason::ForeignProposal { agent });
+    assert_eq!(denied(outcome), DenyReason::ForeignSubordinate { agent });
     let row = world.last().await;
-    assert_eq!(row.reason.as_deref(), Some("foreign_proposal"));
+    assert_eq!(row.reason.as_deref(), Some("foreign_subordinate"));
+    assert!(row.context.contains(r#"["actorIsParent","bool",false]"#));
     assert_eq!(row.chain, [text("boss")]);
     assert!(waits(&world, "new").await);
 

@@ -279,6 +279,8 @@ async fn the_triggers_are_the_migrators_and_pin_their_search_path(pool: PgPool) 
         [
             ("ledger_apply".to_owned(), true, path.clone(), true, 0),
             ("ledger_authorise".to_owned(), false, path.clone(), true, 0),
+            // Not a trigger: the gateway calls it, and `roles.rs` names the grant.
+            ("ledger_hold_return".to_owned(), true, path.clone(), true, 1),
             ("ledger_receiver_may_act".to_owned(), true, path, true, 0),
         ]
     );

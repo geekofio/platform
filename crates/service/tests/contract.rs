@@ -513,7 +513,8 @@ async fn every_call_makes_a_request_the_schema_accepts(pool: PgPool) {
     let world = World::new(pool).await;
     for call in examples() {
         let (action, keys) = (expected_action(&call), call.context_keys());
-        let _ = world.call("boss", call).await;
+        // The parent of the examples' subordinate, so that the engine is asked about each.
+        let _ = world.call("lead", call).await;
         let row = world.last().await;
         assert!(
             matches!(

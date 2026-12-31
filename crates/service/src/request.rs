@@ -55,6 +55,8 @@ impl Records<'_> {
         let resource = call.resource()?;
         let mut entities = chain.entities().map_err(registry)?;
         let mut context = Vec::new();
+        // Each subordinate arm sets it, and refuses when the target is not the actor's child.
+        let mut parentage = None;
         match call {
             Call::CreateSubordinate {
                 expires_at,
@@ -83,21 +85,20 @@ impl Records<'_> {
                         .map_err(|error| registry_refused(&error))?;
                     draft.registered = Some(resource.clone());
                 }
+                parentage = Some(self.own_child(actor, &resource, draft).await?);
                 let proposal = agents::proposal(self.pool, &resource)
                     .await
                     .map_err(registry)?;
-                if proposal.uids().iter().rev().nth(1) != Some(actor) {
-                    let agent = resource.to_string();
-                    return Err(DenyReason::ForeignProposal { agent }.into());
-                }
                 entities.extend(proposal.entities().map_err(registry)?);
             }
             Call::FundSubordinate { amount_micros, .. } => {
                 positive(*amount_micros)?;
+                parentage = Some(self.own_child(actor, &resource, draft).await?);
                 entities.extend(self.subordinate(&resource).await?);
                 context = self.budget(actor, *amount_micros).await?.1;
             }
             Call::RetireSubordinate { .. } => {
+                parentage = Some(self.own_child(actor, &resource, draft).await?);
                 entities.extend(self.subordinate(&resource).await?);
             }
             Call::ProposeAmendment { .. } => {
@@ -112,6 +113,8 @@ impl Records<'_> {
         ) {
             draft.record.extend(context.iter().cloned());
         }
+        // For the log and the steward. The schema gives the engine no such key.
+        draft.record.extend(parentage);
         Ok(Asked {
             context: to_context(context)?,
             entities,
@@ -122,6 +125,28 @@ impl Records<'_> {
     async fn subordinate(&self, agent: &EntityUid) -> Result<Vec<Entity>, Box<DenyReason>> {
         let chain = agents::chain(self.pool, agent).await.map_err(registry)?;
         chain.entities().map_err(registry)
+    }
+
+    /// What the record says of a target that is the actor's own child. Any other registered
+    /// target is written into the record as such and refused, whatever state it is in.
+    async fn own_child(
+        &self,
+        actor: &EntityUid,
+        target: &EntityUid,
+        draft: &mut Draft,
+    ) -> Result<(String, RestrictedExpression), Box<DenyReason>> {
+        let line = agents::lineage(self.pool, target).await.map_err(registry)?;
+        let is_child = line.iter().rev().nth(1) == Some(actor);
+        let flag = (
+            "actorIsParent".to_owned(),
+            RestrictedExpression::new_bool(is_child),
+        );
+        if is_child {
+            return Ok(flag);
+        }
+        draft.record.push(flag);
+        let agent = target.to_string();
+        Err(DenyReason::ForeignSubordinate { agent }.into())
     }
 
     /// What the actor holds, and the two facts about money, from the ledger and the

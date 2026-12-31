@@ -230,7 +230,8 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
         }
         DenyReason::RegistryRefused { message } => (ReasonCode::RegistryRefused, message.clone()),
         DenyReason::LedgerUnreadable { message } => (ReasonCode::LedgerUnreadable, message.clone()),
-        DenyReason::ForeignProposal { agent } => (ReasonCode::ForeignProposal, agent.clone()),
+        DenyReason::ForeignSubordinate { agent } => (ReasonCode::ForeignSubordinate, agent.clone()),
+        DenyReason::NoExecutor { action } => (ReasonCode::NoExecutor, action.clone()),
         DenyReason::OverBudget { micros, held } => (
             ReasonCode::OverBudget,
             format!("{micros} micros, the parent holds {held}"),

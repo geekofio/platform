@@ -141,6 +141,10 @@ const BALANCE: &str = "
        and ($2::pg_catalog.text is null or a.agent_uid operator(pg_catalog.=) $2)
 ";
 
+const HOLD_RETURN: &str = "
+    select geekofio.ledger_hold_return($1)
+";
+
 const SET_CAP: &str = "
     insert into geekofio.spending_cap (micros) values ($1)
 ";
@@ -421,6 +425,27 @@ pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerE
         .fetch_optional(pool)
         .await?
         .ok_or(LedgerError::UnknownAccount)
+}
+
+/// What the agent `child` has free to give back, as [`balance`] counts it, with its account and
+/// its parent's locked until `transaction` ends, so that nothing can spend it before a
+/// [`give_back_in`] there.
+pub async fn hold_return_in(
+    transaction: &mut Transaction,
+    child: &str,
+) -> Result<i64, LedgerError> {
+    let doubted = transaction.doubt();
+    let free = free_under_lock(transaction, child).await;
+    transaction.settle(doubted, free.is_ok());
+    free
+}
+
+async fn free_under_lock(transaction: &mut PgConnection, child: &str) -> Result<i64, LedgerError> {
+    let free: Option<i64> = sqlx::query_scalar(HOLD_RETURN)
+        .bind(child)
+        .fetch_one(&mut *transaction)
+        .await?;
+    free.ok_or(LedgerError::UnknownAccount)
 }
 
 /// Caps each month's cost from now on. The pool must hold the steward's role.

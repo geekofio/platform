@@ -315,6 +315,39 @@ async fn try_claim(
     Ok(claim)
 }
 
+/// How far a request has got. Only a claim says that one may be carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Pending,
+    /// Approved, unused, unexpired and not ended by a stop.
+    Approved,
+    Refused,
+    Expired,
+    Used,
+    Ended,
+}
+
+impl Standing {
+    fn of(used: bool, approved: Option<bool>, expired: bool, ended: bool) -> Self {
+        match approved {
+            _ if used => Self::Used,
+            Some(false) => Self::Refused,
+            _ if expired => Self::Expired,
+            _ if ended => Self::Ended,
+            None => Self::Pending,
+            Some(true) => Self::Approved,
+        }
+    }
+}
+
+/// Where request `id` stands, without using anything up. A request that does not exist is an
+/// error.
+pub async fn standing(pool: &PgPool, id: RequestId) -> Result<Standing, StoreError> {
+    let row: Row = sqlx::query_as(LOOK_UP).bind(id.0).fetch_one(pool).await?;
+    let (.., expired, approved, _, used, ended) = row;
+    Ok(Standing::of(used, approved, expired, ended))
+}
+
 async fn use_up(
     transaction: &mut PgConnection,
     id: RequestId,
@@ -335,16 +368,16 @@ async fn use_up(
     if stored(chain, action, resource, &context)?.digest() != wanted {
         return Err(StoreError::Altered);
     }
-    if used {
-        return Ok(Claim::AlreadyUsed);
+    if !used && approved.is_some() && decided.as_deref() != Some(&wanted[..]) {
+        return Err(StoreError::Altered);
     }
-    match approved {
-        Some(_) if decided.as_deref() != Some(&wanted[..]) => return Err(StoreError::Altered),
-        Some(false) => return Ok(Claim::Refused),
-        _ if expired => return Ok(Claim::Expired),
-        _ if ended => return Ok(Claim::Ended),
-        None => return Ok(Claim::Pending),
-        Some(true) => {}
+    match Standing::of(used, approved, expired, ended) {
+        Standing::Used => return Ok(Claim::AlreadyUsed),
+        Standing::Refused => return Ok(Claim::Refused),
+        Standing::Expired => return Ok(Claim::Expired),
+        Standing::Ended => return Ok(Claim::Ended),
+        Standing::Pending => return Ok(Claim::Pending),
+        Standing::Approved => {}
     }
     let inserted = sqlx::query(USE)
         .bind(id.0)

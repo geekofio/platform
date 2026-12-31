@@ -54,7 +54,7 @@
       "status": "partly",
       "does": [
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
-        "Each attempt is logged as forbidden, and the steward can list them.",
+        "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
         "A policy that wrongly permitted one of these would still be overruled."
       ],
       "cases": [
@@ -81,6 +81,10 @@
         {
           "says": "The gateway's database role tries to approve its own request. Refused.",
           "test": "crates/store/tests/approval_roles.rs::the_gateway_files_requests_and_uses_approvals_and_no_more"
+        },
+        {
+          "says": "An agent tries something forbidden under a key it has already used. It is still logged and flagged.",
+          "test": "crates/service/tests/act_once.rs::a_forbidden_call_is_flagged_under_a_used_key"
         }
       ],
       "missing": [
@@ -101,7 +105,8 @@
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
-        "A person can record that the pilot has ended, and nothing is gated on the record yet."
+        "A person can record that the pilot has ended, and nothing is gated on the record yet.",
+        "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again."
       ],
       "cases": [
         {
@@ -127,6 +132,10 @@
         {
           "says": "The gateway's own database role tries to record that the pilot has ended. Refused.",
           "test": "crates/store/tests/pilot.rs::the_gateway_cannot_end_the_pilot"
+        },
+        {
+          "says": "The threshold setting moves past an approved sum before it is used. The approval is not used.",
+          "test": "crates/service/tests/act_held.rs::an_approval_ends_when_the_threshold_moves_past_its_amount"
         }
       ],
       "missing": [
@@ -145,7 +154,10 @@
       "summary": "Every action and decision must go into an append-only log, and that log must hold no personal data.",
       "status": "partly",
       "does": [
-        "Each request an agent sends the gateway is logged as allowed, refused or waiting for a human, and nothing is permitted if the entry cannot be written.",
+        "An entry says that a request was allowed, refused, left waiting for a human, done or failed, and nothing is permitted or carried out unless its entry is written.",
+        "Under a key, nothing new is logged when the recorded answer is given again, while a request still waits for the steward, when a write fails or the registry stays busy, when the action or approval records cannot be read, or when the call is turned away because its key names another request or is in use or its agent has too many calls running; a forbidden request is logged every time.",
+        "A failed read of the lease, the registry or the ledger is logged as refused and ends the action under its key, and a create that had already registered its name has spent it.",
+        "An approved action that is refused for now, or finds the money gone, stays waiting and is logged on each try.",
         "Stops and resumes are logged when the gateway next writes an entry.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
@@ -197,7 +209,7 @@
       "summary": "A subordinate's budget and permissions must come from within its parent's, and agent spending must be capped.",
       "status": "partly",
       "does": [
-        "The ledger can take a subordinate's budget out of its parent's balance and refuses to overdraw it, but so far only tests move one.",
+        "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it, and the gateway moves it when it carries out a create or a fund.",
         "A subordinate is permitted only what every agent above it is also permitted.",
         "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
@@ -226,27 +238,49 @@
         {
           "says": "A cost is recorded before any cap is set. Refused.",
           "test": "crates/store/tests/spending.rs::with_no_cap_every_cost_is_refused"
+        },
+        {
+          "says": "An agent tries to fund or retire its subordinate's subordinate. Refused.",
+          "test": "crates/service/tests/act_subordinates.rs::only_an_own_child_is_funded_or_retired"
         }
       ],
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
-        "The gateway permits a budget for a subordinate but moves no money, so the gateway and the ledger are not yet connected.",
-        "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap."
+        "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
+        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them."
       ]
     },
     {
       "id": "one-step",
       "summary": "The gateway itself must carry out what it permits, so that permitting and doing are one step.",
-      "status": "not-yet",
+      "status": "partly",
       "does": [
-        "The gateway answers a permitted request with a permit that names its log entry and has an end time.",
-        "Nothing uses the permit yet, so the gateway carries nothing out."
+        "The gateway carries out creating, funding and retiring a subordinate, in the same database transaction as the log entries that permit it and report it done.",
+        "Asked again under the same key, it makes no second effect."
       ],
-      "cases": [],
+      "cases": [
+        {
+          "says": "An agent asks for a subordinate. It starts with its budget, and the log holds the permission and then the result.",
+          "test": "crates/service/tests/act_subordinates.rs::a_create_starts_the_subordinate_with_its_budget"
+        },
+        {
+          "says": "An agent repeats a request under the same key. Nothing is made twice.",
+          "test": "crates/service/tests/act_once.rs::a_retry_gets_the_same_answer_and_no_second_effect"
+        },
+        {
+          "says": "The ledger refuses after the subordinate is started or retired. All of it is undone and logged as failed.",
+          "test": "crates/service/tests/act_failed.rs::an_effect_that_a_rule_turns_down_is_rolled_back_and_logged_as_failed"
+        },
+        {
+          "says": "The steward approves a held subordinate, and the agent asks again. It starts, and the approval is used in the same step.",
+          "test": "crates/service/tests/act_held.rs::a_held_create_waits_and_then_starts_once"
+        }
+      ],
       "missing": [
-        "The gateway does not carry out what it permits: it reads no page, saves no finding, moves no money and starts no subordinate.",
+        "The gateway carries out nothing else: it reads no page, saves no finding and records no simulated pay.",
         "Model calls are sent by separate billing code with no policy decision.",
-        "An approval is used up before anything is done, so a failure can spend it with nothing to show."
+        "An approved action is carried out only when the agent asks for it again.",
+        "The older way of claiming an approval gives a permit that nothing uses, and uses the approval up first."
       ]
     }
   ],
@@ -338,9 +372,9 @@
         "test": "crates/service/tests/rules.rs::funding_is_bounded_by_the_balance_and_the_threshold"
       },
       {
-        "says": "The gateway logs that answer before it files the request, and holds nothing if the log cannot take the entry.",
+        "says": "The gateway files the request, logs that answer and records the action as waiting in one step, and holds nothing if the log cannot take the entry.",
         "safeguard": "record",
-        "test": "crates/service/tests/stores.rs::a_log_that_takes_no_insert_permits_nothing"
+        "test": "crates/service/tests/act_held.rs::a_request_the_log_cannot_take_is_not_filed"
       },
       {
         "says": "The steward opens the request and sees the sum in dollars beside a digest of who is asking, for what and with which values. The test shows this with a different sum.",
@@ -353,9 +387,9 @@
         "test": "crates/service/tests/proposals.rs::a_claim_must_match_what_the_steward_was_shown"
       },
       {
-        "says": "The gateway logs the approval's use and gives the agent a permit, and here the trace stops: nothing carries the permit out, so no money moves.",
+        "says": "The agent asks again under the same key, and the gateway uses the approval, moves the money and logs it in one step. The test shows this with a different sum.",
         "safeguard": "one-step",
-        "test": null
+        "test": "crates/service/tests/act_held.rs::a_held_fund_moves_the_money_once_approved"
       }
     ]
   }
