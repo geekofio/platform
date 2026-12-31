@@ -312,6 +312,7 @@ async fn a_wait_that_is_over_at_once_or_does_not_fit_is_refused(pool: PgPool) {
     assert!(matches!(zero, Err(StoreError::Database(_))), "{zero:?}");
     let huge = approval::request(&pool, &action.proposal(), Duration::MAX).await;
     assert!(matches!(huge, Err(StoreError::Wait)), "{huge:?}");
+    assert_eq!(MAX_WAIT, 30 * DAY);
     let longer = MAX_WAIT + Duration::from_micros(1);
     let longer = approval::request(&pool, &action.proposal(), longer).await;
     assert!(matches!(longer, Err(StoreError::Wait)), "{longer:?}");
