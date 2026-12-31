@@ -836,7 +836,7 @@ function	geekofio.model_await_retirements()	owner	(migrator)
 function	geekofio.model_await_retirements()	security	definer
 function	geekofio.model_await_retirements()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.model_await_retirements()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.model_await_retirements()	source	a47fea71bb77a840361c876f6fc890461a7fd15bca8c7c8b1aa92b3857b881d6
+function	geekofio.model_await_retirements()	source	37fffb136011ddafbb8926473e533f2ba97b02c501dc8ae7068e8021ad7fef6e
 function	geekofio.model_close_allowed()	owner	(migrator)
 function	geekofio.model_close_allowed()	security	definer
 function	geekofio.model_close_allowed()	settings	search_path=pg_catalog, pg_temp

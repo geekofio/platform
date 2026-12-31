@@ -183,6 +183,13 @@ as $$
 declare
     sender pg_catalog.int8;
 begin
+    -- An older snapshot would not show a retirement committed during the wait below.
+    if (pg_catalog.current_setting('transaction_isolation')
+            operator(pg_catalog.=) 'read committed') is not true then
+        raise exception using
+            errcode = 'feature_not_supported',
+            message = 'a reservation is settled or closed at read committed only';
+    end if;
     perform pg_catalog.pg_advisory_xact_lock_shared(
         pg_catalog.hashtextextended('geekofio.agent', 0));
     perform from geekofio.spending_total t for no key update;

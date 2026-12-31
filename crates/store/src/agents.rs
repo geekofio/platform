@@ -3,7 +3,7 @@
 //! The database enforces the rules. An agent's row never changes.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
 use sqlx::postgres::types::PgInterval;
@@ -19,6 +19,10 @@ use crate::{StoreError, Transaction, durable};
 pub const MAX_CHAIN: usize = 8;
 
 const AGENT_TYPE: &str = "Geekofio::Agent";
+
+/// How long the expiry sweep waits for a lock. Every call runs it, it holds the registry's
+/// lock while it waits for a row, and the next call tries again.
+const SWEEP_PATIENCE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -274,7 +278,8 @@ pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> 
 /// role.
 pub async fn retire_expired(pool: &PgPool) -> Result<(), StoreError> {
     let sweep = sqlx::query(RETIRE_EXPIRED);
-    write(pool, sweep).await.map(drop).map_err(|error| {
+    let done = write_within(pool, sweep, SWEEP_PATIENCE).await;
+    done.map(drop).map_err(|error| {
         if durable::timed_out(&error) {
             StoreError::AgentBusy
         } else {
@@ -432,7 +437,16 @@ async fn write(
     insert: Query<'static, Postgres, PgArguments>,
 ) -> Result<PgQueryResult, sqlx::Error> {
     // Any role can take the registry's lock, so the wait for it is bounded.
-    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    write_within(pool, insert, durable::PATIENCE).await
+}
+
+/// [`write`], waiting `patience` for each lock.
+async fn write_within(
+    pool: &PgPool,
+    insert: Query<'static, Postgres, PgArguments>,
+    patience: Duration,
+) -> Result<PgQueryResult, sqlx::Error> {
+    let mut transaction = durable::begin_bounded(pool, patience).await?;
     let done = run(&mut transaction, insert).await?;
     transaction.commit().await?;
     Ok(done)
