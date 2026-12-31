@@ -1,6 +1,7 @@
 //! Why a command did not finish.
 
 use geekofio_store::StoreError;
+use geekofio_store::charter::AdoptError;
 use geekofio_store::ledger::LedgerError;
 use geekofio_store::pilot::EndError;
 use geekofio_store::reservation::CloseError;
@@ -72,6 +73,7 @@ impl From<StoreError> for Failure {
             error @ (StoreError::Audit(_)
             | StoreError::Row { .. }
             | StoreError::PilotRecord
+            | StoreError::CharterRecord
             | StoreError::KindUnreadable(_)
             | StoreError::Time) => Self::Database(escape(&error.to_string())),
             error => Self::Refused(escape(&error.to_string())),
@@ -168,6 +170,16 @@ pub(crate) fn failed_end(error: EndError) -> Failure {
         EndError::Unknown(error) => unsure(lost(&error)),
         EndError::Database(error) => error.into(),
         EndError::Busy => busy(),
+        error => Failure::Refused(format!("nothing was written: {error}")),
+    }
+}
+
+/// Why a release of the charter was not recorded, or may not have been.
+pub(crate) fn failed_adopt(error: AdoptError) -> Failure {
+    match error {
+        AdoptError::Unknown(error) => unsure(lost(&error)),
+        AdoptError::Database(error) => error.into(),
+        AdoptError::Busy => busy(),
         error => Failure::Refused(format!("nothing was written: {error}")),
     }
 }
@@ -271,7 +283,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_commit_leaves_an_adoption_unsure() {
+        let lost = || sqlx::Error::PoolTimedOut;
+        let (code, why) = failed_adopt(AdoptError::Unknown(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(why.contains("may or may not"), "{why}");
+        let (code, why) = failed_adopt(AdoptError::Database(lost())).report();
+        assert_eq!(code, UNTRUSTED);
+        assert!(!why.contains("may or may not"), "{why}");
+        for error in [AdoptError::Busy, AdoptError::Version] {
+            let (code, why) = failed_adopt(error).report();
+            assert_eq!(code, REFUSED);
+            assert!(why.contains("nothing was written"), "{why}");
+        }
+        let (_, why) = failed_adopt(AdoptError::Busy).report();
+        assert!(why.contains("the database is busy"), "{why}");
+    }
+
+    #[test]
     fn what_cannot_be_trusted_is_not_a_refusal() {
+        assert_eq!(
+            Failure::from(StoreError::CharterRecord).report().0,
+            UNTRUSTED
+        );
         assert_eq!(Failure::from(StoreError::Time).report().0, UNTRUSTED);
         assert_eq!(Failure::from(StoreError::PilotRecord).report().0, UNTRUSTED);
         assert_eq!(Failure::from(StoreError::Altered).report().0, REFUSED);

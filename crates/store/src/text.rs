@@ -40,6 +40,12 @@ impl From<sqlx::Error> for TextError {
     }
 }
 
+/// Lowercase, two digits for each byte.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextId(pub i64);
 
@@ -130,6 +136,12 @@ pub async fn matches(pool: &PgPool, id: TextId, body: &str) -> Result<Option<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_has_two_digits_for_each_byte() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    }
 
     // RFC 4231, test cases 1, 2 and 6.
     #[test]

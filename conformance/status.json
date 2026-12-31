@@ -108,7 +108,10 @@
         "An approval works once, for the agent and the request it was given for.",
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
         "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
-        "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind for good."
+        "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry.",
+        "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind.",
+        "A stop voids the approval of a kind that no agent has been created under, and a person must then approve it again on a new request. Once any agent of a kind exists, its approval stands.",
+        "The steward can retire a kind that no active agent has. Nothing is then created under it, its name is never used again, and the gateway logs the retirement when it next writes an entry."
       ],
       "cases": [
         {
@@ -140,12 +143,24 @@
           "test": "crates/service/tests/act_held.rs::an_approval_ends_when_the_threshold_moves_past_its_amount"
         },
         {
+          "says": "The gateway's own database role tries to record which release of the charter is in force. Refused.",
+          "test": "crates/store/tests/charter.rs::only_the_steward_can_record"
+        },
+        {
           "says": "An agent asks for a subordinate of a new kind. It waits for the steward, and the next one of that kind does not.",
           "test": "crates/service/tests/kinds.rs::a_new_kind_waits_for_a_person_once"
         },
         {
           "says": "The list of actions changes after the steward has approved it. Refused.",
           "test": "crates/service/tests/kinds.rs::an_approval_is_for_the_list_that_was_shown"
+        },
+        {
+          "says": "The steward stops the system after approving a kind that no agent has yet. The next agent of that kind waits for the steward again.",
+          "test": "crates/service/tests/kinds_stop.rs::a_stop_voids_a_kind_no_agent_has"
+        },
+        {
+          "says": "An agent asks for a subordinate of a retired kind. Refused.",
+          "test": "crates/service/tests/kinds_stop.rs::nothing_is_created_under_a_retired_kind"
         }
       ],
       "missing": [
@@ -156,8 +171,8 @@
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
         "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
-        "Nothing publishes the list of kinds, which only the steward's tool prints.",
-        "A kind stays approved after a stop that ends the request it was approved with."
+        "The gateway does not yet compare the policies it loads with the recorded release, or refuse when they differ.",
+        "Nothing publishes the list of kinds, which only the steward's tool prints."
       ]
     },
     {
@@ -172,7 +187,8 @@
         "Stops and resumes are logged when the gateway next writes an entry.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
-        "The steward can check the log and print its latest fingerprint to keep somewhere else."
+        "The steward can check the log and print its latest fingerprint to keep somewhere else.",
+        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries."
       ],
       "cases": [
         {

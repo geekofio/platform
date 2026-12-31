@@ -124,6 +124,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: PilotCommand,
     },
+    /// Which release of the charter is in force.
+    Charter {
+        #[command(subcommand)]
+        command: CharterCommand,
+    },
     /// Attempts at forbidden actions, since the last check-in unless told otherwise.
     Flagged(Flagged),
     /// The audit log.
@@ -225,6 +230,28 @@ pub(crate) enum ReservationsCommand {
         /// Why the call will never be settled, on one line of at most 1000 characters.
         #[arg(long)]
         reason: String,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CharterCommand {
+    /// The latest record, who made it, and whether this build carries its policies.
+    Status,
+    /// Record that a release of the charter is in force.
+    ///
+    /// The checkout must be at the release's tag, with its policy files unchanged. The record is
+    /// kept for good, and a later one takes its place. Nothing compares it with the policies the
+    /// gateway loads yet.
+    Adopt {
+        /// The release's tag, such as v1.2.3.
+        #[arg(long, value_parser = parse::release_tag)]
+        version: String,
+        /// The charter's git checkout, instead of the one this program was built from.
+        #[arg(long, value_name = "DIRECTORY")]
+        checkout: Option<PathBuf>,
         /// Write it.
         #[arg(long)]
         yes: bool,

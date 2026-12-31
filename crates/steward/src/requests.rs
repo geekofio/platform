@@ -1,12 +1,11 @@
 //! The approval queue, charter 3.3. A digest is printed only under the whole of what it
 //! covers.
 
-use std::fmt::Write as _;
-
 use geekofio_store::StoreError;
 use geekofio_store::agents::MAX_CHAIN;
 use geekofio_store::approval::{self, AMOUNT_MICROS, BUDGET_MICROS, Filed, Pending, RequestId};
 use geekofio_store::kinds::{self, KIND_ACTIONS_HASH, KIND_NAME, Kind};
+use geekofio_store::text::hex;
 use sqlx::PgPool;
 
 use crate::cli::Decision;
@@ -27,13 +26,6 @@ const STATE: &str = "
       left join geekofio.approval_decision d on d.request_id operator(pg_catalog.=) r.id
      where r.id operator(pg_catalog.=) $1
 ";
-
-fn hex(digest: &[u8; 32]) -> String {
-    digest.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
 
 /// Each sum of money in the context, in dollars and as stored. The dollars come first, so that
 /// no terminal wraps inside the figure.

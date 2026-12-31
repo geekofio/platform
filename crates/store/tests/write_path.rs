@@ -221,6 +221,7 @@ fn every_write_goes_through_durable() {
         "agents.rs",
         "approval.rs",
         "audit.rs",
+        "charter.rs",
         "kinds.rs",
         "lease.rs",
         "ledger.rs",

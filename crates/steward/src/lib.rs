@@ -16,6 +16,8 @@
 
 mod agents;
 mod cap;
+mod charter;
+mod checkout;
 mod cli;
 mod connect;
 mod failure;
@@ -44,8 +46,8 @@ use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
 use cli::{
-    AgentsCommand, AuditCommand, CapCommand, Cli, Command, KindsCommand, PilotCommand,
-    ReservationsCommand,
+    AgentsCommand, AuditCommand, CapCommand, CharterCommand, Cli, Command, KindsCommand,
+    PilotCommand, ReservationsCommand,
 };
 use failure::Failure;
 use report::{Progress, Report};
@@ -283,6 +285,17 @@ async fn dispatch(
         Command::Pilot {
             command: PilotCommand::End { gates, yes },
         } => pilot::end(pool, &gates, yes, out).await,
+        Command::Charter {
+            command: CharterCommand::Status,
+        } => charter::status(pool, out).await,
+        Command::Charter {
+            command:
+                CharterCommand::Adopt {
+                    version,
+                    checkout,
+                    yes,
+                },
+        } => charter::adopt(pool, &version, checkout.as_deref(), yes, out).await,
         Command::Flagged(asked) => flagged::list(pool, &asked, setup.summary_timeout, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },

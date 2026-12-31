@@ -18,6 +18,7 @@ pub mod action;
 pub mod agents;
 pub mod approval;
 pub mod audit;
+pub mod charter;
 mod context;
 mod durable;
 mod error;

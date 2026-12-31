@@ -127,6 +127,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         grants,
         [
             grant("geekofio_auditor", "SELECT", "audit_entry.*"),
+            grant("geekofio_auditor", "SELECT", "charter_in_force.*"),
             grant("geekofio_auditor", "SELECT", "model_close.*"),
             grant("geekofio_auditor", "SELECT", "pilot_end.*"),
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
@@ -271,6 +272,23 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "approval_request.*"),
             grant("geekofio_gateway", "SELECT", "approval_use.*"),
             grant("geekofio_gateway", "SELECT", "audit_entry.*"),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "charter_in_force.charter_commit"
+            ),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "charter_in_force.charter_version"
+            ),
+            grant("geekofio_gateway", "SELECT", "charter_in_force.id"),
+            grant(
+                "geekofio_gateway",
+                "SELECT",
+                "charter_in_force.policies_sha256"
+            ),
+            grant("geekofio_gateway", "SELECT", "charter_in_force.recorded_at"),
             grant("geekofio_gateway", "SELECT", "kept_text.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),
@@ -311,6 +329,21 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "INSERT", "approval_decision.approved"),
             grant("geekofio_steward", "INSERT", "approval_decision.digest"),
             grant("geekofio_steward", "INSERT", "approval_decision.request_id"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "charter_in_force.charter_commit"
+            ),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "charter_in_force.charter_version"
+            ),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "charter_in_force.policies_sha256"
+            ),
             grant("geekofio_steward", "INSERT", "kept_text.body"),
             grant("geekofio_steward", "INSERT", "ledger_transaction.action_id"),
             grant(
@@ -365,6 +398,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "approval_request.*"),
             grant("geekofio_steward", "SELECT", "approval_use.*"),
             grant("geekofio_steward", "SELECT", "audit_entry.*"),
+            grant("geekofio_steward", "SELECT", "charter_in_force.*"),
             grant("geekofio_steward", "SELECT", "kept_text.*"),
             grant("geekofio_steward", "SELECT", "ledger_account.*"),
             grant("geekofio_steward", "SELECT", "ledger_transaction.*"),
@@ -481,10 +515,18 @@ async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_mo
         "delete from geekofio.model_close",
         "insert into geekofio.pilot_end default values",
         "delete from geekofio.pilot_end",
+        "insert into geekofio.charter_in_force default values",
+        "delete from geekofio.charter_in_force",
     ] {
         assert_denied(&auditor, sql).await;
     }
-    for table in ["steward_stop", "steward_resume", "model_close", "pilot_end"] {
+    for table in [
+        "steward_stop",
+        "steward_resume",
+        "model_close",
+        "pilot_end",
+        "charter_in_force",
+    ] {
         let sql = format!("select * from geekofio.{table}");
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .fetch_all(&auditor)
@@ -498,7 +540,8 @@ async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_mo
           where relnamespace = 'geekofio'::regnamespace
             and relkind in ('r', 'p', 'v', 'm', 'f', 'S')
             and relname not in
-                ('audit_entry', 'model_close', 'pilot_end', 'steward_stop', 'steward_resume')",
+                ('audit_entry', 'charter_in_force', 'model_close', 'pilot_end', 'steward_stop',
+                 'steward_resume')",
     )
     .fetch_all(&pool)
     .await
@@ -524,6 +567,8 @@ async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_mo
         "action_held",
         "action_allowed",
         "action_end",
+        "charter_in_force_gate",
+        "charter_in_force_id_seq",
         "kept_text",
         "kept_text_id_seq",
     ] {
