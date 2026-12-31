@@ -76,3 +76,28 @@ async fn a_subordinate_is_left_to_its_parent(pool: PgPool) {
     let head = audit::head(&gateway).await.unwrap();
     audit::verify(&gateway, &head).await.unwrap();
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_preview_counts_what_is_below_and_not_yet_retired(pool: PgPool) {
+    migrate(&pool).await;
+    create(&pool, "boss").await;
+    let gateway = session(&pool, AS_GATEWAY).await;
+    let kind = geekofio_store::kinds::Kind::new("lead", ["readTask"]).unwrap();
+    let soon = std::time::SystemTime::now() + common::store::DAY;
+    for (parent, child) in [("boss", "one"), ("one", "two"), ("boss", "gone")] {
+        let (parent, child) = (uid("Agent", parent), uid("Agent", child));
+        geekofio_store::agents::propose_subordinate(&gateway, &parent, &child, soon, &kind)
+            .await
+            .unwrap();
+        geekofio_store::agents::activate(&gateway, &child)
+            .await
+            .unwrap();
+    }
+    geekofio_store::agents::retire(&gateway, &uid("Agent", "gone"))
+        .await
+        .unwrap();
+
+    let output = refused(&pool, &RETIRE, "add --yes").await;
+
+    assert!(output.out.contains("agents below it: 2"), "{}", output.out);
+}
