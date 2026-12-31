@@ -455,12 +455,14 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         functions,
         [
+            ("model_await_retirements", true),
             ("model_close_allowed", true),
             ("model_close_settle", true),
             ("model_excess_allowed", true),
             ("model_excess_charge", false),
             ("model_reservation_allowed", true),
             ("model_reservation_hold", true),
+            ("model_send_up", true),
             ("model_settlement_allowed", true),
             ("model_settlement_charge", false),
             ("model_settlement_release", true),
@@ -480,19 +482,24 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         triggers,
         [
+            "model_close_after_retirements",
             "model_close_allowed",
             "model_close_is_final",
             "model_close_settle",
+            "model_excess_after_retirements",
             "model_excess_allowed",
             "model_excess_charge",
             "model_excess_is_final",
+            "model_excess_return",
             "model_reservation_allowed",
             "model_reservation_hold",
             "model_reservation_is_final",
+            "model_settlement_after_retirements",
             "model_settlement_allowed",
             "model_settlement_apply",
             "model_settlement_charge",
             "model_settlement_is_final",
+            "model_settlement_return",
             "settlement_asks",
         ]
         .map(|name| (name.to_owned(), "A".to_owned()))

@@ -56,7 +56,12 @@ pub async fn stop(world: &World) {
 }
 
 pub async fn retire_now(world: &World, name: &str) {
-    agents::retire(&world.books, &uid(name)).await.unwrap();
+    // The steward retires the top-level agent, and the gateway any other.
+    let role = match name {
+        "boss" => &world.steward,
+        _ => &world.books,
+    };
+    agents::retire(role, &uid(name)).await.unwrap();
 }
 
 /// Holds the log while `call` is decided, so that `change` lands before its entry does.

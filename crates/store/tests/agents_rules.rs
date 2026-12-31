@@ -140,7 +140,7 @@ async fn there_is_at_most_one_orchestrator(pool: PgPool) {
 
     refused(&books.steward, second.clone(), UNIQUE_VIOLATION, one).await;
     ok(&books.steward, root("x", false, IN_AN_HOUR)).await;
-    ok(&books.gateway, retirement("boss")).await;
+    ok(&books.steward, retirement("boss")).await;
     let pair = format!(
         "insert into geekofio.agent (uid, orchestrator, expires_at, kind_id)
          values ('a', true, {IN_AN_HOUR}, {ANY}), ('b', true, {IN_AN_HOUR}, {ANY})"
@@ -163,7 +163,7 @@ async fn there_is_at_most_one_orchestrator(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn the_orchestrator_is_a_root(pool: PgPool) {
     let books = org(pool).await;
-    ok(&books.gateway, retirement("boss")).await;
+    ok(&books.steward, retirement("boss")).await;
     let under = format!(
         "insert into geekofio.agent (uid, parent_id, orchestrator, expires_at, kind_id)
          values ('x', {}, true, {IN_AN_HOUR}, {ANY})",

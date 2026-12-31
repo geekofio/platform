@@ -134,10 +134,11 @@ async fn a_request_may_wait_the_longest_wait_and_no_longer(pool: PgPool) {
 async fn each_kind_of_write_takes_part(pool: PgPool) {
     let books = funded(pool).await;
     create(&books, "new").await.commit().await.unwrap();
+    propose(&books, "spare").await;
 
     let mut open = begin(&books.gateway).await;
     let (boss, new) = (text("boss"), text("new"));
-    agents::retire_in(&mut open, &uid("new")).await.unwrap();
+    agents::retire_in(&mut open, &uid("spare")).await.unwrap();
     ledger::record_cost_in(&mut open, &new, micros(2), "")
         .await
         .unwrap();
@@ -154,7 +155,6 @@ async fn each_kind_of_write_takes_part(pool: PgPool) {
         .unwrap();
     open.commit().await.unwrap();
 
-    assert!(!active(&books, "new").await);
     assert_eq!(
         (held(&books, "boss").await, held(&books, "new").await),
         (99, 3)

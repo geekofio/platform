@@ -77,8 +77,8 @@ struct LastRow {
     count: i64,
 }
 
-/// Writes the decision as the log's next entry, after one for each stop and resume that has
-/// none yet, stamped by the database's clock or, if that
+/// Writes the decision as the log's next entry, after one for each stop, resume and retirement
+/// that has none yet, stamped by the database's clock or, if that
 /// is behind, with the time of the entry before it. A clock that ran ahead leaves its time on
 /// later entries until real time catches up, so `sequence`, not time, is the order.
 ///

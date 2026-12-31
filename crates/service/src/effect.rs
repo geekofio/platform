@@ -46,6 +46,14 @@ impl EffectError {
     }
 }
 
+/// A retirement moves money too, so a rule of the ledger can be what turns it down.
+fn cascaded(error: StoreError) -> EffectError {
+    match error {
+        StoreError::Database(error) => EffectError::Ledger(error.into()),
+        error => EffectError::Registry(error),
+    }
+}
+
 /// The amounts are in millionths of a US dollar.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Effect {
@@ -95,17 +103,10 @@ impl Effect {
                 ledger::delegate_in(transaction, &parent, &account, amount, memo, Some(action))
                     .await?;
             }
-            Self::Retire => {
-                agents::retire_in(transaction, child).await?;
-                let free = ledger::hold_return_in(transaction, &account).await?;
-                // An account that overran holds nothing to give back.
-                if free > 0 {
-                    let free = Micros::new(free)?;
-                    let memo = "returned at retirement";
-                    ledger::give_back_in(transaction, &account, &parent, free, memo, Some(action))
-                        .await?;
-                }
-            }
+            // The database retires all below and returns the money, under no action.
+            Self::Retire => agents::retire_in(transaction, child)
+                .await
+                .map_err(cascaded)?,
         }
         Ok(())
     }

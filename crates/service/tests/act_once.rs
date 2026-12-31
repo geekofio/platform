@@ -155,8 +155,10 @@ async fn two_gateways_under_one_key_make_one_effect(pool: PgPool) {
         }
         assert_eq!(act_on(&other, "lead", name, call).await, first, "{name}");
     }
-    // The budget, the funding and the return.
-    assert_eq!(movements(&world).await, 3);
+    // The budget and the funding. The database returns a retired agent's money itself.
+    assert_eq!(movements(&world).await, 2);
+    let returns = "geekofio.ledger_transaction where kind = 'return'";
+    assert_eq!(world.count(returns).await, 1);
     assert_eq!(world.count("geekofio.action_end").await, 3);
     assert_eq!(world.pending().await.len(), 1);
     assert!(proposed(&world, "big").await);

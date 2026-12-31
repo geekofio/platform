@@ -3,7 +3,7 @@
 //! The database enforces the rules. An agent's row never changes.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_gateway::cedar_policy::{Entity, EntityUid, RestrictedExpression};
 use sqlx::postgres::types::PgInterval;
@@ -19,6 +19,10 @@ use crate::{StoreError, Transaction, durable};
 pub const MAX_CHAIN: usize = 8;
 
 const AGENT_TYPE: &str = "Geekofio::Agent";
+
+/// How long the expiry sweep waits for a lock. Every call runs it, it holds the registry's
+/// lock while it waits for a row, and the next call tries again.
+const SWEEP_PATIENCE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -141,7 +145,12 @@ const RETIRE: &str = "
     select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
 ";
 
-// Times travel as microseconds since 1970.
+const RETIRE_EXPIRED: &str = "
+    select geekofio.agent_retire_expired()
+";
+
+// Times travel as microseconds since 1970. An agent retired because it expired reads as
+// expired.
 const LINE: &str = "
     with recursive clock as materialized (select pg_catalog.clock_timestamp() as now),
     line as (
@@ -163,8 +172,12 @@ const LINE: &str = "
                 where v.agent_id operator(pg_catalog.=) l.id) as activated,
            exists (
                select from geekofio.agent_retirement r
-                where r.agent_id operator(pg_catalog.=) l.id) as retired,
-           l.expires_at operator(pg_catalog.>) c.now as unexpired,
+                where r.agent_id operator(pg_catalog.=) l.id
+                  and r.reason operator(pg_catalog.<>) 'expired') as retired,
+           l.expires_at operator(pg_catalog.>) c.now and not exists (
+               select from geekofio.agent_retirement r
+                where r.agent_id operator(pg_catalog.=) l.id
+                  and r.reason operator(pg_catalog.=) 'expired') as unexpired,
            (pg_catalog.extract('epoch', l.expires_at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as expires,
            (pg_catalog.extract('epoch', c.now)
@@ -253,10 +266,26 @@ pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError
     written(write(pool, insert).await, agent, agent)
 }
 
-/// Retires an agent for good, and with it every agent below.
+/// Retires an agent for good, and with it every agent below, and returns up the tree what they
+/// have free. The pool must hold the steward's role for a root agent, and the gateway's for any
+/// other.
 pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
     let insert = sqlx::query(RETIRE).bind(name(agent)?);
     written(write(pool, insert).await, agent, agent)
+}
+
+/// Retires every agent past its expiry, as [`retire`] does. The pool must hold the gateway's
+/// role.
+pub async fn retire_expired(pool: &PgPool) -> Result<(), StoreError> {
+    let sweep = sqlx::query(RETIRE_EXPIRED);
+    let done = write_within(pool, sweep, SWEEP_PATIENCE).await;
+    done.map(drop).map_err(|error| {
+        if durable::timed_out(&error) {
+            StoreError::AgentBusy
+        } else {
+            StoreError::Database(error)
+        }
+    })
 }
 
 /// [`activate`] inside `transaction`.
@@ -268,10 +297,6 @@ pub async fn activate_in(
 }
 
 /// [`retire`] inside `transaction`.
-///
-/// To return the agent's money too, retire first and then
-/// [`give_back_in`](crate::ledger::give_back_in). The other order can deadlock with an
-/// activation and delegation.
 pub async fn retire_in(transaction: &mut Transaction, agent: &EntityUid) -> Result<(), StoreError> {
     write_in(transaction, RETIRE, agent).await
 }
@@ -412,7 +437,16 @@ async fn write(
     insert: Query<'static, Postgres, PgArguments>,
 ) -> Result<PgQueryResult, sqlx::Error> {
     // Any role can take the registry's lock, so the wait for it is bounded.
-    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    write_within(pool, insert, durable::PATIENCE).await
+}
+
+/// [`write`], waiting `patience` for each lock.
+async fn write_within(
+    pool: &PgPool,
+    insert: Query<'static, Postgres, PgArguments>,
+    patience: Duration,
+) -> Result<PgQueryResult, sqlx::Error> {
+    let mut transaction = durable::begin_bounded(pool, patience).await?;
     let done = run(&mut transaction, insert).await?;
     transaction.commit().await?;
     Ok(done)

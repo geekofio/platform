@@ -86,8 +86,9 @@ async fn an_agent_retired_while_the_log_is_held_stops_the_permit(pool: PgPool) {
     let outcome = call_around(&world, "lead", create("other", 1), change).await;
     assert_eq!(denied(outcome.unwrap()), retired("boss"));
     world.tally(2).await;
-    // Retired with the call that registered it, whatever stopped it.
-    assert_eq!(world.count("geekofio.agent_retirement").await, 5);
+    // Every agent under `boss`, and each proposal, retired with the call that registered it or
+    // with those above.
+    assert_eq!(world.count("geekofio.agent_retirement").await, 6);
     world.finish().await;
 }
 
@@ -133,8 +134,9 @@ async fn a_refusal_that_cannot_be_logged_is_an_error(pool: PgPool) {
     assert!(matches!(error, ServiceError::Log(_)), "{error:?}");
     world.tally(1).await;
     assert_never_starts(&world, "new").await;
+    // `boss`, the three below it and the proposal.
     let retirements = world.count("geekofio.agent_retirement").await;
-    assert_eq!(retirements, 2);
+    assert_eq!(retirements, 5);
     world.finish().await;
 }
 

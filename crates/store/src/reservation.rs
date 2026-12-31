@@ -84,7 +84,8 @@ pub struct Settled {
     pub over_reservation: bool,
     /// The month's spending and open reservations are now above the cap.
     pub over_cap: bool,
-    /// The agent now holds less than nothing, counting its open reservations.
+    /// The agent now holds less than nothing, counting its open reservations. For a retired
+    /// agent this is the first above it that is not retired, and false if there is none.
     pub over_balance: bool,
 }
 
@@ -152,7 +153,25 @@ const FOUND: &str = "
                  then 0::pg_catalog.numeric else s.total_micros::pg_catalog.numeric end
                 operator(pg_catalog.+) s.reserved_micros::pg_catalog.numeric)
                operator(pg_catalog.>) s.cap_micros::pg_catalog.numeric,
-           a.balance_micros operator(pg_catalog.<) a.reserved_micros
+           -- A retired agent's shortfall is carried by the first above it that is not.
+           coalesce((
+               with recursive line as (
+                   select g.id, g.uid, g.parent_id from geekofio.agent g
+                    where g.uid operator(pg_catalog.=) a.agent_uid
+                   union all
+                   select p.id, p.uid, p.parent_id from line l
+                     join geekofio.agent p on p.id operator(pg_catalog.=) l.parent_id
+                    where exists (
+                              select from geekofio.agent_retirement t
+                               where t.agent_id operator(pg_catalog.=) l.id)
+               )
+               select pg_catalog.bool_or(
+                          x.balance_micros operator(pg_catalog.<) x.reserved_micros)
+                 from line l
+                 join geekofio.ledger_account x on x.agent_uid operator(pg_catalog.=) l.uid
+                where not exists (
+                          select from geekofio.agent_retirement t
+                           where t.agent_id operator(pg_catalog.=) l.id)), false)
       from geekofio.model_reservation r
       join geekofio.ledger_account a on a.id operator(pg_catalog.=) r.account_id,
            geekofio.spending_total s

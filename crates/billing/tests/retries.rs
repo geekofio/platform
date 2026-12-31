@@ -21,8 +21,8 @@ use tokio::sync::{mpsc, oneshot};
 
 /// The gateway takes a connection to check on entry, to reserve and to check again. Then the
 /// model client has it check before the first send, and before the retry.
-const FIRST_SEND_CHECK: usize = 4;
-const RETRY_CHECK: usize = 5;
+const FIRST_SEND_CHECK: usize = 5;
+const RETRY_CHECK: usize = 6;
 
 type Hook = Pin<Box<dyn Future<Output = ()> + Send>>;
 

@@ -177,6 +177,16 @@ pub(crate) struct Decision {
 pub(crate) enum AgentsCommand {
     /// Register an agent with no parent.
     CreateRoot(NewRoot),
+    /// Retire a root agent and every agent below it, and return what they have free. This
+    /// cannot be undone.
+    Retire {
+        /// A root agent's name, as given to `agents create-root`.
+        #[arg(value_parser = parse::name)]
+        name: String,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

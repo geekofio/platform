@@ -143,7 +143,7 @@ async fn a_kind_an_active_agent_has_is_not_retired(pool: PgPool) {
     in_use().await;
 
     // Retired with its parent, it is not.
-    agents::retire(&books.gateway, &uid("boss")).await.unwrap();
+    agents::retire(&books.steward, &uid("boss")).await.unwrap();
     kinds::retire(&books.steward, "reader").await.unwrap();
 }
 

@@ -188,16 +188,15 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
           cross join lateral pg_catalog.aclexplode(p.proacl) a
          where p.pronamespace operator(pg_catalog.=)
                    'geekofio'::pg_catalog.regnamespace::pg_catalog.oid
-           and a.grantee operator(pg_catalog.<>) p.proowner",
+           and a.grantee operator(pg_catalog.<>) p.proowner
+          order by 1",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    let granted = (
-        "ledger_hold_return".to_owned(),
-        "geekofio_gateway".to_owned(),
-    );
-    assert_eq!(open, [granted]);
+    let granted = ["agent_retire_expired", "ledger_hold_return"]
+        .map(|name| (name.to_owned(), "geekofio_gateway".to_owned()));
+    assert_eq!(open, granted);
     let stranger = session(&pool, "set role pg_monitor").await;
     assert_eq!(
         common::audit::database_code(&try_append(&stranger).await),
@@ -446,7 +445,7 @@ async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     assert_eq!(kept.as_deref(), Some("drill"));
     assert_eq!(text::read(gateway, note).await.unwrap(), None);
     append(gateway).await;
-    assert_eq!(assert_sound(auditor).await.count, 5);
+    assert_eq!(assert_sound(auditor).await.count, 8);
 }
 
 async fn use_approvals(gateway: &PgPool, steward: &PgPool) {
@@ -620,7 +619,7 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     let spending = ledger::spending(gateway).await.unwrap();
     assert_eq!(spending.spent_micros, 55);
 
-    agents::retire(gateway, &boss).await.unwrap();
+    agents::retire(steward, &boss).await.unwrap();
     assert!(agents::chain(gateway, &lead).await.is_err());
     let under_retired = agents::propose_subordinate(gateway, &lead, &uid("x"), expires).await;
     assert!(under_retired.is_err(), "{under_retired:?}");
@@ -630,7 +629,8 @@ async fn use_audit_log(gateway: &PgPool, auditor: &PgPool) {
     append(gateway).await;
     append(gateway).await;
     let head = assert_sound(auditor).await;
-    assert_eq!(head.count, 2);
+    // With an entry ahead of them for each agent retired with `boss`.
+    assert_eq!(head.count, 5);
     let anchored = Anchor::new(head).unwrap();
     assert_eq!(audit::verify_from(auditor, &anchored).await.unwrap(), head);
     let since = std::time::UNIX_EPOCH;

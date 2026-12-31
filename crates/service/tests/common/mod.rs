@@ -69,8 +69,10 @@ impl Row {
     }
 }
 
-// The steward's own entries, which the gateway writes ahead of its next one.
-const ADOPTION: &str = r#"'Geekofio::Action::"adoptCharterVersion"'"#;
+// The entries no call asks for, which the gateway writes ahead of its next one: the adoption
+// and the retirements of agents.
+const UNASKED: &str =
+    r#"('Geekofio::Action::"adoptCharterVersion"', 'Geekofio::Action::"retireAgent"')"#;
 
 pub struct World {
     pub owner: PgPool,
@@ -168,8 +170,10 @@ impl World {
 
     /// How many entries the calls have put in the log.
     pub async fn entries(&self) -> i64 {
-        self.count(&format!("geekofio.audit_entry where action <> {ADOPTION}"))
-            .await
+        self.count(&format!(
+            "geekofio.audit_entry where action not in {UNASKED}"
+        ))
+        .await
     }
 
     pub async fn join(&self, parent: &str, agent: &str) {
@@ -203,7 +207,7 @@ impl World {
         sqlx::query_as(AssertSqlSafe(format!(
             "select sequence, chain, action, resource, context::text, outcome, reason, detail,
                     hash
-               from geekofio.audit_entry where action <> {ADOPTION} order by sequence"
+               from geekofio.audit_entry where action not in {UNASKED} order by sequence"
         )))
         .fetch_all(&self.owner)
         .await

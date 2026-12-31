@@ -284,7 +284,8 @@ impl Gateway {
         }
     }
 
-    /// Reads the records and asks the engine. The one write is a proposed subordinate.
+    /// Reads the records and asks the engine. The writes are the expiry sweep and a proposed
+    /// subordinate.
     pub(crate) async fn judge(
         &self,
         agent: &EntityUid,

@@ -61,7 +61,7 @@ async fn a_retirement_returns_what_is_free(pool: PgPool) {
     assert!(retired(&world, "worker").await);
     assert_eq!(world.holds("worker").await, 0);
     assert_eq!(world.holds("lead").await, LEAD_HOLDS + WORKER_HOLDS);
-    let returned = "geekofio.ledger_transaction where kind = 'return' and action_id is not null";
+    let returned = "geekofio.ledger_transaction where kind = 'return'";
     assert_eq!(world.count(returned).await, 1);
     assert_eq!(outcomes(&world).await, ["allow", "done"]);
     assert_logged_before_and_after(&world, sequence).await;

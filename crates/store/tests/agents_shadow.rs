@@ -41,7 +41,7 @@ async fn assert_registry_works(books: &Books, gateway: &PgPool, steward: &PgPool
     agents::activate(gateway, &lead).await.unwrap();
     let chain = agents::chain(gateway, &lead).await.unwrap();
     assert_eq!(chain.uids(), [boss.clone(), lead.clone()]);
-    agents::retire(gateway, &boss).await.unwrap();
+    agents::retire(steward, &boss).await.unwrap();
     assert!(agents::chain(gateway, &lead).await.is_err());
     assert!(
         agents::propose_subordinate(gateway, &lead, &uid("x"), expires)
@@ -90,18 +90,28 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_kind_retirement_allowed",
         "agent_kind_within_parent",
         "agent_ledger_account",
+        "agent_lock_line",
         "agent_open_account",
+        "agent_retire_expired",
         "agent_retirement_allowed",
+        "agent_retirement_cascade",
+        "agent_send_up",
         "agent_serialise",
     ]
-    // Only the one that writes an account runs as the migrator.
+    // Those that write what no role may run as the migrator.
     .map(|name| {
+        let definer = [
+            "agent_open_account",
+            "agent_retire_expired",
+            "agent_retirement_cascade",
+        ];
         (
             name.to_owned(),
-            name == "agent_open_account",
+            definer.contains(&name),
             path.clone(),
             true,
-            0,
+            // The gateway runs the sweep.
+            i64::from(name == "agent_retire_expired"),
         )
     });
     assert_eq!(functions, expected);

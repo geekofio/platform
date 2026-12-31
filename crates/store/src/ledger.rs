@@ -336,8 +336,7 @@ pub async fn delegate_in(
 /// [`give_back`] inside `transaction`.
 ///
 /// It holds both accounts until the commit, so write to the agent registry before it, never
-/// after. A retirement that follows it can deadlock with an activation and delegation: call
-/// [`retire_in`](crate::agents::retire_in) first.
+/// after. A retirement that follows it can deadlock with an activation and delegation.
 pub async fn give_back_in(
     transaction: &mut Transaction,
     child: &str,
@@ -415,8 +414,9 @@ fn one_row(done: &PgQueryResult) -> Result<(), LedgerError> {
 }
 
 /// What an account has free to spend, in millionths of a US dollar: what it holds less its
-/// open reservations. The funding source is zero or negative, and so is an agent's after a
-/// settlement above what it held.
+/// open reservations. The funding source is zero or negative. So is an agent's after a
+/// settlement above what it held, or after it covered what a retired subordinate spent above
+/// what that one held.
 pub async fn balance(pool: &PgPool, account: Account<'_>) -> Result<i64, LedgerError> {
     let (kind, uid) = account.key();
     sqlx::query_scalar(BALANCE)

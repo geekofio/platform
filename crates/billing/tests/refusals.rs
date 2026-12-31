@@ -10,6 +10,7 @@ use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
 use geekofio_model::Refused;
+use geekofio_store::ledger::{self, Account};
 use geekofio_store::{StoreError, lease, stop};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -309,8 +310,10 @@ async fn an_agent_retired_while_the_reservation_waits_refuses(pool: PgPool) {
     })
     .await;
 
-    assert!(matches!(why, Refusal::AgentNotActive(_)), "{why:?}");
-    assert_released(&pool, &server).await;
+    // The retirement took the money back, so there is nothing left to reserve.
+    assert!(matches!(why, Refusal::NoRoomInBalance), "{why:?}");
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(&pool).await, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -420,4 +423,61 @@ async fn a_settlement_connection_that_cannot_be_opened_stops_the_start(pool: PgP
     let start = Billing::start(gateway, settlement, client(&server)).await;
 
     assert!(matches!(start, Err(StartError::Database(_))));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_model_call_returns_an_expired_subordinates_money(pool: PgPool) {
+    let (_server, billing) = started(&pool).await;
+    brief(&pool).await;
+    let held = async |name: &str| {
+        let name = uid(name).to_string();
+        ledger::balance(&pool, Account::Agent(&name)).await.unwrap()
+    };
+    let before = held("boss").await;
+    assert_eq!(held("brief").await, PLENTY);
+    sqlx::raw_sql(
+        "alter table geekofio.agent disable trigger agent_is_final;
+         update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+          where uid like '%brief%';
+         alter table geekofio.agent enable always trigger agent_is_final",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    billing.ask(&uid("lead"), ask_for()).await.unwrap();
+
+    assert_eq!(held("brief").await, 0);
+    assert_eq!(held("boss").await, before + PLENTY);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_sweep_that_cannot_finish_fails_no_model_call(pool: PgPool) {
+    let (_server, billing) = started(&pool).await;
+    brief(&pool).await;
+    sqlx::raw_sql(
+        "alter table geekofio.agent disable trigger agent_is_final;
+         update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+          where uid like '%brief%';
+         alter table geekofio.agent enable always trigger agent_is_final",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query(
+        "select from geekofio.ledger_account where agent_uid like '%brief%' for no key update",
+    )
+    .execute(&mut *held)
+    .await
+    .unwrap();
+
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
+
+    let retired: i64 = sqlx::query_scalar("select count(*) from geekofio.agent_retirement")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(retired, 0);
+    held.commit().await.unwrap();
 }

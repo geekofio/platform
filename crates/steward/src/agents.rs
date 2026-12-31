@@ -18,13 +18,17 @@ use crate::text::{SHOWN, escape, money, say, utc};
 const AGENTS: &str = "
     select a.id, a.parent_id, a.uid, a.orchestrator,
         pg_catalog.extract('epoch', a.expires_at)::pg_catalog.int8 as expires,
-        a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp() as expired,
+        a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp() or exists (
+            select from geekofio.agent_retirement r
+             where r.agent_id operator(pg_catalog.=) a.id
+               and r.reason operator(pg_catalog.=) 'expired') as expired,
         a.parent_id is not null and not exists (
             select from geekofio.agent_activation v
              where v.agent_id operator(pg_catalog.=) a.id) as proposed,
         exists (
             select from geekofio.agent_retirement r
-             where r.agent_id operator(pg_catalog.=) a.id) as retired
+             where r.agent_id operator(pg_catalog.=) a.id
+               and r.reason operator(pg_catalog.<>) 'expired') as retired
       from geekofio.agent a
      order by a.id desc
 ";
@@ -236,5 +240,49 @@ pub(crate) async fn fund(
             out.unconfirmed(failure);
         }
     }
+    Ok(())
+}
+
+pub(crate) async fn retire(
+    pool: &PgPool,
+    name: &str,
+    yes: bool,
+    out: &mut Report<'_>,
+) -> Result<(), Failure> {
+    let agent = uid(name)?;
+    let text = agent.to_string();
+    let registry = all(pool).await?;
+    let Some(registered) = registry.iter().find(|known| known.uid == text) else {
+        return Err(Failure::Refused(format!(
+            "no agent is registered as {text}: nothing was written"
+        )));
+    };
+    if registered.parent_id.is_some() {
+        return Err(Failure::Refused(format!(
+            "{text} is not a root agent: its parent retires it"
+        )));
+    }
+    let status = registered.own_status();
+    if status != Status::Active {
+        return Err(Failure::Refused(format!("{text} is {}", status.word())));
+    }
+    // Youngest first, so reversed each parent comes before its children.
+    let mut subtree = vec![registered.id];
+    for known in registry.iter().rev() {
+        if known.parent_id.is_some_and(|id| subtree.contains(&id)) && !known.retired {
+            subtree.push(known.id);
+        }
+    }
+    say!(out, "retire {text} and every agent below it");
+    say!(out, "agents below it: {}", subtree.len() - 1);
+    say!(
+        out,
+        "what they have free goes back to the funding source. This cannot be undone"
+    );
+    confirmed(yes)?;
+    out.sending();
+    agents::retire(pool, &agent).await.map_err(unsure)?;
+    out.written();
+    say!(out, "retired {text}");
     Ok(())
 }
