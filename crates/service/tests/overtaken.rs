@@ -9,8 +9,8 @@ use common::any::agents;
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, Outcome, ServiceError};
-use geekofio_store::lease;
+use geekofio_service::{Call, Outcome, RedeemRefusal, ServiceError};
+use geekofio_store::{StoreError, lease};
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -161,7 +161,6 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
     let lead = expiry_of(&world, &agent_row("lead")).await;
     let chain = expiry_of(&world, &agent_row("boss")).await.min(lead);
     assert_eq!(permit.valid_until(), chain);
-    assert!(permit.good_at(&world.gateway).await);
 
     // A subordinate that expires first bounds a call about it.
     let early = soon() - DAY / 4;
@@ -188,12 +187,15 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
 async fn a_permit_is_not_good_past_an_expiry_it_rests_on(pool: PgPool) {
     let world = World::new(pool).await;
     expires_in(&world, "worker", 3).await;
-    let permit = permitted(world.call("worker", read_task()).await);
-    assert!(permit.good_at(&world.gateway).await);
+    let early = permitted(world.call("worker", read_task()).await);
+    let late = permitted(world.call("worker", read_task()).await);
+    assert!(early.redeem(&world.gateway).await.is_ok());
 
     until_expired(&world, "worker").await;
     // The lease and the record still hold.
-    assert!(!permit.good_at(&world.gateway).await);
+    let redeemed = late.redeem(&world.gateway).await;
+    let expired = StoreError::AgentExpired(text("worker")).to_string();
+    assert_eq!(redeemed, Err(RedeemRefusal::Agent(expired)));
     world.finish().await;
 }
 

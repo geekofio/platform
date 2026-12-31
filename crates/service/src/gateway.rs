@@ -92,6 +92,7 @@ impl Gateway {
                 Ok(holds) => Ok(Outcome::Permitted(Permit::new(
                     agent.clone(),
                     call,
+                    logged.resource.clone(),
                     &logged.entry,
                     holds,
                 ))),
@@ -151,6 +152,7 @@ impl Gateway {
     /// - for a create, a proposed subordinate that can then never start
     /// - an `allow` entry with no permit
     /// - a refused, expired or ended proposal not yet retired
+    /// - a spent approval, its `allow` entry and any proposal, after a refused redeem
     ///
     /// As on [`Gateway::call`], an `allow` stays uncancelled when the `overtaken` entry
     /// cannot be written.
@@ -241,7 +243,8 @@ impl Gateway {
             .await?
         {
             Ok(holds) => {
-                let permit = Permit::new(agent.clone(), call, &entry, holds);
+                let resource = logged.resource.clone();
+                let permit = Permit::new(agent.clone(), call, resource, &entry, holds);
                 Ok(Outcome::Permitted(permit))
             }
             Err(reason) => Ok(refused(reason)),

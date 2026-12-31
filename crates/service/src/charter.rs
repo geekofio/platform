@@ -43,15 +43,36 @@ impl Policies {
 
     /// The record that lets these policies decide, or why none does.
     pub(crate) async fn in_force(&self, executor: impl PgExecutor<'_>) -> Result<RecordId, String> {
+        self.matching(executor)
+            .await
+            .map_err(|unmatched| unmatched.why)
+    }
+
+    /// [`Policies::in_force`], saying whether the record was read and trusted.
+    pub(crate) async fn matching(
+        &self,
+        executor: impl PgExecutor<'_>,
+    ) -> Result<RecordId, Unmatched> {
+        let unmatched = |why| Unmatched { why, unread: false };
         match charter::latest(executor).await {
             Ok(Some((record, release))) if release.policies == self.sha256 => Ok(record),
-            Ok(Some((_, release))) => Err(format!(
+            Ok(Some((_, release))) => Err(unmatched(format!(
                 "the record names policy files {}, this gateway has {}",
                 hex(&release.policies),
                 hex(&self.sha256)
-            )),
-            Ok(None) => Err("none is recorded".to_owned()),
-            Err(error) => Err(format!("the record could not be read: {error}")),
+            ))),
+            Ok(None) => Err(unmatched("none is recorded".to_owned())),
+            Err(error) => Err(Unmatched {
+                why: format!("the record could not be read: {error}"),
+                unread: true,
+            }),
         }
     }
+}
+
+/// Why no record lets the policies decide.
+pub(crate) struct Unmatched {
+    pub(crate) why: String,
+    /// The record could not be read and trusted.
+    pub(crate) unread: bool,
 }
