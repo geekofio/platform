@@ -29,6 +29,7 @@ mod pilot;
 mod report;
 mod requests;
 mod reservations;
+mod schema;
 mod status;
 mod stop;
 mod target;
@@ -46,7 +47,7 @@ use sqlx::PgPool;
 
 use cli::{
     AgentsCommand, AuditCommand, CapCommand, CharterCommand, Cli, Command, PilotCommand,
-    ReservationsCommand,
+    ReservationsCommand, SchemaCommand,
 };
 use failure::Failure;
 use report::{Progress, Report};
@@ -65,6 +66,8 @@ pub const UNTRUSTED: u8 = 3;
 pub const UNCONFIRMED: u8 = 4;
 /// The program panicked. A write it had sent may or may not have happened.
 pub const PANICKED: u8 = 5;
+/// `schema check` found the database's protections unlike the release's.
+pub const DIFFERS: u8 = 6;
 
 /// What one run of the tool prints and returns.
 #[derive(Debug)]
@@ -80,6 +83,9 @@ pub struct Setup {
     /// Runs on each connection ahead of the role check.
     #[doc(hidden)]
     pub assume: &'static str,
+    /// The same for `schema`, which runs as the auditor.
+    #[doc(hidden)]
+    pub assume_auditor: &'static str,
     /// The terminal's width, or none when there is no terminal.
     pub columns: Option<u16>,
     /// The longest connecting and checking the role may take.
@@ -102,7 +108,8 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            assume: connect::ASSUME,
+            assume: connect::STEWARD.assume,
+            assume_auditor: connect::AUDITOR.assume,
             columns: None,
             connect_timeout: Duration::from_secs(10),
             lock_timeout: Duration::from_secs(10),
@@ -155,7 +162,18 @@ pub async fn run_into(
             _ => 1,
         };
         let roots = cli.root_certificates.as_deref();
-        let pool = connect::open(&url, roots, setup, connections).await?;
+        // `schema` writes nothing, and takes the role that can do the least.
+        let role = match cli.command {
+            Command::Schema { .. } => connect::Role {
+                assume: setup.assume_auditor,
+                ..connect::AUDITOR
+            },
+            _ => connect::Role {
+                assume: setup.assume,
+                ..connect::STEWARD
+            },
+        };
+        let pool = connect::open(&url, roots, setup, connections, role).await?;
         let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,
@@ -293,6 +311,15 @@ async fn dispatch(
                 },
         } => charter::adopt(pool, &version, checkout.as_deref(), yes, out).await,
         Command::Flagged(asked) => flagged::list(pool, &asked, setup.summary_timeout, out).await,
+        Command::Schema {
+            command: SchemaCommand::Check,
+        } => schema::check(pool, out).await,
+        Command::Schema {
+            command: SchemaCommand::Show,
+        } => schema::show(pool, out).await,
+        Command::Schema {
+            command: SchemaCommand::Fingerprint,
+        } => schema::fingerprint(pool, out).await,
         Command::Audit {
             command: AuditCommand::Verify { from },
         } => log::verify(pool, from, out).await,

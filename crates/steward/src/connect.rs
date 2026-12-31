@@ -19,8 +19,21 @@ use crate::text::escape;
 /// The environment variable that holds the database URL.
 pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
 
-pub(crate) const ASSUME: &str = "set role geekofio_steward";
-const ROLE: &str = "geekofio_steward";
+/// The role a command runs as, and what takes a session there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Role {
+    pub(crate) name: &'static str,
+    pub(crate) assume: &'static str,
+}
+
+pub(crate) const STEWARD: Role = Role {
+    name: "geekofio_steward",
+    assume: "set role geekofio_steward",
+};
+pub(crate) const AUDITOR: Role = Role {
+    name: "geekofio_auditor",
+    assume: "set role geekofio_auditor",
+};
 
 // No message here holds the URL, any part of it or an error that might quote it.
 pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<String, Failure> {
@@ -57,13 +70,14 @@ fn private(path: &Path) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// A pool of at most `connections`, on each of which `current_user` is the steward's role.
-/// `assume` runs on each ahead of the check.
+/// A pool of at most `connections`, on each of which `current_user` is `role`. Its `assume`
+/// runs on each ahead of the check.
 pub(crate) async fn open(
     url: &str,
     roots: Option<&Path>,
     setup: Setup,
     connections: u32,
+    role: Role,
 ) -> Result<PgPool, Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
@@ -87,10 +101,10 @@ pub(crate) async fn open(
         .after_connect(move |connection, _| {
             let refused = refused.clone();
             Box::pin(async move {
-                adopt(connection, setup.assume).await.map_err(|failure| {
+                adopt(connection, role).await.map_err(|failure| {
                     // Only the first reason is read.
                     let _ = refused.send(failure);
-                    sqlx::Error::Protocol("not the steward".to_owned())
+                    sqlx::Error::Protocol("not the role".to_owned())
                 })
             })
         })
@@ -137,11 +151,12 @@ fn role_refused(error: &sqlx::Error) -> bool {
     matches!(code.as_deref(), Some("42501" | "22023"))
 }
 
-async fn adopt(connection: &mut PgConnection, assume: &'static str) -> Result<(), Failure> {
+async fn adopt(connection: &mut PgConnection, role: Role) -> Result<(), Failure> {
+    let Role { name, assume } = role;
     let refused = |error: sqlx::Error| {
         if role_refused(&error) {
             Failure::Database(format!(
-                "this login cannot become {ROLE}: grant it that role, or check the database is \
+                "this login cannot become {name}: grant it that role, or check the database is \
                  migrated"
             ))
         } else {
@@ -159,11 +174,11 @@ async fn adopt(connection: &mut PgConnection, assume: &'static str) -> Result<()
         .map(|row| row.try_get(0))
         .transpose()
         .map_err(refused)?;
-    if current.as_deref() == Some(ROLE) {
+    if current.as_deref() == Some(name) {
         Ok(())
     } else {
         Err(Failure::Database(format!(
-            "the session is not {ROLE}, so nothing is done"
+            "the session is not {name}, so nothing is done"
         )))
     }
 }
