@@ -30,7 +30,12 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
     assert_eq!(found_after(&pool, "select 1").await, Vec::<String>::new());
 
     let mut cases = Vec::new();
-    for role in ["geekofio_gateway", "geekofio_steward", "geekofio_auditor"] {
+    for role in [
+        "geekofio_gateway",
+        "geekofio_steward",
+        "geekofio_auditor",
+        "geekofio_role_holder",
+    ] {
         for (attribute, property) in [
             ("login", "login no -> yes"),
             ("superuser", "superuser no -> yes"),
@@ -61,6 +66,22 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
              grant geekofio_steward to schema_both with inherit false, set true"
                 .to_owned(),
             vec!["shared login | schema_both | unexpected".to_owned()],
+        ),
+        (
+            "create role schema_both nologin;
+             grant geekofio_gateway, geekofio_role_holder to schema_both"
+                .to_owned(),
+            vec!["shared login | schema_both as a role holder | unexpected".to_owned()],
+        ),
+        (
+            "create role schema_one nologin; grant geekofio_role_holder to schema_one".to_owned(),
+            Vec::new(),
+        ),
+        (
+            "create role schema_person nologin;
+             grant geekofio_steward, geekofio_role_holder to schema_person"
+                .to_owned(),
+            Vec::new(),
         ),
         (
             "create role schema_one nologin; grant geekofio_steward to schema_one".to_owned(),

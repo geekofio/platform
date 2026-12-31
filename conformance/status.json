@@ -40,10 +40,15 @@
         {
           "says": "The steward stops the system while one request is approved and another is waiting. Neither can be used after the resume.",
           "test": "crates/service/tests/stop.rs::a_stop_ends_a_held_call_whether_or_not_it_was_approved"
+        },
+        {
+          "says": "A login with the role holder's database role stops the system. Nothing approved or waiting before it can be used.",
+          "test": "crates/store/tests/stop_roles.rs::a_role_holders_stop_ends_what_a_stewards_would"
         }
       ],
       "missing": [
-        "Only the steward can stop the system, and the charter gives the stop to every human who holds a role.",
+        "The database has a role for other role holders that can stop the system, and nothing issues credentials to other people yet.",
+        "A login that may stop the system can also delay every other stop for as long as it keeps a transaction open.",
         "The 7 day limit on a check-in is enforced by the steward's tool, and the database accepts a longer one.",
         "A model call already sent when the steward stops the system is not cancelled."
       ]

@@ -82,10 +82,16 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
         &pool,
         "do $$ begin create role geekofio_gateway nologin;
          exception when duplicate_object or unique_violation then null; end $$;
-         alter default privileges grant all on schemas to public, geekofio_gateway, pg_monitor;
-         alter default privileges grant all on tables to public, geekofio_gateway, pg_monitor;
-         alter default privileges grant all on sequences to public, geekofio_gateway, pg_monitor;
-         alter default privileges grant all on functions to public, geekofio_gateway, pg_monitor",
+         do $$ begin create role geekofio_role_holder nologin;
+         exception when duplicate_object or unique_violation then null; end $$;
+         alter default privileges grant all on schemas
+             to public, geekofio_gateway, geekofio_role_holder, pg_monitor;
+         alter default privileges grant all on tables
+             to public, geekofio_gateway, geekofio_role_holder, pg_monitor;
+         alter default privileges grant all on sequences
+             to public, geekofio_gateway, geekofio_role_holder, pg_monitor;
+         alter default privileges grant all on functions
+             to public, geekofio_gateway, geekofio_role_holder, pg_monitor",
     )
     .await;
     migrate(&pool).await;
@@ -316,6 +322,16 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "steward_resume.*"),
             grant("geekofio_gateway", "SELECT", "steward_stop.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
+            grant("geekofio_role_holder", "INSERT", "kept_text.body"),
+            grant("geekofio_role_holder", "INSERT", "steward_stop.fingerprint"),
+            grant("geekofio_role_holder", "INSERT", "steward_stop.text_id"),
+            grant("geekofio_role_holder", "SELECT", "kept_text.body"),
+            grant("geekofio_role_holder", "SELECT", "kept_text.by_steward"),
+            grant("geekofio_role_holder", "SELECT", "kept_text.id"),
+            grant("geekofio_role_holder", "SELECT", "kept_text.key"),
+            grant("geekofio_role_holder", "SELECT", "steward_resume.*"),
+            grant("geekofio_role_holder", "SELECT", "steward_stop.*"),
+            grant("geekofio_role_holder", "USAGE", "schema geekofio"),
             grant("geekofio_steward", "DELETE", "kept_text.*"),
             grant("geekofio_steward", "INSERT", "action.caller"),
             grant("geekofio_steward", "INSERT", "action.key"),
@@ -634,4 +650,30 @@ async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_mo
     .await
     .unwrap();
     assert_eq!(callable, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_role_holders_role_cannot_log_in_and_changes_nothing_in_the_schema(pool: PgPool) {
+    migrate(&pool).await;
+
+    let more: bool = sqlx::query_scalar(
+        "select rolcanlogin or rolsuper or rolcreaterole or rolcreatedb or rolreplication
+             or rolbypassrls
+             or exists (select from pg_auth_members where member = pg_roles.oid)
+           from pg_roles where rolname = 'geekofio_role_holder'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!more);
+
+    let holder = session(&pool, "set role geekofio_role_holder").await;
+    for sql in [
+        "create table geekofio.other (id int)",
+        "create function geekofio.other() returns int language sql as 'select 1'",
+        "drop table geekofio.steward_stop",
+        "alter table geekofio.steward_stop disable trigger all",
+    ] {
+        assert_denied(&holder, sql).await;
+    }
 }

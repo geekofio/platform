@@ -72,10 +72,11 @@ column	geekofio.charter_in_force.recorded_at	definition	timestamp with time zone
 column	geekofio.charter_in_force.recorded_by	definition	text not null
 column	geekofio.charter_in_force_gate.singleton	definition	boolean not null default true
 column	geekofio.kept_text.body	definition	text not null statistics 0
-column	geekofio.kept_text.by_steward	definition	boolean not null default pg_has_role(CURRENT_USER, 'geekofio_steward'::name, 'usage'::text)
+column	geekofio.kept_text.by_steward	definition	boolean not null default (pg_has_role(CURRENT_USER, 'geekofio_steward'::name, 'usage'::text) OR pg_has_role(CURRENT_USER, 'geekofio_role_holder'::name, 'usage'::text))
 column	geekofio.kept_text.id	definition	bigint not null identity always
 column	geekofio.kept_text.key	definition	bytea not null default (uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())) statistics 0
 column	geekofio.kept_text.written_at	definition	timestamp with time zone not null default clock_timestamp()
+column	geekofio.kept_text.written_in	definition	xid8 default pg_current_xact_id()
 column	geekofio.ledger_account.agent_uid	definition	text
 column	geekofio.ledger_account.balance_micros	definition	bigint not null default 0
 column	geekofio.ledger_account.id	definition	bigint not null identity always
@@ -147,6 +148,7 @@ column	geekofio.steward_resume.fingerprint	definition	bytea not null
 column	geekofio.steward_resume.resumed_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.steward_resume.stop_id	definition	bigint not null
 column	geekofio.steward_resume.text_id	definition	bigint not null
+column	geekofio.steward_stop.by_role	definition	text
 column	geekofio.steward_stop.fingerprint	definition	bytea
 column	geekofio.steward_stop.id	definition	bigint not null identity always
 column	geekofio.steward_stop.stopped_at	definition	timestamp with time zone not null default clock_timestamp()
@@ -433,6 +435,7 @@ constraint	steward_resume_resumed_at_not_null on geekofio.steward_resume	definit
 constraint	steward_resume_stop_id_fkey on geekofio.steward_resume	definition	FOREIGN KEY (stop_id) REFERENCES geekofio.steward_stop(id)
 constraint	steward_resume_stop_id_not_null on geekofio.steward_resume	definition	NOT NULL stop_id
 constraint	steward_resume_text_id_not_null on geekofio.steward_resume	definition	NOT NULL text_id
+constraint	steward_stop_by_role_known on geekofio.steward_stop	definition	CHECK ((by_role = ANY (ARRAY['geekofio_steward'::text, 'geekofio_role_holder'::text, 'other'::text])))
 constraint	steward_stop_fingerprint_length on geekofio.steward_stop	definition	CHECK ((octet_length(fingerprint) = 32))
 constraint	steward_stop_id_not_null on geekofio.steward_stop	definition	NOT NULL id
 constraint	steward_stop_note_whole on geekofio.steward_stop	definition	CHECK (((text_id IS NULL) = (fingerprint IS NULL)))
@@ -949,6 +952,11 @@ function	geekofio.steward_resume_allowed()	security	invoker
 function	geekofio.steward_resume_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_resume_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_resume_allowed()	source	9e8086f33f8d42ed12af0edf78fd6d34eef671ba69a628bd47625b86f784b39f
+function	geekofio.steward_stop_by_role()	owner	(migrator)
+function	geekofio.steward_stop_by_role()	security	invoker
+function	geekofio.steward_stop_by_role()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.steward_stop_by_role()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.steward_stop_by_role()	source	091c30e5184fb87acdb26a70d3b71a356ebc1bab2c282845e42c71911f0a9932
 function	geekofio.steward_take_turn()	owner	(migrator)
 function	geekofio.steward_take_turn()	security	definer
 function	geekofio.steward_take_turn()	settings	search_path=pg_catalog, pg_temp
@@ -1009,6 +1017,7 @@ grant	INSERT on column geekofio.charter_in_force.charter_commit to geekofio_stew
 grant	INSERT on column geekofio.charter_in_force.charter_version to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.charter_in_force.policies_sha256 to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.kept_text.body to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.kept_text.body to geekofio_role_holder	granted	yes
 grant	INSERT on column geekofio.kept_text.body to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.action_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.action_id to geekofio_steward	granted	yes
@@ -1054,7 +1063,9 @@ grant	INSERT on column geekofio.steward_check_in.expires_at to geekofio_steward	
 grant	INSERT on column geekofio.steward_resume.fingerprint to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_resume.stop_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_resume.text_id to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.steward_stop.fingerprint to geekofio_role_holder	granted	yes
 grant	INSERT on column geekofio.steward_stop.fingerprint to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.steward_stop.text_id to geekofio_role_holder	granted	yes
 grant	INSERT on column geekofio.steward_stop.text_id to geekofio_steward	granted	yes
 grant	INSERT on table geekofio.audit_entry to geekofio_gateway	granted	yes
 grant	SELECT on column geekofio.charter_in_force.charter_commit to geekofio_gateway	granted	yes
@@ -1062,6 +1073,10 @@ grant	SELECT on column geekofio.charter_in_force.charter_version to geekofio_gat
 grant	SELECT on column geekofio.charter_in_force.id to geekofio_gateway	granted	yes
 grant	SELECT on column geekofio.charter_in_force.policies_sha256 to geekofio_gateway	granted	yes
 grant	SELECT on column geekofio.charter_in_force.recorded_at to geekofio_gateway	granted	yes
+grant	SELECT on column geekofio.kept_text.body to geekofio_role_holder	granted	yes
+grant	SELECT on column geekofio.kept_text.by_steward to geekofio_role_holder	granted	yes
+grant	SELECT on column geekofio.kept_text.id to geekofio_role_holder	granted	yes
+grant	SELECT on column geekofio.kept_text.key to geekofio_role_holder	granted	yes
 grant	SELECT on column geekofio.pilot_end.ended_at to geekofio_gateway	granted	yes
 grant	SELECT on column geekofio.pilot_end.insured to geekofio_gateway	granted	yes
 grant	SELECT on column geekofio.pilot_end.legal_entity_exists to geekofio_gateway	granted	yes
@@ -1124,12 +1139,15 @@ grant	SELECT on table geekofio.steward_check_in to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.steward_check_in to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.steward_resume to geekofio_auditor	granted	yes
 grant	SELECT on table geekofio.steward_resume to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.steward_resume to geekofio_role_holder	granted	yes
 grant	SELECT on table geekofio.steward_resume to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_auditor	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.steward_stop to geekofio_role_holder	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_steward	granted	yes
 grant	USAGE on schema geekofio to geekofio_auditor	granted	yes
 grant	USAGE on schema geekofio to geekofio_gateway	granted	yes
+grant	USAGE on schema geekofio to geekofio_role_holder	granted	yes
 grant	USAGE on schema geekofio to geekofio_steward	granted	yes
 index	geekofio.action_allowed_entry_once	definition	CREATE UNIQUE INDEX action_allowed_entry_once ON geekofio.action_allowed USING btree (audit_sequence)
 index	geekofio.action_allowed_entry_once	state	valid, ready, live, immediate
@@ -1241,6 +1259,8 @@ index	geekofio_migrations._sqlx_migrations_pkey	definition	CREATE UNIQUE INDEX _
 index	geekofio_migrations._sqlx_migrations_pkey	state	valid, ready, live, immediate
 policy	kept_text_gateway_reads on geekofio.kept_text	definition	permissive for r to geekofio_gateway using (NOT by_steward)
 policy	kept_text_gateway_writes on geekofio.kept_text	definition	permissive for a to geekofio_gateway with check true
+policy	kept_text_role_holder_reads on geekofio.kept_text	definition	permissive for r to geekofio_role_holder using ((written_in = pg_current_xact_id_if_assigned()) AND (written_at >= transaction_timestamp()))
+policy	kept_text_role_holder_writes on geekofio.kept_text	definition	permissive for a to geekofio_role_holder with check true
 policy	kept_text_steward on geekofio.kept_text	definition	permissive for * to geekofio_steward using true with check true
 role	geekofio_auditor	bypassrls	no
 role	geekofio_auditor	createdb	no
@@ -1256,6 +1276,13 @@ role	geekofio_gateway	inherit	yes
 role	geekofio_gateway	login	no
 role	geekofio_gateway	replication	no
 role	geekofio_gateway	superuser	no
+role	geekofio_role_holder	bypassrls	no
+role	geekofio_role_holder	createdb	no
+role	geekofio_role_holder	createrole	no
+role	geekofio_role_holder	inherit	yes
+role	geekofio_role_holder	login	no
+role	geekofio_role_holder	replication	no
+role	geekofio_role_holder	superuser	no
 role	geekofio_steward	bypassrls	no
 role	geekofio_steward	createdb	no
 role	geekofio_steward	createrole	no
@@ -1639,6 +1666,8 @@ trigger	steward_resume_allowed on geekofio.steward_resume	definition	CREATE TRIG
 trigger	steward_resume_allowed on geekofio.steward_resume	state	always
 trigger	steward_resume_is_final on geekofio.steward_resume	definition	CREATE TRIGGER steward_resume_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.steward_resume FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_record_is_final()
 trigger	steward_resume_is_final on geekofio.steward_resume	state	always
+trigger	steward_stop_by_role on geekofio.steward_stop	definition	CREATE TRIGGER steward_stop_by_role BEFORE INSERT ON geekofio.steward_stop FOR EACH ROW EXECUTE FUNCTION geekofio.steward_stop_by_role()
+trigger	steward_stop_by_role on geekofio.steward_stop	state	always
 trigger	steward_stop_is_final on geekofio.steward_stop	definition	CREATE TRIGGER steward_stop_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.steward_stop FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_record_is_final()
 trigger	steward_stop_is_final on geekofio.steward_stop	state	always
 trigger	steward_take_turn on geekofio.steward_check_in	definition	CREATE TRIGGER steward_take_turn BEFORE INSERT ON geekofio.steward_check_in FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_take_turn()

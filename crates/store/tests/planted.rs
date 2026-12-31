@@ -645,3 +645,22 @@ async fn use_audit_log(gateway: &PgPool, auditor: &PgPool) {
         .unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("23514"), "{error}");
 }
+
+#[sqlx::test(migrations = false)]
+async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let owner = session(&pool, SHADOWED).await;
+    run_every_migration(&owner).await;
+    let gateway = shadowed(&pool, "set role geekofio_gateway").await;
+    let holder = shadowed(&pool, "set role geekofio_role_holder").await;
+
+    let made = stop::stop(&holder, Some("drill")).await.unwrap();
+    assert!(made.note_lost.is_none(), "{:?}", made.note_lost);
+    assert_eq!(decide(&lease::read(&gateway).await), common::LAPSED);
+    append(&gateway).await;
+
+    assert!(
+        !called(&pool).await,
+        "a role holder's stop called a planted name"
+    );
+}

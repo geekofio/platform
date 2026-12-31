@@ -57,7 +57,14 @@ fn fingerprint_in(context: &str, name: &str) -> String {
         .iter()
         .map(|(name, tag, _)| (name.as_deref(), tag.as_str()))
         .collect();
-    assert_eq!(shape.len(), 3, "{context}");
+    // A stop also says which role made it.
+    let by_role = name == "noteFingerprint";
+    assert_eq!(shape.len(), 3 + usize::from(by_role), "{context}");
+    assert_eq!(
+        shape.contains(&(Some("byRole"), "string")),
+        by_role,
+        "{context}"
+    );
     assert!(shape.contains(&(None, "record")), "{context}");
     assert!(shape.contains(&(Some("atMicros"), "long")), "{context}");
     assert!(shape.contains(&(Some(name), "string")), "{context}");

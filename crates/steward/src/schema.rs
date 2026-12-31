@@ -128,12 +128,18 @@ fn sentence(difference: &Difference) -> String {
             };
             format!("role {} {now} a member of {}", quoted(member), quoted(role))
         }),
-        ("shared login", Change::Unexpected) => Some(format!(
-            "role {} can act as both `geekofio_gateway` and `geekofio_steward`",
-            quoted(object)
-        )),
+        ("shared login", Change::Unexpected) => {
+            let (login, other) = match object.strip_suffix(" as a role holder") {
+                Some(login) => (login, "geekofio_role_holder"),
+                None => (object.as_str(), "geekofio_steward"),
+            };
+            Some(format!(
+                "role {} can act as both `geekofio_gateway` and `{other}`",
+                quoted(login)
+            ))
+        }
         ("database", Change::Unexpected) => {
-            Some("this database is now owned by one of the three roles".to_owned())
+            Some("this database is now owned by one of the application's roles".to_owned())
         }
         ("outside view" | "outside materialized view" | "outside rule", Change::Unexpected) => kind
             .strip_prefix("outside ")
@@ -347,10 +353,16 @@ mod tests {
                 "role `both` can act as both `geekofio_gateway` and `geekofio_steward`",
             ),
             (
+                "shared login",
+                "both as a role holder",
+                Change::Unexpected,
+                "role `both` can act as both `geekofio_gateway` and `geekofio_role_holder`",
+            ),
+            (
                 "database",
                 "this database",
                 Change::Unexpected,
-                "this database is now owned by one of the three roles",
+                "this database is now owned by one of the application's roles",
             ),
             (
                 "look-alike",
