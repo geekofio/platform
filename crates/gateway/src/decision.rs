@@ -117,6 +117,11 @@ pub enum DenyReason {
     },
     /// The steward has stopped the system.
     Stopped,
+    /// The latest record of the charter in force does not name the policy files the gateway
+    /// decides by, or there is none, or it could not be read. `message` says which.
+    NoCharterInForce {
+        message: String,
+    },
     /// The lease could not be read, so it was taken as lapsed.
     LeaseUnreadable {
         message: String,

@@ -47,4 +47,5 @@ pub const ALL: &[ReasonCode] = listed!(
     ForeignSubordinate,
     EffectFailed,
     EffectUnknown,
+    NoCharterInForce,
 );
