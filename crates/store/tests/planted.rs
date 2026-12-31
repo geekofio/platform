@@ -178,6 +178,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_pilot(&gateway, &steward, &auditor).await;
     use_acting(&gateway).await;
     use_charter(&gateway, &steward, &auditor).await;
+    use_allowances(&pool, &gateway, &steward, &auditor).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -198,6 +199,8 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
         ("agent_retire_expired", "geekofio_gateway"),
         ("kept_text_delete", "geekofio_steward"),
         ("ledger_hold_return", "geekofio_gateway"),
+        ("month_roll", "geekofio_gateway"),
+        ("month_roll", "geekofio_steward"),
         ("steward_stop_state", "geekofio_gateway"),
         ("steward_stop_state", "geekofio_steward"),
     ]
@@ -669,4 +672,52 @@ async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
         !called(&pool).await,
         "a role holder's stop called a planted name"
     );
+}
+
+/// An allowance set, raised, read and rolled into a new month, and a reservation of an earlier
+/// month settled.
+async fn use_allowances(owner: &PgPool, gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    let (waged, hand) = (uid("waged"), uid("hand"));
+    let (waged_text, hand_text) = (agent::text("waged"), agent::text("hand"));
+    agents::create_root(steward, &waged, false, tomorrow())
+        .await
+        .unwrap();
+    ledger::set_cap(steward, micros(1_000_000)).await.unwrap();
+    ledger::set_allowance(steward, &waged_text, 100)
+        .await
+        .unwrap();
+    let expires = tomorrow() - Duration::from_secs(60);
+    agents::propose_subordinate(gateway, &waged, &hand, expires)
+        .await
+        .unwrap();
+    agents::activate(gateway, &hand).await.unwrap();
+    let mut open = transaction(gateway).await.unwrap();
+    ledger::delegate_in(&mut open, &waged_text, &hand_text, micros(40), "", None)
+        .await
+        .unwrap();
+    let total = ledger::raise_allowance_in(&mut open, &hand_text, micros(40)).await;
+    assert_eq!(total.unwrap(), 40);
+    open.commit().await.unwrap();
+    assert_eq!(ledger::allowance(gateway, &hand_text).await.unwrap(), 40);
+
+    let held = reservation::reserve(gateway, &hand_text, Token([9; 16]), micros(10))
+        .await
+        .unwrap();
+    backdate(owner, held.0, DAY * 40).await;
+    run(
+        owner,
+        "update geekofio.spending_total set rolled = '-infinity'",
+    )
+    .await;
+    ledger::roll_month(gateway).await.unwrap();
+    let charge = Charge {
+        micro_usd: 4,
+        model: None,
+        tokens: None,
+    };
+    reservation::settle(gateway, held, &charge).await.unwrap();
+    let free = ledger::balance(gateway, Account::Agent(&hand_text)).await;
+    assert_eq!(free.unwrap(), 40);
+    append(gateway).await;
+    assert_sound(auditor).await;
 }

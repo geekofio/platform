@@ -12,6 +12,10 @@ use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 use crate::action::ActionId;
 use crate::{Transaction, durable, time};
 
+mod allowance;
+
+pub use allowance::{allowance, raise_allowance_in, roll_month, set_allowance};
+
 /// Why a call failed. After `Database` a write may or may not have happened: repeat it under the
 /// same action, or read before a retry.
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +32,8 @@ pub enum LedgerError {
     CapExceeded,
     #[error("no spending cap is set")]
     NoCap,
+    #[error("the top-level allowances would pass the month's spending cap")]
+    AllowanceOverCap,
     #[error("the month being spent does not fit the database's clock")]
     Time,
     #[error("the ledger or the agent registry was held by another transaction")]
@@ -50,6 +56,7 @@ impl From<sqlx::Error> for LedgerError {
             Some("ledger_receiver_may_act") => Self::Inactive,
             Some("spending_cap_not_exceeded") => Self::CapExceeded,
             Some("spending_cap_set") => Self::NoCap,
+            Some("agent_allowance_within_cap") => Self::AllowanceOverCap,
             Some("spending_month_not_past") => Self::Time,
             Some("ledger_transaction_of_an_action") => Self::UnknownAction,
             // Another writer made the action's movement first. Run the transaction again.
@@ -194,8 +201,8 @@ pub enum Written {
     Before,
 }
 
-/// Moves the steward's money to a root agent that may act. The pool must hold the steward's
-/// role.
+/// Moves the steward's money to a root agent that may act, until the month ends or an allowance
+/// is set. The pool must hold the steward's role.
 ///
 /// Here and in [`delegate`], [`give_back`] and [`record_simulated_pay`], a repeat under one
 /// `action` moves the money once. Without one, every call moves it.

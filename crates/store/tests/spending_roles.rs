@@ -10,7 +10,8 @@ use geekofio_store::ledger::{self, LedgerError};
 use sqlx::PgPool;
 
 const TABLES: [&str; 2] = ["geekofio.spending_cap", "geekofio.spending_total"];
-const FUNCTIONS: [&str; 3] = [
+const FUNCTIONS: [&str; 4] = [
+    "geekofio.spending_cap_allowances",
     "geekofio.spending_cap_lock",
     "geekofio.spending_cap_apply",
     "geekofio.spending_enforce",
@@ -232,6 +233,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     assert_eq!(
         functions,
         [
+            "spending_cap_allowances",
             "spending_cap_apply",
             "spending_cap_lock",
             "spending_enforce"
@@ -250,6 +252,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
         triggers,
         [
             "spending_cap_apply",
+            "spending_cap_cover",
             "spending_cap_lock",
             "spending_enforce"
         ]

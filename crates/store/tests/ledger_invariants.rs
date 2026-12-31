@@ -172,6 +172,9 @@ async fn only_these_routes_exist(pool: PgPool) {
         ("return", "a", "root"),
         ("return", "b", "a"),
         ("return", "c", "root"),
+        // The owner's alone, at a month's end.
+        ("return", "root", "funding"),
+        ("return", "other", "funding"),
     ];
     for agent in AGENTS {
         routes.push(("cost", agent, "cost"));

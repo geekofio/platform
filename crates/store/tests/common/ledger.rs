@@ -229,3 +229,13 @@ pub async fn cap(books: &Books, amount: i64) {
 pub async fn spent(books: &Books) -> i64 {
     ledger::spending(&books.gateway).await.unwrap().spent_micros
 }
+
+/// Keeps balances across months, for tests about what else a new month does.
+pub async fn keep_balances(owner: &PgPool) {
+    ok(
+        owner,
+        "create or replace function geekofio.month_roll() returns void
+           language sql as 'select'",
+    )
+    .await;
+}

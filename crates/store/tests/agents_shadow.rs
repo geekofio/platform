@@ -79,6 +79,10 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     let path = vec!["search_path=pg_catalog, pg_temp".to_owned()];
     let expected = [
         "agent_activation_allowed",
+        "agent_allowance_apply",
+        "agent_allowance_authorise",
+        "agent_allowance_lock",
+        "agent_allowance_within_cap",
         "agent_authorise",
         "agent_is_final",
         "agent_kind_action_allowed",
@@ -101,6 +105,8 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     // Those that write what no role may run as the migrator.
     .map(|name| {
         let definer = [
+            "agent_allowance_apply",
+            "agent_allowance_within_cap",
             "agent_open_account",
             "agent_retire_expired",
             "agent_retirement_cascade",
@@ -127,6 +133,10 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     .await
     .unwrap();
     let mut expected: Vec<_> = TRIGGERS.to_vec();
+    for name in ["apply", "authorise", "is_final", "lock", "within_cap"] {
+        let trigger = format!("agent_allowance_{name}");
+        expected.push(("agent_allowance", trigger.leak()));
+    }
     expected.push(("ledger_account", "agent_ledger_account"));
     expected.push(("ledger_account", "agent_ledger_account_is_final"));
     expected.extend([

@@ -35,6 +35,7 @@ async fn january(pool: PgPool) -> Books {
     }
     cap(&books, 100).await;
     ok(&books.owner, CLOCK).await;
+    keep_balances(&books.owner).await;
     books
 }
 
