@@ -171,7 +171,7 @@ async fn a_subordinates_kind_is_within_its_parents(pool: PgPool) {
         .unwrap();
     let before = kinds_and_agents(&world).await;
 
-    // One action more than the parent's, and the parent's own list plus the one it lacks.
+    // Only the action the parent lacks, then the parent's list plus it.
     for wider in [kind("wider", &["readTask"]), any::kind()] {
         let outcome = world.call("top", create_of("new", wider.clone())).await;
         assert_eq!(denied(outcome), not_permitted("top"));

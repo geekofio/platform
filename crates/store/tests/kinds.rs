@@ -3,45 +3,20 @@
 #[path = "common/ledger.rs"]
 mod books;
 mod common;
+#[path = "common/kinds.rs"]
+mod named;
 
-use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use books::*;
-use common::approval::uid as named;
-use common::{DAY, migrate, session};
-use geekofio_gateway::cedar_policy::EntityUid;
+use common::DAY;
 use geekofio_store::kinds::{self, Kind, MAX_KIND_ACTIONS};
 use geekofio_store::{StoreError, agents, transaction};
+use named::{kind, registry, soon, uid};
 use sqlx::PgPool;
-
-async fn registry(pool: PgPool) -> Books {
-    migrate(&pool).await;
-    let gateway = session(&pool, AS_GATEWAY).await;
-    let steward = session(&pool, AS_STEWARD).await;
-    Books {
-        owner: pool,
-        gateway,
-        steward,
-    }
-}
-
-fn kind(name: &str, actions: &[&str]) -> Kind {
-    Kind::new(name, actions.iter().copied()).unwrap()
-}
-
-fn uid(name: &str) -> EntityUid {
-    named("Agent", name)
-}
 
 fn later() -> SystemTime {
     SystemTime::now() + DAY
-}
-
-/// The same for every subordinate, so that none outlives its parent.
-fn soon() -> SystemTime {
-    static SOON: OnceLock<SystemTime> = OnceLock::new();
-    *SOON.get_or_init(|| SystemTime::now() + DAY / 2)
 }
 
 async fn root(books: &Books, name: &str, kind: &Kind) {

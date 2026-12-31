@@ -3,38 +3,20 @@
 #[path = "common/ledger.rs"]
 mod books;
 mod common;
+#[path = "common/kinds.rs"]
+mod named;
 
-use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use books::*;
-use common::approval::{Action, answer, claim, context, file, intact, uid as named};
+use common::approval::{Action, answer, claim, context, file, intact, uid as typed};
 use common::{DAY, migrate, run, session};
-use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::approval::Claim;
 use geekofio_store::kinds::{self, Kind};
 use geekofio_store::{StoreError, agents};
+use named::{kind, registry, soon, uid};
 use serde_json::json;
 use sqlx::PgPool;
-
-async fn registry(pool: PgPool) -> Books {
-    migrate(&pool).await;
-    let gateway = session(&pool, AS_GATEWAY).await;
-    let steward = session(&pool, AS_STEWARD).await;
-    Books {
-        owner: pool,
-        gateway,
-        steward,
-    }
-}
-
-fn kind(name: &str, actions: &[&str]) -> Kind {
-    Kind::new(name, actions.iter().copied()).unwrap()
-}
-
-fn uid(name: &str) -> EntityUid {
-    named("Agent", name)
-}
 
 async fn root(books: &Books, name: &str, kind: &Kind) {
     let expires = SystemTime::now() + DAY;
@@ -44,10 +26,7 @@ async fn root(books: &Books, name: &str, kind: &Kind) {
 }
 
 async fn propose(books: &Books, parent: &str, name: &str, kind: &Kind) {
-    // The same for every subordinate, so that none outlives its parent.
-    static SOON: OnceLock<SystemTime> = OnceLock::new();
-    let soon = *SOON.get_or_init(|| SystemTime::now() + DAY / 2);
-    agents::propose_subordinate(&books.gateway, &uid(parent), &uid(name), soon, kind)
+    agents::propose_subordinate(&books.gateway, &uid(parent), &uid(name), soon(), kind)
         .await
         .unwrap();
 }
@@ -60,7 +39,7 @@ async fn approved(books: &Books, name: &str) -> bool {
 fn request(action: &str, shown: serde_json::Value) -> Action {
     Action {
         chain: vec![uid("boss")],
-        action: named("Action", action),
+        action: typed("Action", action),
         resource: uid("lead"),
         context: context(shown),
     }
