@@ -6,10 +6,10 @@ use std::time::SystemTime;
 use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
-use geekofio_store::approval::RequestId;
+use geekofio_store::approval::{self, RequestId};
 use geekofio_store::lease::LeaseState;
 use geekofio_store::stop::StopId;
-use geekofio_store::{StoreError, agents, lease};
+use geekofio_store::{StoreError, agents, lease, transaction};
 use sqlx::PgConnection;
 
 use crate::charter::Policies;
@@ -58,10 +58,47 @@ impl Gateway {
             }
             Err(error) => Err(StoreError::from(error).to_string()),
         };
-        let message = match current {
-            Ok(holds) => return Ok(Ok(holds)),
-            Err(message) => message,
-        };
+        match current {
+            Ok(holds) => Ok(Ok(holds)),
+            Err(message) => self
+                .overtaken(logged, claim, allowed, doomed, message)
+                .await
+                .map(Err),
+        }
+    }
+
+    /// Files the steward's request for a held call, unless something the last look reads no
+    /// longer holds in the transaction that files it. Then nothing is filed and why comes back.
+    pub(crate) async fn file_held(
+        &self,
+        agent: &EntityUid,
+        call: &Call,
+        logged: &Logged,
+    ) -> Result<Result<RequestId, String>, StoreError> {
+        let mut transaction = transaction(&self.pool).await?;
+        let proposal = logged.proposal();
+        let wait = self.config.approval_wait;
+        let id = approval::request_in(&mut transaction, &proposal, wait).await?;
+        let subordinate = Subordinate::of(call, &logged.resource);
+        let stop = logged.stop();
+        if let Err(message) =
+            current(&mut transaction, &self.policies, agent, subordinate, stop).await
+        {
+            return Ok(Err(message));
+        }
+        transaction.commit().await?;
+        Ok(Ok(id))
+    }
+
+    /// Logs that the call was overtaken, retires the `doomed` subordinate and gives the reason.
+    pub(crate) async fn overtaken(
+        &self,
+        logged: &Logged,
+        claim: Option<RequestId>,
+        allowed: Option<&Entry>,
+        doomed: Option<&EntityUid>,
+        message: String,
+    ) -> Result<DenyReason, ServiceError> {
         let reason = DenyReason::Overtaken { message };
         let decision = Decision::Deny(reason.clone());
         if let Err(error) = self.append(logged, claim, allowed, &decision).await {
@@ -70,7 +107,7 @@ impl Gateway {
             return Err(error);
         }
         self.withdraw(doomed).await?;
-        Ok(Err(reason))
+        Ok(reason)
     }
 }
 

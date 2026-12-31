@@ -16,6 +16,8 @@ use sqlx::PgPool;
 
 const BIG: i64 = THRESHOLD + 1;
 const NONE: &str = "none is recorded";
+const UNTRUSTED: &str = "the record could not be read: \
+                         the record of the charter in force cannot be trusted";
 
 fn hex(bytes: [u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -361,10 +363,12 @@ async fn a_tampered_row_that_still_names_the_right_files_refuses(pool: PgPool) {
     allowed(world.call("lead", read_task()).await);
     world.sql(TAMPER).await;
 
-    let case = "the record could not be read: \
-                the record of the charter in force cannot be trusted";
     let reason = denied(world.call("lead", read_task()).await);
-    assert_eq!(reason, no_charter(case), "an untrusted row is not a record");
+    assert_eq!(
+        reason,
+        no_charter(UNTRUSTED),
+        "an untrusted row is not a record"
+    );
 
     world.sql(MEND).await;
     allowed(world.call("lead", read_task()).await);
@@ -373,7 +377,7 @@ async fn a_tampered_row_that_still_names_the_right_files_refuses(pool: PgPool) {
 
 /// The log writer reads each record it has not logged, so here the refusal cannot be written.
 #[sqlx::test(migrations = false)]
-async fn a_row_tampered_before_it_is_logged_permits_nothing(pool: PgPool) {
+async fn an_untrusted_row_not_yet_logged_blocks_the_log_and_so_the_call(pool: PgPool) {
     let world = World::new(pool).await;
     world.sql(TAMPER).await;
 
@@ -391,7 +395,7 @@ async fn a_row_tampered_before_it_is_logged_permits_nothing(pool: PgPool) {
 
 /// The log writer needs the same columns, so here the refusal cannot be written either.
 #[sqlx::test(migrations = false)]
-async fn a_record_the_gateway_may_not_read_permits_nothing(pool: PgPool) {
+async fn a_record_the_gateway_may_not_select_blocks_the_log_and_so_the_call(pool: PgPool) {
     let world = World::new(pool).await;
     let column = "(policies_sha256) on geekofio.charter_in_force";
     world
@@ -413,7 +417,7 @@ async fn a_record_the_gateway_may_not_read_permits_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn with_no_charter_and_no_log_a_call_is_still_refused(pool: PgPool) {
+async fn a_log_the_gateway_may_not_write_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;
     world.sql(FORGET).await;
     world
@@ -428,6 +432,112 @@ async fn with_no_charter_and_no_log_a_call_is_still_refused(pool: PgPool) {
     world.record(PolicyFiles::CARRIED).await;
     let outcome = world.gateway.call(&uid("lead"), read_task()).await;
     assert!(matches!(outcome, Ok(Outcome::Permitted(_))), "{outcome:?}");
+}
+
+/// The record is matching and logged at the decision, and `change` lands before the last look.
+async fn spoiled_before_the_last_look(world: &World, change: &str, case: &str) {
+    allowed(world.call("lead", read_task()).await);
+    let outcome = call_around(world, "lead", read_task(), world.sql(change)).await;
+    assert_eq!(denied(outcome.unwrap()), overtaken_by(case), "no permit");
+    world.tally(2).await;
+    let log = world.log().await;
+    let [.., allow, last] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert_eq!(allow.outcome, "allow");
+    assert!(cancels(last, allow), "{last:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_tampered_after_the_decision_cancels_the_allow(pool: PgPool) {
+    let world = World::new(pool).await;
+    spoiled_before_the_last_look(&world, TAMPER, UNTRUSTED).await;
+
+    world.sql(MEND).await;
+    allowed(world.call("lead", read_task()).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_record_removed_after_the_decision_cancels_the_allow(pool: PgPool) {
+    let world = World::new(pool).await;
+    spoiled_before_the_last_look(&world, FORGET, NONE).await;
+
+    world.record(PolicyFiles::CARRIED).await;
+    allowed(world.call("lead", read_task()).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_record_changed_before_a_held_call_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    // Holds the filing back, after the look that comes ahead of it.
+    let table = world.hold_table("approval_request", "exclusive").await;
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, create("new", BIG)), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        world.record_hash(one_byte_off()).await;
+        table.commit().await.unwrap();
+    });
+
+    let case = differs(one_byte_off(), own());
+    assert_eq!(denied(outcome.unwrap()), overtaken_by(&case), "not held");
+    world.tally(2).await;
+    let log = world.log().await;
+    let [.., filed, last] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert_eq!(filed.outcome, "needs_approval");
+    assert!(cancels(last, filed), "{last:?}");
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+    assert_never_starts(&world, "new").await;
+
+    world.record(PolicyFiles::CARRIED).await;
+    held(world.call("lead", create("other", BIG)).await);
+    world.finish().await;
+}
+
+/// Holds `act` at its write to `table`, past its first entry in the log, and records another
+/// release there.
+async fn act_held_at(world: &World, table: &str, budget: i64) -> geekofio_service::Acted {
+    world
+        .sql(format!(
+            "create function public.pause() returns trigger language plpgsql
+                 security definer as $$
+                 begin perform pg_advisory_xact_lock(42); return new; end $$;
+             create trigger pause before insert on geekofio.{table}
+                 for each row execute function public.pause()"
+        ))
+        .await;
+    let pause = world
+        .hold("select pg_advisory_xact_lock(42)".to_owned())
+        .await;
+    let (acted, ()) = tokio::join!(act(world, "lead", "new", create("new", budget)), async {
+        world.until_waiting(1, &format!("geekofio.{table}")).await;
+        world.record_hash(one_byte_off()).await;
+        pause.commit().await.unwrap();
+    });
+    world.sql("drop function public.pause() cascade").await;
+    acted
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_record_is_read_after_the_last_write_of_an_effect(pool: PgPool) {
+    let world = World::new(pool).await;
+
+    let acted = act_held_at(&world, "action_end", 1).await;
+    assert_eq!(refusal(acted), ReasonCode::Overtaken, "not carried out");
+    assert!(!active(&world, "new").await);
+    assert_eq!(movements(&world).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_record_is_read_after_the_last_write_of_a_filing(pool: PgPool) {
+    let world = World::new(pool).await;
+
+    let acted = act_held_at(&world, "action_held", BIG).await;
+    assert_eq!(refusal(acted), ReasonCode::Overtaken, "not held");
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
 }
 
 #[sqlx::test(migrations = false)]

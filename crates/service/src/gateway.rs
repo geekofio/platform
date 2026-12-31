@@ -70,13 +70,15 @@ impl Gateway {
     /// - an `allow` entry with no permit
     /// - a refused proposal not yet retired
     ///
-    /// A stop that commits after the last look can have the database refuse the filing. That
-    /// returns [`ServiceError::Approval`] of [`StoreError::Stopped`], after an `overtaken` entry
-    /// that cancels the `needs_approval` one, unless the log cannot take it. A stop that commits
-    /// while the request is being filed leaves it [`Outcome::Held`] and already ended.
+    /// A held call gets its last look in the transaction that files its request, so that one
+    /// refused there is never filed. A stop that commits before the filing has the database
+    /// refuse it. That returns [`ServiceError::Approval`] of [`StoreError::Stopped`], after an
+    /// `overtaken` entry that cancels the `needs_approval` one, unless the log cannot take it.
+    /// A stop that commits between the last look and the filing's commit leaves the call
+    /// [`Outcome::Held`] and already ended.
     ///
-    /// An `allow` also stays uncancelled when the `overtaken` entry cannot be written. The
-    /// log then says more was permitted than was, never less.
+    /// An `allow` or a `needs_approval` also stays uncancelled when the `overtaken` entry cannot
+    /// be written. The log then says more was permitted or filed than was, never less.
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
         let logged = self.decide(agent, &call, Stage::Call).await?;
         let registered = logged.registered.as_ref();
@@ -101,9 +103,13 @@ impl Gateway {
                 {
                     return Ok(refused(reason));
                 }
-                let proposal = logged.proposal();
-                match approval::request(&self.pool, &proposal, self.config.approval_wait).await {
-                    Ok(id) => Ok(Outcome::Held(id)),
+                match self.file_held(agent, &call, &logged).await {
+                    Ok(Ok(id)) => Ok(Outcome::Held(id)),
+                    Ok(Err(message)) => {
+                        let cancels = Some(&logged.entry);
+                        let overtaken = self.overtaken(&logged, None, cancels, registered, message);
+                        overtaken.await.map(refused)
+                    }
                     Err(error) => {
                         // The filing error is the one to report.
                         if matches!(error, StoreError::Stopped) {
