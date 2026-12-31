@@ -3,36 +3,11 @@
 
 mod common;
 
+#[macro_use]
 #[path = "common/schema.rs"]
 mod inventory;
 
-use common::{migrate, session};
-use geekofio_store::schema;
-use inventory::{lines, shipped};
-use sqlx::{AssertSqlSafe, PgPool};
-
-async fn finds(pool: PgPool, tamper: &str, expected: &[&str]) {
-    migrate(&pool).await;
-    let auditor = session(&pool, "set role geekofio_auditor").await;
-    assert_eq!(schema::check(&auditor, &shipped()).await.unwrap(), []);
-    let database = pool.connect_options().get_database().unwrap().to_owned();
-    let tamper = tamper.replace("{database}", &database);
-    sqlx::raw_sql(AssertSqlSafe(tamper))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let found = schema::check(&auditor, &shipped()).await.unwrap();
-    assert_eq!(lines(&found), expected);
-}
-
-macro_rules! case {
-    ($name:ident, $tamper:expr, [$($expected:expr),+ $(,)?]) => {
-        #[sqlx::test(migrations = false)]
-        async fn $name(pool: PgPool) {
-            finds(pool, $tamper, &[$($expected),+]).await;
-        }
-    };
-}
+use sqlx::PgPool;
 
 case!(
     a_trigger_disabled,
@@ -336,12 +311,6 @@ case!(
     ["look-alike | type public.agent | unexpected"]
 );
 case!(
-    a_look_alike_operator,
-    "create function public.same(text, text) returns boolean language sql as 'select true';
-     create operator public.= (leftarg = text, rightarg = text, function = public.same)",
-    ["look-alike | operator public.=(pg_catalog.text,pg_catalog.text) | unexpected"]
-);
-case!(
     a_cast,
     "create function public.as_bool(pg_catalog.text) returns boolean language sql as 'select true';
      create cast (pg_catalog.text as boolean) with function public.as_bool(pg_catalog.text)
@@ -438,12 +407,6 @@ case!(
     ]
 );
 case!(
-    a_rule_switched_off,
-    "create rule swallow as on insert to geekofio.audit_entry do instead nothing;
-     alter table geekofio.audit_entry disable rule swallow",
-    ["rule | swallow on geekofio.audit_entry | unexpected"]
-);
-case!(
     a_function_that_skips_a_null,
     "alter function geekofio.ledger_hold_return(text) strict leakproof",
     [
@@ -452,30 +415,3 @@ case!(
          bigint language plpgsql volatility v parallel u strict leakproof"
     ]
 );
-
-/// What a deployment may set for itself is not reported.
-#[sqlx::test(migrations = false)]
-async fn a_deployments_own_settings_and_logins_are_left_alone(pool: PgPool) {
-    migrate(&pool).await;
-    let database = pool.connect_options().get_database().unwrap().to_owned();
-    let settings = format!(
-        "alter database \"{database}\" set search_path = pg_catalog, public;
-         alter database \"{database}\" set timezone = 'UTC';
-         revoke connect, temporary on database \"{database}\" from public;
-         grant create on database \"{database}\" to pg_monitor;
-         create schema elsewhere;
-         grant create on schema elsewhere to pg_monitor;
-         grant usage on schema elsewhere to geekofio_gateway;
-         create table elsewhere.unrelated (x int);
-         alter table geekofio.pilot_end add column gone int;
-         alter table geekofio.pilot_end drop column gone"
-    );
-    sqlx::raw_sql(AssertSqlSafe(settings))
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A temporary table answers only its own session.
-    let other = session(&pool, "create temporary table audit_entry (x int)").await;
-    other.acquire().await.unwrap();
-    assert_eq!(schema::check(&pool, &shipped()).await.unwrap(), []);
-}

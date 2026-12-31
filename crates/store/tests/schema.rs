@@ -59,11 +59,15 @@ async fn a_look_alike_on_the_readers_path_does_not_answer_for_the_catalogs(pool:
     run(
         &pool,
         "create function public.pg_get_triggerdef(oid) returns text language sql as
-           $$ select 'forged'::text $$;
+           $$ select 'forged'::text $$",
+    )
+    .await;
+    let reader = session(
+        &pool,
+        "set search_path = pg_temp, public, pg_catalog;
          create temporary table pg_trigger (tgrelid oid)",
     )
     .await;
-    let reader = session(&pool, "set search_path = public, pg_catalog").await;
     let found = schema::inventory(&reader).await.unwrap();
     assert!(!found.text().contains("forged"));
     assert!(found.items.iter().any(|item| item.kind == "trigger"));

@@ -89,6 +89,14 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
             ],
         ),
         (
+            "create role schema_other nologin;
+             alter role schema_other set search_path = public, pg_catalog"
+                .to_owned(),
+            vec![
+                "setting | search_path for schema_other in every database | unexpected".to_owned(),
+            ],
+        ),
+        (
             "grant set on parameter session_replication_role to public".to_owned(),
             vec![
                 "grant | SET on parameter session_replication_role to PUBLIC | unexpected"

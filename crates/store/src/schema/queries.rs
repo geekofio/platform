@@ -1,8 +1,10 @@
 //! Each query returns `kind, object, property, value`. `$1` is the role that ran the migrations,
 //! written `(migrator)` so that its name, which each deployment picks, is not compared.
 
+mod around;
 mod look_alikes;
 
+use around::WAYS_AROUND;
 use look_alikes::LOOK_ALIKES;
 
 /// The owner of the migration record, unless that is one of the three roles.
@@ -309,7 +311,7 @@ const GRANTS: &str = "
           from functions f
           join pg_catalog.pg_proc p on p.oid operator(pg_catalog.=) f.oid
          union all
-        -- Only what the three roles hold: who else may connect is the deployment's choice.
+        -- Only CREATE: who may connect is the deployment's choice.
         select 'this database', d.datacl, d.datdba, true
           from this t
           join pg_catalog.pg_database d on d.oid operator(pg_catalog.=) t.oid
@@ -323,15 +325,17 @@ const GRANTS: &str = "
          cross join lateral pg_catalog.aclexplode(h.acl) x
          where (h.owner is null or x.grantee operator(pg_catalog.<>) h.owner)
            and (not h.only_ours
-                or x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
-                   and h.target operator(pg_catalog.<>) 'this database'
-                or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee))
+                or (x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
+                    or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee))
+                   and (h.target operator(pg_catalog.<>) 'this database'
+                        or x.privilege_type operator(pg_catalog.=) 'CREATE'))
          union all
         -- Whoever can create in a schema can plant a look-alike there.
         select pg_catalog.concat('schema ', e.name), x.privilege_type, x.grantee, x.is_grantable
           from elsewhere e
           join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) e.oid
-         cross join lateral pg_catalog.aclexplode(n.nspacl) x
+         cross join lateral pg_catalog.aclexplode(
+                   coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) x
          where x.privilege_type operator(pg_catalog.=) 'CREATE'
            and (x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
                 or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee))
@@ -358,6 +362,11 @@ const DEFAULT_PRIVILEGES: &str = "
       left join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) d.defaclnamespace
      cross join lateral pg_catalog.aclexplode(d.defaclacl) x
       join named a on a.oid operator(pg_catalog.=) x.grantee
+     -- What a deployment hands its own roles in its own schemas is left to it.
+     where d.defaclnamespace operator(pg_catalog.=) 0::pg_catalog.oid
+        or exists (select from ours o where o.oid operator(pg_catalog.=) d.defaclnamespace)
+        or x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
+        or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee)
 ";
 
 const ROLES: &str = "
@@ -450,7 +459,7 @@ const EVENT_TRIGGERS: &str = "
      ) v (property, value)
 ";
 
-pub(super) const ALL: [&str; 21] = [
+pub(super) const ALL: [&str; 22] = [
     SCHEMAS,
     RELATIONS,
     COLUMNS,
@@ -472,6 +481,7 @@ pub(super) const ALL: [&str; 21] = [
     STORED_SETTINGS,
     EVENT_TRIGGERS,
     LOOK_ALIKES,
+    WAYS_AROUND,
 ];
 
 pub(super) fn whole(query: &str) -> String {
