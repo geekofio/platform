@@ -108,7 +108,8 @@
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
         "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
         "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry.",
-        "The gateway refuses every call unless the latest record names the policy files it decides by, and refuses when none is recorded or the record cannot be read."
+        "The gateway refuses every new decision unless the latest record names the policy files it decides by, and refuses when none is recorded or the record cannot be read.",
+        "Asking again under a key whose action has ended gives the recorded answer, and under a key held for a pending request gives the hold, without that comparison and with no effect."
       ],
       "cases": [
         {
