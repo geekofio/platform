@@ -97,7 +97,7 @@ async fn a_retired_agent_or_ancestor_is_refused(pool: PgPool) {
     assert_refused(&world, "worker", gone, &THREE).await;
 
     allowed(world.call("lead", read_task()).await);
-    agents::retire(&world.books, &uid("boss")).await.unwrap();
+    agents::retire(&world.steward, &uid("boss")).await.unwrap();
     let agent = text("boss");
     let gone = DenyReason::RetiredAgent { agent };
     assert_refused(&world, "lead", gone, &["boss", "lead"]).await;

@@ -146,8 +146,12 @@ async fn a_proposal_that_cannot_be_retired_is_reported(pool: PgPool) {
 async fn an_unreadable_registry_is_a_logged_refusal(pool: PgPool) {
     let world = World::new(pool).await;
     allowed(world.call("worker", read_task()).await);
+    // The log still reads the id and uid, to name what was retired.
     world
-        .sql("revoke select on geekofio.agent from geekofio_gateway")
+        .sql(
+            "revoke select on geekofio.agent from geekofio_gateway;
+             grant select (id, uid) on geekofio.agent to geekofio_gateway",
+        )
         .await;
     let reason = denied(world.call("worker", read_task()).await);
     assert!(

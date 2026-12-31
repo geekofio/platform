@@ -141,7 +141,12 @@ const RETIRE: &str = "
     select a.id from geekofio.agent a where a.uid operator(pg_catalog.=) $1
 ";
 
-// Times travel as microseconds since 1970.
+const RETIRE_EXPIRED: &str = "
+    select geekofio.agent_retire_expired()
+";
+
+// Times travel as microseconds since 1970. An agent retired because it expired reads as
+// expired.
 const LINE: &str = "
     with recursive clock as materialized (select pg_catalog.clock_timestamp() as now),
     line as (
@@ -163,8 +168,12 @@ const LINE: &str = "
                 where v.agent_id operator(pg_catalog.=) l.id) as activated,
            exists (
                select from geekofio.agent_retirement r
-                where r.agent_id operator(pg_catalog.=) l.id) as retired,
-           l.expires_at operator(pg_catalog.>) c.now as unexpired,
+                where r.agent_id operator(pg_catalog.=) l.id
+                  and r.reason operator(pg_catalog.<>) 'expired') as retired,
+           l.expires_at operator(pg_catalog.>) c.now and not exists (
+               select from geekofio.agent_retirement r
+                where r.agent_id operator(pg_catalog.=) l.id
+                  and r.reason operator(pg_catalog.=) 'expired') as unexpired,
            (pg_catalog.extract('epoch', l.expires_at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as expires,
            (pg_catalog.extract('epoch', c.now)
@@ -253,10 +262,25 @@ pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError
     written(write(pool, insert).await, agent, agent)
 }
 
-/// Retires an agent for good, and with it every agent below.
+/// Retires an agent for good, and with it every agent below, and returns up the tree what they
+/// have free. The pool must hold the steward's role for a root agent, and the gateway's for any
+/// other.
 pub async fn retire(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
     let insert = sqlx::query(RETIRE).bind(name(agent)?);
     written(write(pool, insert).await, agent, agent)
+}
+
+/// Retires every agent past its expiry, as [`retire`] does. The pool must hold the gateway's
+/// role.
+pub async fn retire_expired(pool: &PgPool) -> Result<(), StoreError> {
+    let sweep = sqlx::query(RETIRE_EXPIRED);
+    write(pool, sweep).await.map(drop).map_err(|error| {
+        if durable::timed_out(&error) {
+            StoreError::AgentBusy
+        } else {
+            StoreError::Database(error)
+        }
+    })
 }
 
 /// [`activate`] inside `transaction`.
@@ -268,10 +292,6 @@ pub async fn activate_in(
 }
 
 /// [`retire`] inside `transaction`.
-///
-/// To return the agent's money too, retire first and then
-/// [`give_back_in`](crate::ledger::give_back_in). The other order can deadlock with an
-/// activation and delegation.
 pub async fn retire_in(transaction: &mut Transaction, agent: &EntityUid) -> Result<(), StoreError> {
     write_in(transaction, RETIRE, agent).await
 }

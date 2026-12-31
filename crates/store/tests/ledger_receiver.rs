@@ -160,15 +160,16 @@ async fn an_agent_that_may_not_act_is_given_nothing(pool: PgPool) {
     // Retired itself, and below a retired one.
     assert_inactive(delegate(&books, "boss", "lead", micros(1)).await);
     assert_inactive(delegate(&books, "lead", "worker", micros(1)).await);
-    ok(&books.gateway, retirement("other")).await;
+    ok(&books.steward, retirement("other")).await;
     assert_inactive(fund(&books, "other").await);
     assert_inactive(delegate(&books, "other", "stranger", micros(1)).await);
 
     fund(&books, "boss").await.unwrap();
     delegate(&books, "boss", "peer", micros(1)).await.unwrap();
-    assert_eq!(holds(&books, "lead").await, 29);
-    assert_eq!(holds(&books, "worker").await, 30);
-    assert_eq!(holds(&books, "other").await, 100);
+    // What the retired had is back above them.
+    assert_eq!(holds(&books, "lead").await, 0);
+    assert_eq!(holds(&books, "worker").await, 0);
+    assert_eq!(holds(&books, "other").await, 0);
     assert_balanced(&books.owner).await;
 }
 
@@ -216,7 +217,8 @@ async fn a_line_that_is_broken_gives_nothing(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn money_still_comes_back_and_costs_are_still_recorded(pool: PgPool) {
     let books = moneyed(pool).await;
-    ok(&books.gateway, retirement("lead")).await;
+    // Expired and not yet swept, so it still holds its money.
+    expire(&books.owner, "lead").await;
     let gateway = &books.gateway;
     let (boss, lead, worker) = (text("boss"), text("lead"), text("worker"));
 
@@ -226,7 +228,7 @@ async fn money_still_comes_back_and_costs_are_still_recorded(pool: PgPool) {
     ledger::record_simulated_pay(gateway, &worker, micros(5), "", None)
         .await
         .unwrap();
-    // Into a retired agent, which is the only way up for what is below it.
+    // Into an agent that may not act, which is the only way up for what is below it.
     ledger::give_back(gateway, &worker, &lead, micros(20), "", None)
         .await
         .unwrap();
@@ -248,7 +250,7 @@ async fn raw_inserts_and_replica_sessions_are_asked_too(pool: PgPool) {
     let fund = |to: &str| give("fund", "funding", &text(to));
     let down = give("delegate", &text("boss"), &text("lead"));
 
-    ok(&books.gateway, retirement("other")).await;
+    ok(&books.steward, retirement("other")).await;
     for owner in [&books.owner, &replica] {
         refused(owner, down.clone(), CHECK_VIOLATION, Some(MAY_ACT)).await;
         refused(owner, fund("other"), CHECK_VIOLATION, Some(MAY_ACT)).await;
@@ -286,7 +288,7 @@ async fn money_is_given_at_read_committed_only(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_funding_that_meets_a_retirement_is_busy_until_the_retirement_ends(pool: PgPool) {
+async fn a_funding_that_meets_a_retirement_waits_for_it_to_end(pool: PgPool) {
     let books = moneyed(pool).await;
     let owner = &books.owner;
     let second = session(owner, "reset role").await;
@@ -299,25 +301,36 @@ async fn a_funding_that_meets_a_retirement_is_busy_until_the_retirement_ends(poo
         };
         for commits in [false, true] {
             // Holds the registry's lock until it ends.
-            let mut retiring = books.gateway.begin().await.unwrap();
+            let role = match retired {
+                "other" => &books.steward,
+                _ => &books.gateway,
+            };
+            let mut retiring = role.begin().await.unwrap();
             sqlx::raw_sql(AssertSqlSafe(retirement(retired)))
                 .execute(&mut *retiring)
                 .await
                 .unwrap();
 
-            assert_busy(at_once(funding()).await);
+            // The retirement holds the accounts its money moves through.
+            let end = async {
+                until_blocked(owner).await;
+                if commits {
+                    retiring.commit().await.unwrap();
+                } else {
+                    retiring.rollback().await.unwrap();
+                }
+            };
+            let (funded, ()) = tokio::join!(funding(), end);
 
             if commits {
-                retiring.commit().await.unwrap();
-                assert_inactive(funding().await);
+                assert_inactive(funded);
             } else {
-                retiring.rollback().await.unwrap();
-                funding().await.unwrap();
+                funded.unwrap();
             }
         }
     }
-    assert_eq!(holds(&books, "other").await, 101);
-    assert_eq!(holds(&books, "worker").await, 31);
+    assert_eq!(holds(&books, "other").await, 0);
+    assert_eq!(holds(&books, "worker").await, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -358,17 +371,18 @@ async fn a_retirement_that_waits_on_a_funding_leaves_it_made(pool: PgPool) {
     .execute(&mut *funding)
     .await
     .unwrap();
-    let gateway = pool_of(owner, AS_GATEWAY, 1).await;
     let other = uid("other");
     let commit = async {
         until_blocked(owner).await;
         funding.commit().await.unwrap();
     };
 
-    let (retired, ()) = tokio::join!(agents::retire(&gateway, &other), commit);
+    let steward = pool_of(owner, AS_STEWARD, 1).await;
+    let (retired, ()) = tokio::join!(agents::retire(&steward, &other), commit);
 
     retired.unwrap();
-    assert_eq!(holds(&books, "other").await, 101);
+    // The retirement took back what the funding gave.
+    assert_eq!(holds(&books, "other").await, 0);
     assert_inactive(fund(&books, "other").await);
 }
 
@@ -492,13 +506,14 @@ async fn a_registry_held_throughout_is_tried_four_times_and_no_more(pool: PgPool
 async fn any_other_refusal_is_not_tried_again(pool: PgPool) {
     let books = moneyed(pool).await;
     count_tries(&books.owner).await;
-    ok(&books.gateway, retirement("other")).await;
+    ok(&books.steward, retirement("other")).await;
+    let before = tries(&books.owner).await;
 
     assert_inactive(fund(&books, "other").await);
     assert_overdraws(delegate(&books, "boss", "lead", micros(1000)).await);
 
     // Had either been made again, the second try would have been counted.
-    assert_eq!(tries(&books.owner).await, 2);
+    assert_eq!(tries(&books.owner).await - before, 2);
 }
 
 #[sqlx::test(migrations = false)]
@@ -617,15 +632,26 @@ async fn a_delegation_waiting_for_a_row_does_not_keep_a_retirement_waiting(pool:
     let spender = pool_of(owner, AS_GATEWAY, 1).await;
     let (boss, lead) = (text("boss"), text("lead"));
     let retired = uid("lead");
+    let release = async {
+        // The delegation and then the retirement, each waiting for a lock.
+        let waiting = "select pg_catalog.count(*) from pg_catalog.pg_stat_activity
+                        where datname = current_database() and wait_event_type = 'Lock'";
+        for _ in 0..1000 {
+            let count: i64 = sqlx::query_scalar(waiting).fetch_one(owner).await.unwrap();
+            if count == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        holder.commit().await.unwrap();
+    };
     let retire = async {
         until_blocked(owner).await;
-        let result = agents::retire(&books.gateway, &retired).await;
-        holder.commit().await.unwrap();
-        result
+        agents::retire(&books.gateway, &retired).await
     };
 
     let down = ledger::delegate(&spender, &boss, &lead, micros(1), "", None);
-    let (down, retirement) = tokio::join!(down, retire);
+    let (down, retirement, ()) = tokio::join!(down, retire, release);
 
     retirement.unwrap();
     assert_inactive(down);

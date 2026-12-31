@@ -464,6 +464,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             ("model_settlement_allowed", true),
             ("model_settlement_charge", false),
             ("model_settlement_release", true),
+            ("model_settlement_return", true),
             ("settlement_asks", false),
         ]
         .map(|(name, definer)| (name.to_owned(), definer, path.clone(), 0))
@@ -493,6 +494,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             "model_settlement_apply",
             "model_settlement_charge",
             "model_settlement_is_final",
+            "model_settlement_return",
             "settlement_asks",
         ]
         .map(|name| (name.to_owned(), "A".to_owned()))

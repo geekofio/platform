@@ -139,7 +139,8 @@ async fn the_tree_shows_who_may_act(pool: PgPool) {
             agents::activate(&gateway, &uid(name)).await.unwrap();
         }
     }
-    agents::retire(&gateway, &uid("gone")).await.unwrap();
+    let steward = session(&pool, AS_STEWARD).await;
+    agents::retire(&steward, &uid("gone")).await.unwrap();
     run(
         &pool,
         "alter table geekofio.agent disable trigger agent_is_final;
@@ -257,7 +258,8 @@ async fn only_an_active_root_with_an_account_is_funded(pool: PgPool) {
     )
     .await
     .unwrap();
-    agents::retire(&gateway, &uid("gone")).await.unwrap();
+    let steward = session(&pool, AS_STEWARD).await;
+    agents::retire(&steward, &uid("gone")).await.unwrap();
     let before = rows(&pool).await;
     refused(&pool, &fund("lead"), "not a root agent").await;
     refused(&pool, &fund("gone"), "is retired").await;

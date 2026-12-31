@@ -133,6 +133,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
             grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
+            grant("geekofio_gateway", "EXECUTE", "agent_retire_expired()"),
             grant("geekofio_gateway", "EXECUTE", "ledger_hold_return()"),
             grant("geekofio_gateway", "INSERT", "action.caller"),
             grant("geekofio_gateway", "INSERT", "action.key"),
@@ -332,6 +333,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "INSERT",
                 "agent_kind_retirement.kind_id"
             ),
+            grant("geekofio_steward", "INSERT", "agent_retirement.agent_id"),
             grant("geekofio_steward", "INSERT", "approval_decision.approved"),
             grant("geekofio_steward", "INSERT", "approval_decision.digest"),
             grant("geekofio_steward", "INSERT", "approval_decision.request_id"),

@@ -336,8 +336,7 @@ pub async fn delegate_in(
 /// [`give_back`] inside `transaction`.
 ///
 /// It holds both accounts until the commit, so write to the agent registry before it, never
-/// after. A retirement that follows it can deadlock with an activation and delegation: call
-/// [`retire_in`](crate::agents::retire_in) first.
+/// after. A retirement that follows it can deadlock with an activation and delegation.
 pub async fn give_back_in(
     transaction: &mut Transaction,
     child: &str,

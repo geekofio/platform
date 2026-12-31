@@ -91,7 +91,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 46] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 48] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -209,6 +209,9 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 46] {
         "charter_in_force",
         "agent_retirement",
         "agent_kind_retirement",
+        // Two of these are the retired agents'.
+        "audit_entry",
+        "audit_entry",
         "audit_entry",
         "audit_entry",
         "audit_entry",
@@ -230,7 +233,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 46] {
 
 /// The writes one caller's transaction can hold, after `write_everything`, and the tables they
 /// insert into.
-async fn write_together(pool: &PgPool) -> [&'static str; 17] {
+async fn write_together(pool: &PgPool) -> [&'static str; 18] {
     let (boss, held, expires) = (uid("boss"), uid("held"), tomorrow());
     agents::propose_subordinate(pool, &boss, &held, expires - Duration::from_secs(60))
         .await
@@ -285,6 +288,8 @@ async fn write_together(pool: &PgPool) -> [&'static str; 17] {
         "ledger_transaction",
         "ledger_transaction",
         "approval_request",
+        // The retired agent's entry and then the one asked for.
+        "audit_entry",
         "audit_entry",
         "kept_text",
         "agent_kind",

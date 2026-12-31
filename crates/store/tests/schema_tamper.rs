@@ -166,6 +166,7 @@ case!(
     "alter table geekofio.agent_retirement disable trigger all;
      alter table geekofio.agent_retirement
        enable always trigger agent_retirement_allowed,
+       enable always trigger agent_retirement_cascade,
        enable always trigger agent_serialise,
        enable always trigger agent_is_final",
     [

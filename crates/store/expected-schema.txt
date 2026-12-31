@@ -35,6 +35,7 @@ column	geekofio.agent_kind_approval.request_id	definition	bigint
 column	geekofio.agent_kind_retirement.kind_id	definition	bigint not null
 column	geekofio.agent_kind_retirement.retired_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.agent_retirement.agent_id	definition	bigint not null
+column	geekofio.agent_retirement.reason	definition	text not null
 column	geekofio.agent_retirement.retired_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.approval_decision.approved	definition	boolean not null
 column	geekofio.approval_decision.decided_at	definition	timestamp with time zone not null default now()
@@ -237,6 +238,8 @@ constraint	agent_pkey on geekofio.agent	definition	PRIMARY KEY (id)
 constraint	agent_retirement_agent_id_not_null on geekofio.agent_retirement	definition	NOT NULL agent_id
 constraint	agent_retirement_of_an_agent on geekofio.agent_retirement	definition	FOREIGN KEY (agent_id) REFERENCES geekofio.agent(id)
 constraint	agent_retirement_once on geekofio.agent_retirement	definition	PRIMARY KEY (agent_id)
+constraint	agent_retirement_reason on geekofio.agent_retirement	definition	CHECK ((reason = ANY (ARRAY['parent'::text, 'lease_holder'::text, 'ancestor'::text, 'expired'::text])))
+constraint	agent_retirement_reason_not_null on geekofio.agent_retirement	definition	NOT NULL reason
 constraint	agent_retirement_retired_at_not_null on geekofio.agent_retirement	definition	NOT NULL retired_at
 constraint	agent_uid_length on geekofio.agent	definition	CHECK (((char_length(uid) > 0) AND (char_length(uid) <= 256)))
 constraint	agent_uid_not_null on geekofio.agent	definition	NOT NULL uid
@@ -719,11 +722,26 @@ function	geekofio.agent_open_account()	security	definer
 function	geekofio.agent_open_account()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.agent_open_account()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.agent_open_account()	source	dcc69c825be5f3fe872c3c05941799b0ab71e7f567c4cd3560a2f9423faeb4ea
+function	geekofio.agent_retire_expired()	owner	(migrator)
+function	geekofio.agent_retire_expired()	security	definer
+function	geekofio.agent_retire_expired()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_retire_expired()	signature	kind f () returns void language plpgsql volatility v parallel u
+function	geekofio.agent_retire_expired()	source	16c46ff55ff67edaf24458cf872f2d3d3e59251c10cfdc88b0fdeb2218e8af5c
 function	geekofio.agent_retirement_allowed()	owner	(migrator)
 function	geekofio.agent_retirement_allowed()	security	invoker
 function	geekofio.agent_retirement_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.agent_retirement_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.agent_retirement_allowed()	source	30187c03cea7e456ebb5f8b80b6f24577ab3e8d54d5fcceacffb74c55d499ca1
+function	geekofio.agent_retirement_allowed()	source	0533e7f370125dbdee35ce6aff5b78c5189caaf52a83a9f5ee61e474db2b8c3d
+function	geekofio.agent_retirement_cascade()	owner	(migrator)
+function	geekofio.agent_retirement_cascade()	security	definer
+function	geekofio.agent_retirement_cascade()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_retirement_cascade()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_retirement_cascade()	source	cca7176e5ed302554bd1f084fa37aafa7ec5766c66801e1334de5ac51db0dce6
+function	geekofio.agent_send_back(sender bigint)	owner	(migrator)
+function	geekofio.agent_send_back(sender bigint)	security	invoker
+function	geekofio.agent_send_back(sender bigint)	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_send_back(sender bigint)	signature	kind f (sender bigint) returns void language plpgsql volatility v parallel u
+function	geekofio.agent_send_back(sender bigint)	source	e7a73f62c66271552ac3fbf6ea058478503b47ab06655fb5014750a5354652db
 function	geekofio.agent_serialise()	owner	(migrator)
 function	geekofio.agent_serialise()	security	invoker
 function	geekofio.agent_serialise()	settings	search_path=pg_catalog, pg_temp
@@ -798,7 +816,7 @@ function	geekofio.ledger_authorise()	owner	(migrator)
 function	geekofio.ledger_authorise()	security	invoker
 function	geekofio.ledger_authorise()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.ledger_authorise()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.ledger_authorise()	source	dd9fac21b2f2ff902728ee5f4374971e873b34528b44a41cd907c2b4567656a1
+function	geekofio.ledger_authorise()	source	271f93be08ed4df6891e5849b72cfb78e2f9b85e4a780af61db8e1681e5d98bf
 function	geekofio.ledger_hold_return(child text)	owner	(migrator)
 function	geekofio.ledger_hold_return(child text)	security	definer
 function	geekofio.ledger_hold_return(child text)	settings	search_path=pg_catalog, pg_temp
@@ -854,6 +872,11 @@ function	geekofio.model_settlement_release()	security	definer
 function	geekofio.model_settlement_release()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.model_settlement_release()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.model_settlement_release()	source	9a110a1ea1f1c3fb617c1328e3b9c19e70e2d3b1fcfae5af7a1cbe34c9128852
+function	geekofio.model_settlement_return()	owner	(migrator)
+function	geekofio.model_settlement_return()	security	definer
+function	geekofio.model_settlement_return()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.model_settlement_return()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.model_settlement_return()	source	57b0c82b0e0b0e520aa0920e4814ee445bcd83becfff7ec3f3d4db20ab19de93
 function	geekofio.pilot_end_allowed()	owner	(migrator)
 function	geekofio.pilot_end_allowed()	security	invoker
 function	geekofio.pilot_end_allowed()	settings	search_path=pg_catalog, pg_temp
@@ -905,6 +928,7 @@ function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_tem
 function	geekofio.steward_text_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_text_allowed()	source	eec288c2742ab78225dbcefa13dfff6ce31f51634285e7580eff117d1ab0324d
 grant	DELETE on table geekofio.kept_text to geekofio_steward	granted	yes
+grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.ledger_hold_return(child text) to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_steward	granted	yes
@@ -938,6 +962,7 @@ grant	INSERT on column geekofio.agent_kind_action.kind_id to geekofio_steward	gr
 grant	INSERT on column geekofio.agent_kind_approval.kind_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_kind_retirement.kind_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_retirement.agent_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_retirement.agent_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.approval_decision.approved to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.approval_decision.digest to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.approval_decision.request_id to geekofio_steward	granted	yes
@@ -1120,6 +1145,8 @@ index	geekofio.audit_entry_forbidden_sequence	definition	CREATE INDEX audit_entr
 index	geekofio.audit_entry_forbidden_sequence	state	valid, ready, live, immediate
 index	geekofio.audit_entry_forbidden_time	definition	CREATE INDEX audit_entry_forbidden_time ON geekofio.audit_entry USING btree (time_micros, sequence) WHERE (reason = ANY (ARRAY['forbidden_action'::text, 'forbidden_permitted'::text]))
 index	geekofio.audit_entry_forbidden_time	state	valid, ready, live, immediate
+index	geekofio.audit_entry_one_agent_retirement	definition	CREATE UNIQUE INDEX audit_entry_one_agent_retirement ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"retireAgent"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
+index	geekofio.audit_entry_one_agent_retirement	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_charter_adoption	definition	CREATE UNIQUE INDEX audit_entry_one_charter_adoption ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"adoptCharterVersion"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
 index	geekofio.audit_entry_one_charter_adoption	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_kind_retirement	definition	CREATE UNIQUE INDEX audit_entry_one_kind_retirement ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"retireKind"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
@@ -1468,6 +1495,8 @@ trigger	agent_open_account on geekofio.agent	definition	CREATE TRIGGER agent_ope
 trigger	agent_open_account on geekofio.agent	state	always
 trigger	agent_retirement_allowed on geekofio.agent_retirement	definition	CREATE TRIGGER agent_retirement_allowed BEFORE INSERT ON geekofio.agent_retirement FOR EACH ROW EXECUTE FUNCTION geekofio.agent_retirement_allowed()
 trigger	agent_retirement_allowed on geekofio.agent_retirement	state	always
+trigger	agent_retirement_cascade on geekofio.agent_retirement	definition	CREATE TRIGGER agent_retirement_cascade AFTER INSERT ON geekofio.agent_retirement REFERENCING NEW TABLE AS retired FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_retirement_cascade()
+trigger	agent_retirement_cascade on geekofio.agent_retirement	state	always
 trigger	agent_serialise on geekofio.agent	definition	CREATE TRIGGER agent_serialise BEFORE INSERT ON geekofio.agent FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_serialise()
 trigger	agent_serialise on geekofio.agent	state	always
 trigger	agent_serialise on geekofio.agent_activation	definition	CREATE TRIGGER agent_serialise BEFORE INSERT ON geekofio.agent_activation FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_serialise()
@@ -1550,6 +1579,8 @@ trigger	model_settlement_charge on geekofio.model_settlement	definition	CREATE T
 trigger	model_settlement_charge on geekofio.model_settlement	state	always
 trigger	model_settlement_is_final on geekofio.model_settlement	definition	CREATE TRIGGER model_settlement_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.model_settlement FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
 trigger	model_settlement_is_final on geekofio.model_settlement	state	always
+trigger	model_settlement_return on geekofio.model_settlement	definition	CREATE TRIGGER model_settlement_return AFTER INSERT ON geekofio.model_settlement FOR EACH ROW EXECUTE FUNCTION geekofio.model_settlement_return()
+trigger	model_settlement_return on geekofio.model_settlement	state	always
 trigger	pilot_end_allowed on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_allowed BEFORE INSERT ON geekofio.pilot_end FOR EACH ROW EXECUTE FUNCTION geekofio.pilot_end_allowed()
 trigger	pilot_end_allowed on geekofio.pilot_end	state	always
 trigger	pilot_end_is_final on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.pilot_end FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()

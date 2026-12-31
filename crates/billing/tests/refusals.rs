@@ -309,8 +309,10 @@ async fn an_agent_retired_while_the_reservation_waits_refuses(pool: PgPool) {
     })
     .await;
 
-    assert!(matches!(why, Refusal::AgentNotActive(_)), "{why:?}");
-    assert_released(&pool, &server).await;
+    // The retirement took the money back, so there is nothing left to reserve.
+    assert!(matches!(why, Refusal::NoRoomInBalance), "{why:?}");
+    assert_eq!(server.requests(), 0);
+    assert_eq!(reservations(&pool).await, 0);
 }
 
 #[sqlx::test(migrations = false)]

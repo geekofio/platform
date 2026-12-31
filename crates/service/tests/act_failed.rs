@@ -101,7 +101,11 @@ async fn records_that_cannot_be_read_deny(pool: PgPool) {
             fund("worker", 1),
             ReasonCode::LeaseUnreadable,
         ),
-        ("agent", retire("worker"), ReasonCode::RegistryUnreadable),
+        (
+            "agent_activation",
+            retire("worker"),
+            ReasonCode::RegistryUnreadable,
+        ),
         (
             "ledger_account",
             fund("worker", 1),

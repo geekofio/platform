@@ -18,13 +18,17 @@ use crate::text::{SHOWN, escape, money, say, utc};
 const AGENTS: &str = "
     select a.id, a.parent_id, a.uid, a.orchestrator,
         pg_catalog.extract('epoch', a.expires_at)::pg_catalog.int8 as expires,
-        a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp() as expired,
+        a.expires_at operator(pg_catalog.<=) pg_catalog.clock_timestamp() or exists (
+            select from geekofio.agent_retirement r
+             where r.agent_id operator(pg_catalog.=) a.id
+               and r.reason operator(pg_catalog.=) 'expired') as expired,
         a.parent_id is not null and not exists (
             select from geekofio.agent_activation v
              where v.agent_id operator(pg_catalog.=) a.id) as proposed,
         exists (
             select from geekofio.agent_retirement r
-             where r.agent_id operator(pg_catalog.=) a.id) as retired
+             where r.agent_id operator(pg_catalog.=) a.id
+               and r.reason operator(pg_catalog.<>) 'expired') as retired
       from geekofio.agent a
      order by a.id desc
 ";

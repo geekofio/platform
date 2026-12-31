@@ -69,9 +69,12 @@ async fn a_recheck_does_not_wait_for_the_pool_once_it_has_read_the_agents(pool: 
     let in_line = async {
         world.until_waiting(1, LOG).await;
         // The recheck's read of the agents will wait for this.
-        let agents = world.hold_table("agent", "access exclusive").await;
+        // The log's entry does not read this table.
+        let agents = world
+            .hold_table("agent_activation", "access exclusive")
+            .await;
         log.commit().await.unwrap();
-        world.until_waiting(1, "geekofio.agent").await;
+        world.until_waiting(1, "geekofio.agent_activation").await;
         // In line for the connection, ahead of anything the recheck asks for later.
         let (other, ()) = tokio::join!(one.acquire(), async {
             agents.commit().await.unwrap();
