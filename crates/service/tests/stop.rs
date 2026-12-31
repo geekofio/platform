@@ -213,13 +213,13 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
     world
         .sql("revoke select on geekofio.steward_stop from geekofio_gateway")
         .await;
-    let entries = world.count("geekofio.audit_entry").await;
+    let entries = world.entries().await;
 
     // The log cannot say what it holds of the stops, so it takes nothing.
     let refused = world.gateway.call(&uid("lead"), read_task()).await;
 
     assert!(refused.is_err(), "{refused:?}");
-    assert_eq!(world.count("geekofio.audit_entry").await, entries);
+    assert_eq!(world.entries().await, entries);
     agents::chain(&world.books, &uid("lead")).await.unwrap();
 }
 

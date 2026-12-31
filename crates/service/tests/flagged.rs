@@ -5,10 +5,10 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::charter::charter_file;
+use common::recorded::Sources;
 use common::*;
-use geekofio_gateway::{DenyReason, Engine};
-use geekofio_service::{Call, Gateway, MAX_ID_BYTES, Tier};
+use geekofio_gateway::DenyReason;
+use geekofio_service::{Call, MAX_ID_BYTES, Tier};
 use geekofio_store::audit::More;
 use geekofio_store::{agents, audit};
 use sqlx::PgPool;
@@ -184,23 +184,18 @@ const PERMIT: &str =
 
 /// The charter's policies with the forbidden tier permitted in the sets named. No charter says
 /// this: it stands for one that no longer agrees with `Call::tier`.
-fn contradicting(pool: PgPool, doctored: &[&str]) -> Gateway {
-    let set = |name| {
-        let source = charter_file(name);
-        assert!(source.contains(FORBID), "{name}");
+fn contradicting(doctored: &[&str]) -> Sources {
+    let mut sources = Sources::charter();
+    for (name, set) in [
+        ("permitted.cedar", &mut sources.permitted),
+        ("autonomous.cedar", &mut sources.autonomous),
+    ] {
+        assert!(set.contains(FORBID), "{name}");
         if doctored.contains(&name) {
-            source.replace(FORBID, PERMIT)
-        } else {
-            source
+            *set = set.replace(FORBID, PERMIT);
         }
-    };
-    let engine = Engine::new(
-        &charter_file("schema.cedarschema"),
-        &set("permitted.cedar"),
-        &set("autonomous.cedar"),
-    )
-    .unwrap();
-    Gateway::new(engine, pool, config()).unwrap()
+    }
+    sources
 }
 
 #[sqlx::test(migrations = false)]
@@ -211,7 +206,7 @@ async fn policies_that_permit_a_forbidden_action_are_overruled(pool: PgPool) {
         (&["permitted.cedar", "autonomous.cedar"][..], false),
         (&["permitted.cedar"][..], true),
     ] {
-        world.gateway = contradicting(world.books.clone(), doctored);
+        world.gateway = world.recorded_gateway(&contradicting(doctored)).await;
         for call in every_forbidden_call() {
             let expected = DenyReason::ForbiddenPermitted {
                 agent: Some(text("worker")),

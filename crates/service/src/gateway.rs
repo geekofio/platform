@@ -5,18 +5,19 @@
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
-use geekofio_gateway::{Decision, DenyReason, Engine};
+use geekofio_gateway::{Decision, DenyReason, PolicyFiles};
 use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::admission::Admission;
 use crate::call::check_length;
+use crate::charter::Policies;
 use crate::error::registry;
 use crate::flag::flagged;
 use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
-use crate::{ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError, TooFewKeyConnections};
+use crate::{ApprovalRefusal, Call, ConstructionError, Outcome, Permit, Refusal, ServiceError};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -32,20 +33,27 @@ pub struct Config {
 }
 
 pub struct Gateway {
-    engine: Engine,
+    pub(crate) policies: Policies,
     pub(crate) pool: PgPool,
     pub(crate) config: Config,
     pub(crate) admission: Admission,
 }
 
 impl Gateway {
+    /// Decides by `policies`, which in production are [`PolicyFiles::CARRIED`], and only while
+    /// the latest record of the charter in force names their hash.
+    ///
     /// Every connection in `pool` must hold the gateway's role. The connections that hold keys
     /// take `pool`'s connect options at the first [`Gateway::act`] and keep them, so a later
     /// change to `pool` does not reach them. While they cannot connect, `act` answers
     /// [`ServiceError::Keys`] and does nothing.
-    pub fn new(engine: Engine, pool: PgPool, config: Config) -> Result<Self, TooFewKeyConnections> {
+    pub fn new(
+        policies: PolicyFiles<'_>,
+        pool: PgPool,
+        config: Config,
+    ) -> Result<Self, ConstructionError> {
         Ok(Self {
-            engine,
+            policies: Policies::load(policies)?,
             pool,
             admission: Admission::new(config.key_connections)?,
             config,
@@ -265,6 +273,7 @@ impl Gateway {
     ) -> Result<Judged, ServiceError> {
         let records = Records {
             pool: &self.pool,
+            policies: &self.policies,
             approval_threshold_micros: self.config.approval_threshold_micros,
         };
         let mut draft = Draft {
@@ -294,7 +303,11 @@ impl Gateway {
         };
         let decision = match asked.and_then(entities) {
             Ok((context, entities)) => {
-                match self.engine.decide(&subject.request(&context, &entities)) {
+                match self
+                    .policies
+                    .engine
+                    .decide(&subject.request(&context, &entities))
+                {
                     // The same refusal, saying whether the lease was read at all.
                     Decision::Deny(DenyReason::LeaseLapsed) => {
                         Decision::Deny(lapsed(&subject.reading))

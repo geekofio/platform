@@ -42,9 +42,9 @@ async fn each_recheck_takes_one_connection_from_the_pool(pool: PgPool) {
     // A call with no subordinate, one about an active one and one about a proposed one. Each
     // count is what the decision takes, its entry's included, and one for the recheck.
     for (call, connections) in [
-        (read_task(), 5),
-        (fund("worker", 1), 8),
-        (create("new", 1), 10),
+        (read_task(), 6),
+        (fund("worker", 1), 9),
+        (create("new", 1), 11),
     ] {
         let before = taken.load(Ordering::SeqCst);
         allowed(gateway.call(&uid("lead"), call.clone()).await.unwrap());

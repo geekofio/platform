@@ -23,12 +23,12 @@ async fn a_retry_gets_the_same_answer_and_no_second_effect(pool: PgPool) {
     ] {
         let first = act(&world, "lead", name, call.clone()).await;
         done(first);
-        let entries = world.count("geekofio.audit_entry").await;
+        let entries = world.entries().await;
         let moved = movements(&world).await;
 
         assert_eq!(act(&world, "lead", name, call).await, first);
 
-        assert_eq!(world.count("geekofio.audit_entry").await, entries);
+        assert_eq!(world.entries().await, entries);
         assert_eq!(movements(&world).await, moved);
     }
     assert_eq!(world.holds("worker").await, WORKER_HOLDS + 40);
@@ -48,7 +48,7 @@ async fn a_refusal_stands_for_its_key(pool: PgPool) {
 
     assert_eq!(act(&world, "lead", "k", call.clone()).await, first);
     assert_eq!(world.holds("worker").await, WORKER_HOLDS);
-    assert_eq!(world.count("geekofio.audit_entry").await, 1);
+    assert_eq!(world.entries().await, 1);
     // Under another key it is judged afresh, and waits for the steward.
     waiting(act(&world, "lead", "l", call).await);
 }
@@ -59,7 +59,7 @@ async fn a_key_names_one_request(pool: PgPool) {
     let base = create("new", 40);
     done(act(&world, "lead", "k", base).await);
     done(act(&world, "lead", "f", fund("worker", 1)).await);
-    let entries = world.count("geekofio.audit_entry").await;
+    let entries = world.entries().await;
     let later = Call::CreateSubordinate {
         agent: "new".to_owned(),
         expires_at: soon() - Duration::from_micros(1),
@@ -83,7 +83,7 @@ async fn a_key_names_one_request(pool: PgPool) {
         );
     }
     // A conflict writes nothing and registers nobody.
-    assert_eq!(world.count("geekofio.audit_entry").await, entries);
+    assert_eq!(world.entries().await, entries);
     assert_eq!(
         world.count("geekofio.agent where uid like '%other%'").await,
         0
@@ -166,10 +166,10 @@ async fn two_gateways_under_one_key_make_one_effect(pool: PgPool) {
 
 /// The forbidden call is refused, and the log has one more entry, which flags it.
 async fn assert_flagged(world: &World, key: &str, call: Call) {
-    let before = world.count("geekofio.audit_entry").await;
+    let before = world.entries().await;
     let reason = refusal(act(world, "lead", key, call.clone()).await);
     assert_eq!(reason, ReasonCode::ForbiddenAction, "{call:?} under {key}");
-    assert_eq!(world.count("geekofio.audit_entry").await, before + 1);
+    assert_eq!(world.entries().await, before + 1);
     let row = world.last().await;
     assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
     let action = format!("Geekofio::Action::\"{}\"", call.action());
@@ -214,7 +214,7 @@ async fn a_try_that_wrote_nothing_is_carried_on(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(matches!(error, ServiceError::Effect(_)), "{error}");
-    assert_eq!(world.count("geekofio.audit_entry").await, 0);
+    assert_eq!(world.entries().await, 0);
     assert_eq!(world.count("geekofio.action_end").await, 0);
 
     world

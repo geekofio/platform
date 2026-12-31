@@ -8,26 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, Outcome, ServiceError};
+use geekofio_service::{Call, ServiceError};
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
-
-/// Holds the log while `call` is decided, so that `change` lands before its entry does.
-async fn call_around(
-    world: &World,
-    agent: &str,
-    call: Call,
-    change: impl Future<Output = ()>,
-) -> Result<Outcome, ServiceError> {
-    let held = world.hold_log().await;
-    let agent = uid(agent);
-    let (outcome, ()) = tokio::join!(world.gateway.call(&agent, call), async {
-        world.until_waiting(1, LOG).await;
-        change.await;
-        held.commit().await.unwrap();
-    });
-    outcome
-}
 
 #[sqlx::test(migrations = false)]
 async fn a_lease_that_lapses_while_the_log_is_held_permits_nothing(pool: PgPool) {

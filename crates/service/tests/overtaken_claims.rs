@@ -10,38 +10,6 @@ use geekofio_store::approval::RequestId;
 use geekofio_store::lease;
 use sqlx::PgPool;
 
-/// An approved request, with its row held so that the claim of it waits.
-async fn approved(world: &World, agent: &str, call: Call) -> RequestId {
-    let id = held(world.call(agent, call).await);
-    world.answer(id, true).await;
-    id
-}
-
-fn row_of(id: RequestId) -> String {
-    format!(
-        "select 1 from geekofio.approval_request where id = {} for update",
-        id.0
-    )
-}
-
-/// Claims while the request's row is held, so that `change` lands before the approval is used.
-async fn claim_around(
-    world: &World,
-    agent: &str,
-    call: Call,
-    id: RequestId,
-    change: impl Future<Output = ()>,
-) -> Outcome {
-    let held = world.hold(row_of(id)).await;
-    let agent = uid(agent);
-    let (outcome, ()) = tokio::join!(world.gateway.claim(&agent, call, id), async {
-        world.until_waiting(1, "approval_use").await;
-        change.await;
-        held.commit().await.unwrap();
-    });
-    outcome.unwrap()
-}
-
 #[sqlx::test(migrations = false)]
 async fn a_claim_that_waits_past_the_lease_permits_nothing(pool: PgPool) {
     let world = World::new(pool).await;

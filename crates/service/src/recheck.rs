@@ -12,6 +12,7 @@ use geekofio_store::stop::StopId;
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgConnection;
 
+use crate::charter::Policies;
 use crate::logged::Logged;
 use crate::{Call, Gateway, ServiceError};
 
@@ -51,7 +52,10 @@ impl Gateway {
         let subordinate = Subordinate::of(call, &logged.resource);
         let current = match self.pool.acquire().await {
             // One connection for every read, so that no wait for the pool comes between them.
-            Ok(mut connection) => current(&mut connection, agent, subordinate, logged.stop()).await,
+            Ok(mut connection) => {
+                let stop = logged.stop();
+                current(&mut connection, &self.policies, agent, subordinate, stop).await
+            }
             Err(error) => Err(StoreError::from(error).to_string()),
         };
         let message = match current {
@@ -71,10 +75,11 @@ impl Gateway {
 }
 
 /// The earliest of the lease's expiry and those of the acting agent's chain and the
-/// subordinate's, or why one of them is not current. `stop` is the latest stop when the call
+/// subordinate's, or why one of them, or the charter in force, is not current. `stop` is the latest stop when the call
 /// was decided.
 pub(crate) async fn current(
     connection: &mut PgConnection,
+    policies: &Policies,
     agent: &EntityUid,
     subordinate: Subordinate<'_>,
     stop: Option<StopId>,
@@ -100,6 +105,10 @@ pub(crate) async fn current(
     if let Some(subordinate) = subordinate {
         until = until.min(subordinate);
     }
+    policies
+        .in_force(&mut *connection)
+        .await
+        .map_err(|why| format!("no matching charter is in force: {why}"))?;
     // The lease is read last, so that its clock also judges the expiries read above.
     let lease = lease::read(&mut *connection).await;
     match lease.state() {

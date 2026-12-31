@@ -296,7 +296,7 @@ async fn a_commit_that_fails_makes_nothing_and_retires_nobody(pool: PgPool) {
     assert_untouched(&world).await;
     // A commit whose answer is lost may have started it, so it is left as it is.
     assert!(proposed(&world, "new").await);
-    assert_eq!(world.count("geekofio.audit_entry").await, 0);
+    assert_eq!(world.entries().await, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -326,7 +326,7 @@ async fn a_busy_registry_is_tried_again(pool: PgPool) {
         .unwrap_err();
     assert!(matches!(error, ServiceError::Effect(_)), "{error}");
     assert_eq!(world.holds("worker").await, WORKER_HOLDS + 1);
-    assert_eq!(world.count("geekofio.audit_entry").await, 2);
+    assert_eq!(world.entries().await, 2);
     // The next try finds the registry free.
     done(act(&world, "lead", "b", fund("worker", 1)).await);
 }

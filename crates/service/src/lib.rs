@@ -1,4 +1,5 @@
-//! The gateway's decision pipeline. Every call an agent makes is decided and logged.
+//! The gateway's decision pipeline. Every call an agent makes is decided and logged, and
+//! refused unless the charter recorded as in force has the gateway's own policy files.
 //! [`Gateway::act`] then carries it out, holds it for the steward or refuses it, under the
 //! caller's key. It carries out the three subordinate actions.
 //!
@@ -23,6 +24,7 @@
 mod act;
 mod admission;
 mod call;
+mod charter;
 mod effect;
 mod ending;
 mod error;
@@ -36,6 +38,7 @@ mod request;
 pub use act::Acted;
 pub use admission::{MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, TooFewKeyConnections};
 pub use call::{Call, MAX_AGENT_UID_CHARS, MAX_ID_BYTES, Tier};
+pub use charter::ConstructionError;
 pub use effect::EffectError;
 pub use error::ServiceError;
 pub use gateway::{Config, Gateway};

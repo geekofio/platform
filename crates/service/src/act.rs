@@ -310,7 +310,8 @@ impl Gateway {
             .map_err(ServiceError::Action)?;
         let subordinate = Subordinate::of(acting.call, &judged.subject.resource);
         let stop = judged.subject.reading.stop;
-        let current = current(&mut transaction, acting.agent, subordinate, stop).await;
+        let policies = &self.policies;
+        let current = current(&mut transaction, policies, acting.agent, subordinate, stop).await;
         Ok(current.map(|_| (transaction, request)))
     }
 
@@ -441,7 +442,8 @@ impl Gateway {
         end(&mut transaction, acting, Ending::Done, sequence, None).await?;
         let subordinate = effect.leaves(child);
         let stop = judged.subject.reading.stop;
-        match current(&mut transaction, acting.agent, subordinate, stop).await {
+        let policies = &self.policies;
+        match current(&mut transaction, policies, acting.agent, subordinate, stop).await {
             Ok(_) => Ok(Step::Ready(transaction, sequence)),
             Err(message) => Ok(Step::Overtaken(message)),
         }

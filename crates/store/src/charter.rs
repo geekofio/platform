@@ -3,7 +3,7 @@
 //!
 //! An error never means that none is recorded.
 
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 use crate::{StoreError, durable};
 
@@ -101,9 +101,9 @@ pub async fn adopt(pool: &PgPool, release: &Release) -> Result<(), AdoptError> {
 }
 
 /// The release the latest record names.
-pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
+pub async fn in_force(executor: impl PgExecutor<'_>) -> Result<InForce, StoreError> {
     let row = sqlx::query_as::<_, (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>)>(LATEST)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?;
     let Some((version, commit, policies)) = row else {
         return Ok(InForce::None);

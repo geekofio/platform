@@ -37,7 +37,7 @@ fn one_of_each() -> [(&'static str, Call); 4] {
 }
 
 async fn assert_nothing_is_logged_or_done(world: &World, is: fn(&StoreError) -> bool) {
-    let entries = world.count("geekofio.audit_entry").await;
+    let entries = world.entries().await;
     for (agent, call) in one_of_each() {
         let error = fails(world, agent, call).await;
         assert!(
@@ -45,7 +45,7 @@ async fn assert_nothing_is_logged_or_done(world: &World, is: fn(&StoreError) -> 
             "{error:?}"
         );
     }
-    assert_eq!(world.count("geekofio.audit_entry").await, entries);
+    assert_eq!(world.entries().await, entries);
     assert_eq!(world.count("geekofio.approval_request").await, 0);
     // What was registered for the decision does not stay.
     assert!(retired(world, "new").await);
@@ -100,7 +100,7 @@ async fn a_broken_chain_permits_nothing(pool: PgPool) {
                  previous_hash, hash)
              select sequence + 1, time_micros, chain, action, resource, context, outcome,
                     hash, hash
-               from geekofio.audit_entry",
+               from geekofio.audit_entry order by sequence desc limit 1",
         )
         .await;
     assert_nothing_is_logged_or_done(&world, |cause| matches!(cause, StoreError::Audit(_))).await;
@@ -131,7 +131,7 @@ async fn a_proposal_that_cannot_be_retired_is_reported(pool: PgPool) {
     world
         .sql("revoke insert on geekofio.agent_retirement from geekofio_gateway")
         .await;
-    let strict = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let strict = world.forbidding("createSubordinate").await;
     let error = strict
         .call(&uid("lead"), create("new", 1))
         .await

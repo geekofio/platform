@@ -4,11 +4,12 @@
 mod common;
 
 use common::act::*;
-use common::charter::charter_engine;
 use common::*;
 use geekofio_audit::ReasonCode;
+use geekofio_gateway::PolicyFiles;
 use geekofio_service::{
-    Config, Gateway, MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, ServiceError, TooFewKeyConnections,
+    Config, ConstructionError, Gateway, MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, ServiceError,
+    TooFewKeyConnections,
 };
 use geekofio_store::agents;
 use sqlx::PgPool;
@@ -20,11 +21,17 @@ async fn too_few_connections_for_keys_are_refused_at_the_start(pool: PgPool) {
             key_connections,
             ..config()
         };
-        Gateway::new(charter_engine(), pool.clone(), config)
+        Gateway::new(PolicyFiles::CARRIED, pool.clone(), config)
     };
     for too_few in [0, 1, MIN_KEY_CONNECTIONS - 1] {
         let refused = new(too_few).err();
-        assert_eq!(refused, Some(TooFewKeyConnections(too_few)));
+        assert!(
+            matches!(
+                refused,
+                Some(ConstructionError::KeyConnections(TooFewKeyConnections(n))) if n == too_few
+            ),
+            "{refused:?}"
+        );
     }
     assert!(new(MIN_KEY_CONNECTIONS).is_ok());
 }
@@ -41,12 +48,12 @@ async fn one_agent_at_its_cap_does_not_stop_another(pool: PgPool) {
         gateway_act(&gateway, "b"),
         async {
             world.until_waiting(2, "ledger_transaction").await;
-            let entries = world.count("geekofio.audit_entry").await;
+            let entries = world.entries().await;
             let third = gateway
                 .act(&uid("lead"), &key("c"), fund("worker", 1))
                 .await;
             assert!(matches!(third, Err(ServiceError::InFlight)), "{third:?}");
-            assert_eq!(world.count("geekofio.audit_entry").await, entries);
+            assert_eq!(world.entries().await, entries);
             assert_eq!(world.count("geekofio.action where key = 'c'").await, 0);
             // A forbidden call takes no place, so it is still flagged.
             let rules = forbidden().remove(0);
@@ -86,7 +93,7 @@ async fn without_a_connection_for_its_key_a_call_does_nothing(pool: PgPool) {
 
     assert!(matches!(error, ServiceError::Keys(_)), "{error}");
     assert_eq!(world.count("geekofio.action").await, 0);
-    assert_eq!(world.count("geekofio.audit_entry").await, 0);
+    assert_eq!(world.entries().await, 0);
 }
 
 /// The first call loses the connection that holds its key, and another registers the name
@@ -116,6 +123,6 @@ async fn a_name_found_taken_without_the_key_is_not_refused(pool: PgPool) {
 
     assert!(matches!(first, Err(ServiceError::InFlight)), "{first:?}");
     assert_eq!(world.count("geekofio.action_end").await, 0);
-    assert_eq!(world.count("geekofio.audit_entry").await, 0);
+    assert_eq!(world.entries().await, 0);
     assert!(proposed(&world, "new").await);
 }
