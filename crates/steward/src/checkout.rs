@@ -67,8 +67,11 @@ pub(crate) fn release(checkout: &Path, version: &str) -> Result<Release, Failure
     }
     let head = object(checkout, "HEAD^{commit}")?
         .ok_or_else(|| refused(format_args!("{shown} has no commit checked out")))?;
-    let tagged = object(checkout, &format!("refs/tags/{version}^{{commit}}"))?
-        .ok_or_else(|| refused(format_args!("{shown} has no tag {version}")))?;
+    let tag = format!("refs/tags/{version}");
+    let untagged = || refused(format_args!("{shown} has no tag {version}"));
+    // `rev-parse` takes a branch of the same name when there is no such tag.
+    git(checkout, &["show-ref", "--verify", "--quiet", &tag])?.ok_or_else(untagged)?;
+    let tagged = object(checkout, &format!("{tag}^{{commit}}"))?.ok_or_else(untagged)?;
     if tagged != head {
         return Err(refused(format_args!(
             "{shown} is not at {version}: the tag is another commit than the one checked out"

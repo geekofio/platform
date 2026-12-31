@@ -159,6 +159,24 @@ async fn a_tag_the_checkout_lacks_or_is_not_at_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_branch_named_like_the_tag_is_no_tag(pool: PgPool) {
+    migrate(&pool).await;
+    let checkout = Checkout::carried();
+    let commit = checkout.git(&["rev-parse", "HEAD"]);
+    checkout.git(&["update-ref", "refs/heads/refs/tags/v2.0.0", &commit]);
+    // Git's own lookup takes the branch for the tag.
+    assert_eq!(
+        checkout.git(&["rev-parse", "refs/tags/v2.0.0^{commit}"]),
+        commit
+    );
+
+    refuses(&pool, &adopt("v2.0.0", checkout.dir()), "has no tag v2.0.0").await;
+
+    checkout.git(&["tag", "v2.0.0"]);
+    done(&pool, &adopt("v2.0.0", checkout.dir())).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_tag_with_a_message_is_the_commit_it_names(pool: PgPool) {
     migrate(&pool).await;
     let checkout = Checkout::carried();
