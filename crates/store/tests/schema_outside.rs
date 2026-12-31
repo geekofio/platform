@@ -156,6 +156,14 @@ case!(
     ]
 );
 case!(
+    default_privileges_in_our_schema_for_another_role,
+    "alter default privileges in schema geekofio grant delete on tables to pg_monitor",
+    [
+        "default privilege | DELETE on new objects of type r made by (migrator) in geekofio to \
+         pg_monitor | unexpected"
+    ]
+);
+case!(
     default_privileges_elsewhere_for_one_of_the_three,
     "create schema elsewhere;
      alter default privileges in schema elsewhere grant delete on tables to geekofio_gateway",
