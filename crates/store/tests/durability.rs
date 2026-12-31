@@ -86,7 +86,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 39] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 41] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -111,8 +111,11 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 39] {
         .unwrap();
     let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());
     // A kind of its own, so that registering it is among the writes.
-    let kind = Kind::new("boss", ["readTask"]).unwrap();
-    geekofio_store::agents::create_root(pool, &boss, false, expires, &kind)
+    let kind = Kind::new("lone", ["readTask"]).unwrap();
+    geekofio_store::agents::create_root(pool, &uid("lone"), false, expires, &kind)
+        .await
+        .unwrap();
+    agents::create_root(pool, &boss, false, expires)
         .await
         .unwrap();
     agents::propose_subordinate(pool, &boss, &sub, expires - Duration::from_secs(60))
@@ -173,6 +176,8 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 39] {
         "ledger_account",
         "agent",
         "agent_kind_approval",
+        "ledger_account",
+        "agent",
         "ledger_account",
         "agent",
         "agent_activation",

@@ -5,7 +5,7 @@ mod common;
 use std::time::SystemTime;
 
 use common::store::DAY;
-use common::store::any::agents;
+use common::store::any::{ACTIONS, agents};
 use common::store::approval::{AS_GATEWAY, AS_STEWARD};
 use common::*;
 use geekofio_gateway::cedar_policy::EntityUid;
@@ -17,15 +17,17 @@ fn uid(name: &str) -> EntityUid {
     format!(r#"Geekofio::Agent::"{name}""#).parse().unwrap()
 }
 
+/// A root that may do everything, so that any subordinate can be registered under it.
 async fn create(pool: &PgPool, name: &str) {
+    let actions = format!("--actions={}", ACTIONS.join(","));
     let line = [
         "agents",
         "create-root",
         name,
         "--expires",
         "2099-12-31",
-        "--kind=reader",
-        "--actions=readTask",
+        "--kind=any",
+        &actions,
         "--yes",
     ];
     done(pool, &line).await;

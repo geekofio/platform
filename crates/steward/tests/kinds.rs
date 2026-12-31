@@ -4,7 +4,7 @@ mod common;
 
 use std::time::SystemTime;
 
-use common::store::approval::{AS_GATEWAY, Action, context, file, uid};
+use common::store::approval::{AS_GATEWAY, Action, context, digest_of, file, uid};
 use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_service::{Call, Config, Gateway, Kind, Outcome};
@@ -113,12 +113,17 @@ async fn a_kind_that_is_not_one_is_not_asked_of_the_database(pool: PgPool) {
     for (name, actions) in [
         ("a b", "readTask"),
         ("reader", "read1"),
+        ("reader", "readTask,readTasks"),
         ("reader", "readTask,,readFinding"),
         ("reader", ""),
         ("reader", &many),
     ] {
         let output = tool(&pool, &root_line("one", name, actions)).await;
         assert_eq!(output.code, USAGE, "{name:?} {actions:?}: {output:?}");
+    }
+    let output = tool(&pool, &root_line("one", "reader", "readTasks")).await;
+    for named in ["accessCredential, ", "readTask, ", "writeTask"] {
+        assert!(output.err.contains(named), "{output:?}");
     }
     let line = root_line("one", "reader", "readTask");
     for missing in [5, 7] {
@@ -216,14 +221,88 @@ async fn a_list_that_cannot_be_shown_cannot_be_approved(pool: PgPool) {
     assert_eq!(tool(&pool, &refuse).await.code, DONE);
 }
 
+/// A request by `boss` to create a subordinate, with `shown` for its context.
+fn filed(shown: serde_json::Value) -> Action {
+    Action {
+        chain: vec![uid("Agent", "boss")],
+        action: uid("Action", "createSubordinate"),
+        resource: uid("Agent", "one"),
+        context: context(shown),
+    }
+}
+
+fn pair(kind: &Kind) -> serde_json::Value {
+    json!({ "kindName": kind.name(), "kindActionsHash": kind.actions_hash() })
+}
+
+/// Registers a kind as raw SQL can, with names no build knows.
+async fn register(pool: &PgPool, kind: &Kind) {
+    let name = kind.name();
+    let actions = kind.actions().collect::<Vec<_>>().join("','");
+    let sql = format!(
+        "insert into geekofio.agent_kind (name) values ('{name}');
+         insert into geekofio.agent_kind_action (kind_id, action)
+         select id, a from geekofio.agent_kind,
+                pg_catalog.unnest(array['{actions}']) as listed (a)
+          where name = '{name}'"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_nested_kind_cannot_be_approved(pool: PgPool) {
+    migrate(&pool).await;
+    let books = session(&pool, AS_GATEWAY).await;
+    let shown = kind("shown", "readTask");
+    let hidden = kind("hidden", "writeTask");
+    register(&pool, &shown).await;
+    register(&pool, &hidden).await;
+    let mut beside = pair(&shown);
+    beside["also"] = pair(&hidden);
+
+    for context in [beside, json!({ "also": pair(&hidden) })] {
+        let id = file(&books, &filed(context)).await;
+        let number = id.0.to_string();
+        let out = done(&pool, &["show", &number, "--full"]).await;
+        assert!(out.contains("nests a record or set"), "{out}");
+        assert!(
+            out.contains("  digest    withheld: the list of its kind cannot be shown\n"),
+            "{out}"
+        );
+        let hex: String = digest_of(&pool, id)
+            .await
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let before = rows(&pool).await;
+        let approve = ["approve", &number, "--digest", &hex, "--yes"];
+        refused(&pool, &approve, "cannot be shown: nothing was written").await;
+        assert_eq!(rows(&pool).await, before);
+    }
+
+    let id = file(&books, &filed(pair(&shown))).await.0.to_string();
+    let out = done(&pool, &["show", &id]).await;
+    let digest = value(&out, "  digest    ");
+    done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
+    let listed = done(&pool, &["kinds", "list"]).await;
+    assert!(listed.starts_with("1 approved\n"), "{listed}");
+    assert!(listed.contains("  kind      | shown\n"), "{listed}");
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_list_cut_short_withholds_the_digest(pool: PgPool) {
     let long: Vec<String> = (0..20)
         .map(|n: u8| format!("{}{}", "readEverything".repeat(3), char::from(b'a' + n)))
         .collect();
-    let long = long.join(",");
-    let gateway = setup(&pool, &format!("createSubordinate,{long}")).await;
-    let id = asked(&gateway, "one", kind("reader", &long), 1).await;
+    let long = kind("reader", &long.join(","));
+    migrate(&pool).await;
+    let books = session(&pool, AS_GATEWAY).await;
+    // Longer than any list of the actions this build knows.
+    register(&pool, &long).await;
+    let id = file(&books, &filed(pair(&long))).await.0.to_string();
 
     let out = done(&pool, &["show", &id]).await;
     let (fields, _) = out.split_once("  again, above the digest:").unwrap();
@@ -238,18 +317,9 @@ async fn a_list_cut_short_withholds_the_digest(pool: PgPool) {
     assert_eq!(value(&out, "  digest    ").len(), 64);
 
     // A second field cut beside the list withholds it just the same.
-    let books = session(&pool, AS_GATEWAY).await;
-    let noted = Action {
-        chain: vec![uid("Agent", "boss")],
-        action: uid("Action", "createSubordinate"),
-        resource: uid("Agent", "one"),
-        context: context(json!({
-            "kindName": "reader",
-            "kindActionsHash": kind("reader", &long).actions_hash(),
-            "note": "n".repeat(600),
-        })),
-    };
-    let id = file(&books, &noted).await.0.to_string();
+    let mut noted = pair(&long);
+    noted["note"] = "n".repeat(600).into();
+    let id = file(&books, &filed(noted)).await.0.to_string();
     let out = done(&pool, &["show", &id]).await;
     assert!(
         out.contains("digest    withheld until all of it is shown"),

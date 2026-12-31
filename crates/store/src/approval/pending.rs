@@ -9,6 +9,7 @@ use sqlx::{PgPool, Row};
 
 use super::{RequestId, render::render, stored};
 use crate::StoreError;
+use crate::kinds::{KIND_ACTIONS_HASH, KIND_NAME};
 use crate::time::from_micros;
 
 /// A request as the database holds it. The gateway or an agent wrote every string here, and
@@ -28,6 +29,9 @@ pub struct Filed {
     pub numbers: BTreeMap<String, i64>,
     /// The context's own strings by name, likewise.
     pub strings: BTreeMap<String, String>,
+    /// A record or set is nested in the context, and somewhere in it a kind is named. What
+    /// is nested is not in `strings`, so no kind of this request can be shown as it is.
+    pub nested_kind: bool,
     /// What to hand back to `decide`.
     pub digest: [u8; 32],
 }
@@ -97,6 +101,7 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
         context: render(&request.context),
         numbers: numbers(&request.context),
         strings: strings(&request.context),
+        nested_kind: nested_kind(&request.context),
         chain: request.chain,
         action: request.action,
         resource: request.resource,
@@ -107,6 +112,27 @@ fn read(id: RequestId, row: &PgRow) -> Result<Pending, StoreError> {
     } else {
         Pending::Altered(filed)
     })
+}
+
+/// The context's depth is bounded by the decode, so the walk is.
+fn nested_kind(context: &BTreeMap<String, ContextValue>) -> bool {
+    let nested =
+        |value: &ContextValue| matches!(value, ContextValue::Set(_) | ContextValue::Record(_));
+    context.values().any(nested) && mentions_kind(context)
+}
+
+fn mentions_kind(record: &BTreeMap<String, ContextValue>) -> bool {
+    record
+        .iter()
+        .any(|(name, value)| name == KIND_NAME || name == KIND_ACTIONS_HASH || holds_kind(value))
+}
+
+fn holds_kind(value: &ContextValue) -> bool {
+    match value {
+        ContextValue::Record(members) => mentions_kind(members),
+        ContextValue::Set(items) => items.iter().any(holds_kind),
+        _ => false,
+    }
 }
 
 fn strings(context: &BTreeMap<String, ContextValue>) -> BTreeMap<String, String> {

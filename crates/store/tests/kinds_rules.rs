@@ -105,6 +105,128 @@ async fn a_kinds_list_is_fixed_when_it_is_made(pool: PgPool) {
     ok(&books.owner, chosen).await;
 }
 
+/// Sets `made_in` to the running transaction, as a restored database's count can reach it.
+fn restored(name: &str) -> String {
+    format!(
+        "alter table geekofio.agent_kind disable trigger agent_kind_is_final;
+         update geekofio.agent_kind set made_in = pg_catalog.pg_current_xact_id()
+          where name = '{name}';
+         alter table geekofio.agent_kind enable always trigger agent_kind_is_final;
+         set role geekofio_gateway;
+         insert into geekofio.agent_kind_action (kind_id, action)
+         select id, 'writeTask' from geekofio.agent_kind where name = '{name}'
+         on conflict do nothing;
+         reset role"
+    )
+}
+
+/// An agent of the kind `kind` under the agent `parent`.
+fn child(name: &str, parent: &str, kind: &str) -> String {
+    format!(
+        "insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
+         select '{name}', p.id, p.expires_at, {kind} from geekofio.agent p
+          where p.uid = '{parent}'"
+    )
+}
+
+fn root(name: &str, kind: &str) -> String {
+    format!(
+        "insert into geekofio.agent (uid, expires_at, kind_id)
+         values ('{name}', {IN_AN_HOUR}, {kind})"
+    )
+}
+
+fn activation(name: &str) -> String {
+    format!(
+        "insert into geekofio.agent_activation (agent_id)
+         select id from geekofio.agent where uid = '{name}'"
+    )
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_kind_in_use_or_approved_takes_no_action_whatever_made_in_says(pool: PgPool) {
+    let books = seeded(pool).await;
+    let fixed = Some("agent_kind_action_with_its_kind");
+    // Neither used nor approved, so only `made_in` closes it.
+    ok(&books.gateway, NEW_KIND).await;
+    ok(&books.owner, restored("new")).await;
+    // `any` is approved and no agent is of it.
+    refused(&books.owner, restored("any"), CHECK_VIOLATION, fixed).await;
+
+    ok(&books.steward, root("top", ANY)).await;
+    ok(&books.gateway, child("under", "top", NEW)).await;
+    refused(&books.owner, restored("new"), CHECK_VIOLATION, fixed).await;
+
+    // In the transaction that made it, once an agent is of it.
+    let used = format!(
+        "insert into geekofio.agent_kind (name) values ('fresh');
+         insert into geekofio.agent_kind_action (kind_id, action)
+         select id, 'readTask' from geekofio.agent_kind where name = 'fresh';
+         {};
+         insert into geekofio.agent_kind_action (kind_id, action)
+         select id, 'writeTask' from geekofio.agent_kind where name = 'fresh'",
+        child(
+            "other",
+            "top",
+            "(select id from geekofio.agent_kind where name = 'fresh')"
+        )
+    );
+    refused(&books.gateway, used, CHECK_VIOLATION, fixed).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_database_takes_no_subordinate_wider_than_its_parent(pool: PgPool) {
+    let books = seeded(pool).await;
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
+    let within = Some("agent_kind_within_parent");
+    // `new` lists only `readTask`.
+    ok(&books.gateway, NEW_KIND).await;
+    ok(&books.steward, root("narrow", NEW)).await;
+
+    let wider = child("x", "narrow", ANY);
+    for pool in [&books.gateway, &books.owner, &replica] {
+        refused(pool, wider.clone(), CHECK_VIOLATION, within).await;
+    }
+    denied(&books.steward, wider).await;
+    ok(&books.gateway, child("same", "narrow", NEW)).await;
+    ok(&books.steward, root("wide", ANY)).await;
+    ok(&books.gateway, child("narrower", "wide", NEW)).await;
+    ok(&books.gateway, child("equal", "wide", ANY)).await;
+
+    ok(
+        &books.owner,
+        "alter table geekofio.agent_kind_action disable trigger agent_kind_is_final;
+         delete from geekofio.agent_kind_action where kind_id =
+             (select id from geekofio.agent_kind where name = 'new')",
+    )
+    .await;
+    // A kind that lists nothing is not a narrow one.
+    let none = child("y", "wide", NEW);
+    refused(&books.gateway, none, CHECK_VIOLATION, within).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_database_activates_no_agent_of_a_kind_nobody_approved(pool: PgPool) {
+    let books = seeded(pool).await;
+    let replica = session(&books.owner, "set session_replication_role = replica").await;
+    let approved = Some("agent_activation_of_an_approved_kind");
+    ok(&books.gateway, NEW_KIND).await;
+    ok(&books.steward, root("top", ANY)).await;
+    ok(&books.gateway, child("new", "top", NEW)).await;
+    ok(&books.gateway, child("any", "top", ANY)).await;
+
+    for pool in [&books.gateway, &books.owner, &replica] {
+        refused(pool, activation("new"), CHECK_VIOLATION, approved).await;
+    }
+    denied(&books.steward, activation("new")).await;
+    ok(&books.gateway, activation("any")).await;
+
+    ok(&books.steward, root("approver", NEW)).await;
+    let approve = format!("insert into geekofio.agent_kind_approval (kind_id) values ({NEW})");
+    ok(&books.steward, approve).await;
+    ok(&books.gateway, activation("new")).await;
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_kind_has_a_plain_name_and_at_least_one_action(pool: PgPool) {
     let books = seeded(pool).await;

@@ -137,13 +137,15 @@ pub async fn expire(owner: &PgPool, name: &str) {
 }
 
 /// Every trigger on the registry's own tables.
-pub const TRIGGERS: [(&str, &str); 10] = [
+pub const TRIGGERS: [(&str, &str); 12] = [
     ("agent", "agent_authorise"),
     ("agent", "agent_is_final"),
+    ("agent", "agent_kind_within_parent"),
     ("agent", "agent_open_account"),
     ("agent", "agent_serialise"),
     ("agent_activation", "agent_activation_allowed"),
     ("agent_activation", "agent_is_final"),
+    ("agent_activation", "agent_kind_approved"),
     ("agent_activation", "agent_serialise"),
     ("agent_retirement", "agent_is_final"),
     ("agent_retirement", "agent_retirement_allowed"),

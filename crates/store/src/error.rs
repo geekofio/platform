@@ -44,6 +44,10 @@ pub enum StoreError {
     KindName,
     #[error("a kind lists 1 to 64 actions, each of ASCII letters")]
     KindActions,
+    #[error("{0} is not an action this build knows")]
+    KindActionUnknown(String),
+    #[error("the kind of {0} lists an action that its parent's does not")]
+    KindWider(String),
     #[error("the kind {0} is registered with another list of actions")]
     KindDiffers(String),
     #[error("the kind of {0} cannot be read")]

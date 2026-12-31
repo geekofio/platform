@@ -450,6 +450,8 @@ fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreEr
             StoreError::AgentNotProposed(agent)
         }
         Some("agent_retirement_once") => StoreError::AgentRetired(agent),
+        Some("agent_kind_within_parent") => StoreError::KindWider(agent),
+        Some("agent_activation_of_an_approved_kind") => StoreError::KindUnapproved(agent),
         _ => StoreError::Database(error),
     }
 }

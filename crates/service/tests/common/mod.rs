@@ -6,6 +6,7 @@ pub mod any;
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
 pub mod held;
+pub mod kinds;
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;

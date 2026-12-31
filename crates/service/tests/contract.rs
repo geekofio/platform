@@ -13,6 +13,7 @@ use geekofio_gateway::cedar_policy::{
 };
 use geekofio_gateway::{ActionRequest, Decision, DenyReason, Engine};
 use geekofio_service::{Call, Tier};
+use geekofio_store::kinds::ACTIONS;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -119,6 +120,14 @@ fn each_call_has_the_tier_of_the_table() {
         .map(|call| (call.action(), call.tier()))
         .collect();
     assert_eq!(calls, TIERS.into_iter().collect(), "{REREAD}");
+}
+
+/// A kind is registered with what a call can name, and no more.
+#[test]
+fn a_kind_lists_only_actions_a_call_can_name() {
+    let mut named: Vec<_> = examples().iter().map(Call::action).collect();
+    named.sort_unstable();
+    assert_eq!(named, ACTIONS);
 }
 
 #[test]

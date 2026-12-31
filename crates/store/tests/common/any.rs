@@ -2,31 +2,9 @@
 
 #![allow(dead_code, unused_imports)]
 
+pub use geekofio_store::kinds::ACTIONS;
 use geekofio_store::kinds::Kind;
 use sqlx::{AssertSqlSafe, PgPool};
-
-/// Every action a call can name.
-pub const ACTIONS: [&str; 19] = [
-    "accessCredential",
-    "changeWorkerProfile",
-    "contactOutsideParty",
-    "createOutsideAccount",
-    "createSubordinate",
-    "extendLease",
-    "fundSubordinate",
-    "makeRealPayment",
-    "modifyRules",
-    "proposeAmendment",
-    "publishExport",
-    "readFinding",
-    "readLedgerEntry",
-    "readPublicPage",
-    "readTask",
-    "recordSimulatedLedgerEntry",
-    "retireSubordinate",
-    "writeFinding",
-    "writeTask",
-];
 
 /// The kind's id, for a row written as raw SQL.
 pub const ID: &str = "(select k.id from geekofio.agent_kind k where k.name = 'any')";

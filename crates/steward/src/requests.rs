@@ -61,6 +61,10 @@ async fn named(pool: &PgPool, entry: &Pending) -> Named {
     let (Pending::Intact(filed) | Pending::Altered(filed)) = entry else {
         return Named::Nothing;
     };
+    if filed.nested_kind {
+        let why = "the request nests a record or set, which no approval of a kind takes";
+        return Named::Unshown(why.to_owned());
+    }
     let Some(name) = filed.strings.get(KIND_NAME) else {
         return Named::Nothing;
     };
@@ -77,7 +81,7 @@ async fn listed(pool: &PgPool, name: &str, hash: Option<&String>) -> Result<Name
         let why = "the registered list is not the one the request was filed with";
         return Ok(Named::Unshown(why.to_owned()));
     }
-    let approved = kinds::approved(pool, name, None).await?;
+    let approved = kinds::approved(pool, name).await?;
     Ok(Named::Listed { kind, approved })
 }
 

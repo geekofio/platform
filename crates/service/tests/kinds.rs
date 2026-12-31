@@ -4,19 +4,15 @@ mod common;
 
 use common::act::*;
 use common::any::ACTIONS;
+use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{Acted, ApprovalRefusal, Call, Kind};
 use geekofio_store::agents as registry;
-use geekofio_store::approval::RequestId;
 use sqlx::PgPool;
 
 const LEAST: [&str; 2] = ["createSubordinate", "readTask"];
-
-fn kind(name: &str, actions: &[&str]) -> Kind {
-    Kind::new(name, actions.iter().copied()).unwrap()
-}
 
 /// Every action but `without`.
 fn all_but(name: &str, without: &str) -> Kind {
@@ -24,29 +20,22 @@ fn all_but(name: &str, without: &str) -> Kind {
     Kind::new(name, actions).unwrap()
 }
 
-fn create_of(agent: &str, kind: Kind) -> Call {
-    Call::CreateSubordinate {
-        agent: agent.to_owned(),
-        expires_at: soon(),
-        budget_micros: 1,
-        kind,
-    }
-}
-
-/// A second root of `kind`, which approves it.
-async fn root(world: &World, name: &str, kind: &Kind) {
-    registry::create_root(&world.steward, &uid(name), false, soon(), kind)
-        .await
-        .unwrap();
-}
-
-/// An active subordinate of `kind`, registered past the service's rules.
+/// An active subordinate of `kind`, registered past the rules of the service and, for the
+/// while, of the database.
 async fn join(world: &World, parent: &str, name: &str, kind: &Kind) {
+    let set = |state: &str| {
+        format!(
+            "alter table geekofio.agent {state} trigger agent_kind_within_parent;
+             alter table geekofio.agent_activation {state} trigger agent_kind_approved"
+        )
+    };
+    world.sql(set("disable")).await;
     let (parent, name) = (uid(parent), uid(name));
     registry::propose_subordinate(&world.books, &parent, &name, soon(), kind)
         .await
         .unwrap();
     registry::activate(&world.books, &name).await.unwrap();
+    world.sql(set("enable always")).await;
 }
 
 /// Deletes a kind's list, which only the tables' owner can do.
@@ -66,11 +55,6 @@ async fn kinds_and_agents(world: &World) -> (i64, i64) {
         world.count("geekofio.agent_kind").await,
         world.count("geekofio.agent").await,
     )
-}
-
-fn has(row: &Row, name: &str, value: bool) -> bool {
-    row.context
-        .contains(&format!(r#"["{name}","bool",{value}]"#))
 }
 
 #[sqlx::test(migrations = false)]
@@ -299,7 +283,7 @@ async fn an_approval_is_for_the_list_that_was_shown(pool: PgPool) {
 async fn a_key_names_one_kind(pool: PgPool) {
     let world = World::new(pool).await;
     let shown = kind("reader", &["readTask"]);
-    let id = waiting(act(&world, "lead", "k", create_of("one", shown.clone())).await);
+    let id = queued(act(&world, "lead", "k", create_of("one", shown.clone())).await);
 
     for other in [
         kind("reader", &["writeTask"]),
@@ -314,56 +298,44 @@ async fn a_key_names_one_kind(pool: PgPool) {
     done(act(&world, "lead", "k", create_of("one", shown)).await);
 }
 
-fn waiting(acted: Acted) -> RequestId {
-    match acted {
-        Acted::Held(id) => id,
-        other => panic!("not held: {other:?}"),
-    }
-}
-
 #[sqlx::test(migrations = false)]
-async fn two_waiting_requests_of_one_new_kind_both_carry_out(pool: PgPool) {
+async fn a_subordinates_kind_lists_only_actions_this_build_knows(pool: PgPool) {
     let world = World::new(pool).await;
-    let reader = kind("reader", &["readTask"]);
-    let one = waiting(act(&world, "lead", "1", create_of("one", reader.clone())).await);
-    let two = waiting(act(&world, "lead", "2", create_of("two", reader.clone())).await);
-    world.answer(one, true).await;
-    world.answer(two, true).await;
+    // A parent whose list has a name from another build, so that the child's is within it.
+    world
+        .sql(
+            "insert into geekofio.agent_kind (name) values ('old');
+             insert into geekofio.agent_kind_action (kind_id, action)
+             select id, a from geekofio.agent_kind,
+                    unnest(array['createSubordinate', 'readTask', 'retiredAction']) as l (a)
+              where name = 'old';
+             insert into geekofio.agent (uid, expires_at, kind_id)
+             select 'Geekofio::Agent::\"elder\"', now() + interval '1 day', id
+               from geekofio.agent_kind where name = 'old';
+             insert into geekofio.agent_kind_approval (kind_id)
+             select id from geekofio.agent_kind where name = 'old'",
+        )
+        .await;
+    let micros = geekofio_store::ledger::Micros::new(10).unwrap();
+    geekofio_store::ledger::fund(&world.steward, &text("elder"), micros, "", None)
+        .await
+        .unwrap();
+    let before = kinds_and_agents(&world).await;
 
-    // The first decision approved the kind after both were filed.
-    done(act(&world, "lead", "2", create_of("two", reader.clone())).await);
-    done(act(&world, "lead", "1", create_of("one", reader)).await);
-    registry::chain(&world.books, &uid("one")).await.unwrap();
-    registry::chain(&world.books, &uid("two")).await.unwrap();
-}
+    let asked = kind("asked", &["readTask", "retiredAction"]);
+    let reason = denied(world.call("elder", create_of("new", asked)).await);
 
-#[sqlx::test(migrations = false)]
-async fn a_claim_reads_the_kind_as_its_request_found_it(pool: PgPool) {
-    let world = World::new(pool).await;
-    let reader = kind("reader", &["readTask"]);
-    let one = held(world.call("lead", create_of("one", reader.clone())).await);
-    let two = held(world.call("lead", create_of("two", reader.clone())).await);
-    world.answer(one, true).await;
-    world.answer(two, true).await;
-
-    for (name, id) in [("two", two), ("one", one)] {
-        allowed(
-            world
-                .claim("lead", create_of(name, reader.clone()), id)
-                .await,
-        );
-    }
-    // Held for its budget alone, on a kind that was approved already.
-    let big = || Call::CreateSubordinate {
-        agent: "big".to_owned(),
-        expires_at: soon(),
-        budget_micros: THRESHOLD + 1,
-        kind: reader.clone(),
-    };
-    let id = held(world.call("lead", big()).await);
-    assert!(has(&world.last().await, "kindApproved", true));
-    world.answer(id, true).await;
-    allowed(world.claim("lead", big(), id).await);
+    assert!(
+        matches!(&reason, DenyReason::RegistryRefused { message }
+            if message.contains("retiredAction")),
+        "{reason:?}"
+    );
+    assert_eq!(kinds_and_agents(&world).await, before);
+    held(
+        world
+            .call("elder", create_of("new", kind("asked", &["readTask"])))
+            .await,
+    );
     world.finish().await;
 }
 

@@ -4,11 +4,14 @@
 use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::agents::Chain;
+use geekofio_store::approval;
 use geekofio_store::kinds::{self, Kind};
 use sqlx::PgPool;
 
 use crate::error::registry;
 use crate::request::{Draft, Stage};
+
+const APPROVED: &str = "kindApproved";
 
 /// Refuses `action` unless the kind of every agent in `chain` has it.
 pub(crate) fn permits(chain: &Chain, action: &str) -> Result<(), Box<DenyReason>> {
@@ -35,22 +38,25 @@ pub(crate) fn within_parent<'a>(
 }
 
 /// Whether nobody had approved `kind` when the request at `stage` was asked, which the record
-/// says either way.
+/// says either way. A claim reads that from the filed request, whose approval may have approved
+/// the kind since, as may another's.
 pub(crate) async fn unapproved(
     pool: &PgPool,
     kind: &Kind,
     stage: Stage,
     draft: &mut Draft,
 ) -> Result<bool, Box<DenyReason>> {
-    let before = match stage {
+    let filed = match stage {
         Stage::Call => None,
-        Stage::Claim(request) => Some(request),
+        Stage::Claim(request) => approval::filed_flag(pool, request, APPROVED)
+            .await
+            .map_err(registry)?,
     };
-    let approved = kinds::approved(pool, kind.name(), before)
-        .await
-        .map_err(registry)?;
+    // A request that says the kind was approved is not taken at its word.
+    let approved =
+        kinds::approved(pool, kind.name()).await.map_err(registry)? && filed.unwrap_or(true);
     let value = RestrictedExpression::new_bool(approved);
-    draft.record.push(("kindApproved".to_owned(), value));
+    draft.record.push((APPROVED.to_owned(), value));
     Ok(!approved)
 }
 

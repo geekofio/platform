@@ -34,13 +34,19 @@ async fn join(books: &Books, parent: &str, name: &str, kind: &Kind) {
     agents::activate(&books.gateway, &uid(name)).await.unwrap();
 }
 
+/// Takes away one of the database's own checks, so that what stands behind it is seen.
+async fn unguard(books: &Books, table: &str, trigger: &str) {
+    let sql = format!("alter table geekofio.{table} disable trigger {trigger}");
+    ok(&books.owner, sql).await;
+}
+
 async fn count(pool: &PgPool, table: &'static str) -> i64 {
     let sql = sqlx::AssertSqlSafe(format!("select count(*) from geekofio.{table}"));
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
 async fn approved(books: &Books, name: &str) -> bool {
-    kinds::approved(&books.gateway, name, None).await.unwrap()
+    kinds::approved(&books.gateway, name).await.unwrap()
 }
 
 #[test]
@@ -155,11 +161,25 @@ async fn a_name_takes_one_list(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_refused_registration_leaves_no_kind(pool: PgPool) {
     let books = registry(pool).await;
-    let reader = kind("reader", &["readTask"]);
+    let reader = kind("reader", &["readTask", "writeTask"]);
     let writer = kind("writer", &["writeTask"]);
     agents::create_root(&books.steward, &uid("boss"), true, later(), &reader)
         .await
         .unwrap();
+    // A name that no action has is not registered, by either role or on its own.
+    let unknown = kind("typo", &["readTask", "readTasks"]);
+    let subordinate = propose(&books, "boss", "lead", &unknown).await;
+    let top = agents::create_root(&books.steward, &uid("two"), false, later(), &unknown).await;
+    let alone = {
+        let mut open = transaction(&books.gateway).await.unwrap();
+        kinds::propose_in(&mut open, &unknown).await
+    };
+    for refused in [subordinate, top, alone] {
+        assert!(
+            matches!(&refused, Err(StoreError::KindActionUnknown(action)) if action == "readTasks"),
+            "{refused:?}"
+        );
+    }
 
     let second = agents::create_root(&books.steward, &uid("two"), true, later(), &writer).await;
     assert!(
@@ -194,7 +214,8 @@ async fn a_refused_registration_leaves_no_kind(pool: PgPool) {
 async fn making_a_root_approves_its_kind_once(pool: PgPool) {
     let books = registry(pool).await;
     let reader = kind("reader", &["readTask"]);
-    root(&books, "boss", &kind("alpha", &["writeTask"])).await;
+    let alpha = kind("alpha", &["readTask", "writeTask"]);
+    root(&books, "boss", &alpha).await;
     // Proposed by an agent first, then approved by the person who makes a root of it.
     propose(&books, "boss", "asked", &reader).await.unwrap();
     assert!(!approved(&books, "reader").await);
@@ -209,11 +230,7 @@ async fn making_a_root_approves_its_kind_once(pool: PgPool) {
     let public = kinds::public(&books.steward).await.unwrap();
     assert_eq!(
         public,
-        [
-            kind("Zed", &["readTask", "writeTask"]),
-            kind("alpha", &["writeTask"]),
-            reader
-        ]
+        [kind("Zed", &["readTask", "writeTask"]), alpha, reader]
     );
 }
 
@@ -224,7 +241,13 @@ async fn a_chain_carries_each_agents_kind(pool: PgPool) {
     let wide = kind("wide", &["createSubordinate", "readTask"]);
     root(&books, "top", &narrow).await;
     root(&books, "other", &wide).await;
-    // Wider than its parent's, which only a caller that goes past the service can register.
+    let refused = propose(&books, "top", "mid", &wide).await;
+    assert!(
+        matches!(refused, Err(StoreError::KindWider(_))),
+        "{refused:?}"
+    );
+    // The chain is judged by every kind in it, were the database to hold a wider one.
+    unguard(&books, "agent", "agent_kind_within_parent").await;
     join(&books, "top", "mid", &wide).await;
     join(&books, "mid", "low", &wide).await;
 
@@ -244,16 +267,22 @@ async fn a_chain_carries_each_agents_kind(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn only_a_proposal_may_be_of_a_kind_nobody_approved(pool: PgPool) {
     let books = registry(pool).await;
-    let reader = kind("reader", &["readTask"]);
+    let both = kind("both", &["readTask", "writeTask"]);
     let writer = kind("writer", &["writeTask"]);
-    root(&books, "boss", &reader).await;
+    root(&books, "boss", &both).await;
     propose(&books, "boss", "lead", &writer).await.unwrap();
 
     let proposal = agents::proposal(&books.gateway, &uid("lead"))
         .await
         .unwrap();
     assert_eq!(proposal.kind(), Some(&writer));
-    // Activated past the service, it still may not act, nor may anything below it.
+    let refused = agents::activate(&books.gateway, &uid("lead")).await;
+    assert!(
+        matches!(refused, Err(StoreError::KindUnapproved(_))),
+        "{refused:?}"
+    );
+    // Were it activated all the same, it may not act, nor may anything below it.
+    unguard(&books, "agent_activation", "agent_kind_approved").await;
     agents::activate(&books.gateway, &uid("lead"))
         .await
         .unwrap();
@@ -262,7 +291,7 @@ async fn only_a_proposal_may_be_of_a_kind_nobody_approved(pool: PgPool) {
         matches!(&refused, Err(StoreError::KindUnapproved(agent)) if agent.contains("lead")),
         "{refused:?}"
     );
-    propose(&books, "lead", "worker", &reader).await.unwrap();
+    propose(&books, "lead", "worker", &writer).await.unwrap();
     let below = agents::proposal(&books.gateway, &uid("worker")).await;
     assert!(
         matches!(below, Err(StoreError::KindUnapproved(_))),
@@ -277,7 +306,7 @@ async fn a_kind_that_cannot_be_read_refuses_the_chain(pool: PgPool) {
     let books = registry(pool).await;
     let reader = kind("reader", &["readTask"]);
     root(&books, "boss", &reader).await;
-    propose(&books, "boss", "lead", &kind("writer", &["writeTask"]))
+    propose(&books, "boss", "lead", &kind("writer", &["readTask"]))
         .await
         .unwrap();
     let tamper = async |sql: &str| {

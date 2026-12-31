@@ -42,9 +42,6 @@ create table geekofio.agent_kind_approval (
     request_id pg_catalog.int8
         constraint agent_kind_approval_of_a_request
             references geekofio.approval_request (id),
-    -- The latest request there had been at the approval: any later id was filed on an
-    -- approved kind.
-    last_request pg_catalog.int8,
     approved_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp()
 );
 
@@ -61,7 +58,8 @@ begin
 end
 $$;
 
--- A kind's list is fixed when the kind is made.
+-- A kind's list is fixed when the kind is made. A restored database counts its transactions
+-- afresh and can reach `made_in` again, so a kind in use or approved takes nothing either.
 create function geekofio.agent_kind_action_allowed() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -70,6 +68,12 @@ begin
         select from geekofio.agent_kind k
          where k.id operator(pg_catalog.=) new.kind_id
            and k.made_in operator(pg_catalog.=) pg_catalog.pg_current_xact_id())
+        or exists (
+            select from geekofio.agent_kind_approval p
+             where p.kind_id operator(pg_catalog.=) new.kind_id)
+        or exists (
+            select from geekofio.agent a
+             where a.kind_id operator(pg_catalog.=) new.kind_id)
     then
         raise exception using
             errcode = 'check_violation',
@@ -98,7 +102,8 @@ $$;
 
 -- With no request, only the steward approves, and only the kind of a top-level agent. With
 -- one, the request must be an approved create that names this kind and the hash of its list:
--- SHA-256, in hex, of the actions in byte order with a comma between.
+-- SHA-256, in hex, of the actions in byte order with a comma between. Its context must be
+-- flat and name one kind, so that the steward is shown all that it says of kinds.
 create function geekofio.agent_kind_approval_allowed() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -106,9 +111,6 @@ declare
     named pg_catalog.text;
     listed pg_catalog.text;
 begin
-    select r.id into new.last_request
-      from geekofio.approval_request r order by r.id desc limit 1;
-
     if new.request_id is null then
         if not pg_catalog.pg_has_role('geekofio_steward'::pg_catalog.name, 'usage')
             or not exists (
@@ -134,24 +136,45 @@ begin
       from geekofio.agent_kind k
      where k.id operator(pg_catalog.=) new.kind_id;
 
-    -- The context is a list of `[name, tag, payload]` nodes.
+    -- The context is a list of `[name, tag, payload]` nodes, its own record first. Any other
+    -- record or set is nested in it.
     if not exists (
         select from geekofio.approval_request r
           join geekofio.approval_decision d on d.request_id operator(pg_catalog.=) r.id
+         cross join lateral (
+             select pg_catalog.count(*) filter (where
+                        n.place operator(pg_catalog.>) 1
+                        and (n.node operator(pg_catalog.->>) 1)
+                            operator(pg_catalog.=) any (array['record', 'set']))
+                        as nested,
+                    pg_catalog.count(*) filter (where
+                        (n.node operator(pg_catalog.->>) 0) operator(pg_catalog.=) 'kindName')
+                        as names,
+                    pg_catalog.count(*) filter (where
+                        (n.node operator(pg_catalog.->>) 0) operator(pg_catalog.=) 'kindName'
+                        and (n.node operator(pg_catalog.->>) 1) operator(pg_catalog.=) 'string'
+                        and (n.node operator(pg_catalog.->>) 2) operator(pg_catalog.=) named)
+                        as of_this_name,
+                    pg_catalog.count(*) filter (where
+                        (n.node operator(pg_catalog.->>) 0)
+                            operator(pg_catalog.=) 'kindActionsHash')
+                        as hashes,
+                    pg_catalog.count(*) filter (where
+                        (n.node operator(pg_catalog.->>) 0)
+                            operator(pg_catalog.=) 'kindActionsHash'
+                        and (n.node operator(pg_catalog.->>) 1) operator(pg_catalog.=) 'string'
+                        and (n.node operator(pg_catalog.->>) 2) operator(pg_catalog.=) listed)
+                        as of_this_list
+               from pg_catalog.json_array_elements(r.context)
+                        with ordinality as n (node, place)) as c
          where r.id operator(pg_catalog.=) new.request_id
            and d.approved
            and r.action operator(pg_catalog.=) 'Geekofio::Action::"createSubordinate"'
-           and exists (
-               select from pg_catalog.json_array_elements(r.context) as n (node)
-                where (n.node operator(pg_catalog.->>) 0) operator(pg_catalog.=) 'kindName'
-                  and (n.node operator(pg_catalog.->>) 1) operator(pg_catalog.=) 'string'
-                  and (n.node operator(pg_catalog.->>) 2) operator(pg_catalog.=) named)
-           and exists (
-               select from pg_catalog.json_array_elements(r.context) as n (node)
-                where (n.node operator(pg_catalog.->>) 0)
-                          operator(pg_catalog.=) 'kindActionsHash'
-                  and (n.node operator(pg_catalog.->>) 1) operator(pg_catalog.=) 'string'
-                  and (n.node operator(pg_catalog.->>) 2) operator(pg_catalog.=) listed))
+           and c.nested operator(pg_catalog.=) 0
+           and c.names operator(pg_catalog.=) 1
+           and c.of_this_name operator(pg_catalog.=) 1
+           and c.hashes operator(pg_catalog.=) 1
+           and c.of_this_list operator(pg_catalog.=) 1)
     then
         raise exception using
             errcode = 'check_violation',
@@ -182,6 +205,57 @@ begin
 end
 $$;
 
+-- The next two keep the gateway's rules against a gateway that writes the registry itself.
+create function geekofio.agent_kind_within_parent() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    -- A null kind is left to the column's own rule.
+    if new.parent_id is not null and new.kind_id is not null and (
+        not exists (
+            select from geekofio.agent_kind_action c
+             where c.kind_id operator(pg_catalog.=) new.kind_id)
+        or exists (
+            select from geekofio.agent_kind_action c
+             where c.kind_id operator(pg_catalog.=) new.kind_id
+               and not exists (
+                   select from geekofio.agent p
+                     join geekofio.agent_kind_action a
+                       on a.kind_id operator(pg_catalog.=) p.kind_id
+                    where p.id operator(pg_catalog.=) new.parent_id
+                      and a.action operator(pg_catalog.=) c.action)))
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'agent_kind_within_parent',
+            message = 'a subordinate''s kind lists only what its parent''s does';
+    end if;
+    return new;
+end
+$$;
+
+create function geekofio.agent_kind_approved() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if not exists (
+        select from geekofio.agent a
+          join geekofio.agent_kind_approval p on p.kind_id operator(pg_catalog.=) a.kind_id
+         where a.id operator(pg_catalog.=) new.agent_id)
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'agent_activation_of_an_approved_kind',
+            message = 'nobody has approved the agent''s kind';
+    end if;
+    return new;
+end
+$$;
+
+create trigger agent_kind_within_parent before insert on geekofio.agent
+    for each row execute function geekofio.agent_kind_within_parent();
+create trigger agent_kind_approved before insert on geekofio.agent_activation
+    for each row execute function geekofio.agent_kind_approved();
 create trigger agent_kind_made before insert on geekofio.agent_kind
     for each row execute function geekofio.agent_kind_made();
 create constraint trigger agent_kind_listed after insert on geekofio.agent_kind
@@ -204,6 +278,8 @@ create trigger agent_kind_is_final
     for each statement execute function geekofio.agent_is_final();
 
 -- `always` keeps them firing under `session_replication_role = replica`.
+alter table geekofio.agent enable always trigger agent_kind_within_parent;
+alter table geekofio.agent_activation enable always trigger agent_kind_approved;
 alter table geekofio.agent_kind enable always trigger agent_kind_made;
 alter table geekofio.agent_kind enable always trigger agent_kind_listed;
 alter table geekofio.agent_kind_action enable always trigger agent_kind_action_allowed;
@@ -213,6 +289,8 @@ alter table geekofio.agent_kind enable always trigger agent_kind_is_final;
 alter table geekofio.agent_kind_action enable always trigger agent_kind_is_final;
 alter table geekofio.agent_kind_approval enable always trigger agent_kind_is_final;
 
+revoke all on function geekofio.agent_kind_within_parent() from public;
+revoke all on function geekofio.agent_kind_approved() from public;
 revoke all on function geekofio.agent_kind_made() from public;
 revoke all on function geekofio.agent_kind_action_allowed() from public;
 revoke all on function geekofio.agent_kind_listed() from public;
@@ -245,6 +323,8 @@ begin
                      p.proacl, p.proowner
                 from pg_catalog.pg_proc p
                where p.oid operator(pg_catalog.=) any (array[
+                         'geekofio.agent_kind_within_parent()'::pg_catalog.regprocedure,
+                         'geekofio.agent_kind_approved()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_made()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_action_allowed()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_listed()'::pg_catalog.regprocedure,

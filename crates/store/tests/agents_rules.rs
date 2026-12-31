@@ -56,10 +56,11 @@ async fn an_agent_cannot_be_its_own_ancestor(pool: PgPool) {
 
     inactive(&books.gateway, child_of_id("x", &next.to_string())).await;
     inactive(&books.gateway, own).await;
-    // The constraint stands behind the trigger.
+    // The constraint stands behind the triggers.
     ok(
         &books.owner,
-        "alter table geekofio.agent disable trigger agent_authorise",
+        "alter table geekofio.agent disable trigger agent_authorise;
+         alter table geekofio.agent disable trigger agent_kind_within_parent",
     )
     .await;
     let older = Some("agent_parent_is_older");
@@ -319,7 +320,8 @@ async fn only_a_root_is_at_depth_0(pool: PgPool) {
     // The trigger sets the depth, and the constraint stands behind it.
     ok(
         &books.owner,
-        "alter table geekofio.agent disable trigger agent_authorise",
+        "alter table geekofio.agent disable trigger agent_authorise;
+         alter table geekofio.agent disable trigger agent_kind_within_parent",
     )
     .await;
     let row = |name: &str, parent: &str, depth: i32| {

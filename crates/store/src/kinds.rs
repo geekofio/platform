@@ -9,7 +9,6 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::agents::Chain;
-use crate::approval::RequestId;
 use crate::{StoreError, Transaction};
 
 /// The context attributes of a create that say which kind it is. The service writes them, the
@@ -18,6 +17,29 @@ pub const KIND_NAME: &str = "kindName";
 pub const KIND_ACTIONS_HASH: &str = "kindActionsHash";
 
 pub const MAX_KIND_ACTIONS: usize = 64;
+
+/// The actions this build knows, in byte order. A kind is registered with no other.
+pub const ACTIONS: [&str; 19] = [
+    "accessCredential",
+    "changeWorkerProfile",
+    "contactOutsideParty",
+    "createOutsideAccount",
+    "createSubordinate",
+    "extendLease",
+    "fundSubordinate",
+    "makeRealPayment",
+    "modifyRules",
+    "proposeAmendment",
+    "publishExport",
+    "readFinding",
+    "readLedgerEntry",
+    "readPublicPage",
+    "readTask",
+    "recordSimulatedLedgerEntry",
+    "retireSubordinate",
+    "writeFinding",
+    "writeTask",
+];
 
 const MOST_CHARS: usize = 64;
 
@@ -122,15 +144,11 @@ const FIND: &str = "
      where k.name operator(pg_catalog.=) $1
 ";
 
-// Against a request, only an approval made before it was filed counts, so that a claim reads
-// what the request was filed on, though its own approval has approved the kind since.
 const APPROVED: &str = "
     select exists (
         select from geekofio.agent_kind_approval p
           join geekofio.agent_kind k on k.id operator(pg_catalog.=) p.kind_id
-         where k.name operator(pg_catalog.=) $1
-           and ($2::pg_catalog.int8 is null
-                or coalesce(p.last_request, 0) operator(pg_catalog.<) $2))
+         where k.name operator(pg_catalog.=) $1)
 ";
 
 const PUBLIC: &str = "
@@ -146,7 +164,7 @@ const PUBLIC: &str = "
 type Row = (Option<String>, Option<Vec<String>>);
 
 /// Registers `kind`, approved by nobody. A name that is registered with the same list is left as
-/// it is, and with another list is refused.
+/// it is, and with another list is refused. So is an action that is not one of [`ACTIONS`].
 pub async fn propose_in(transaction: &mut Transaction, kind: &Kind) -> Result<(), StoreError> {
     let doubted = transaction.doubt();
     let proposed = propose(transaction, kind).await;
@@ -155,6 +173,9 @@ pub async fn propose_in(transaction: &mut Transaction, kind: &Kind) -> Result<()
 }
 
 pub(crate) async fn propose(transaction: &mut PgConnection, kind: &Kind) -> Result<(), StoreError> {
+    if let Some(unknown) = kind.actions().find(|action| !ACTIONS.contains(action)) {
+        return Err(StoreError::KindActionUnknown(unknown.to_owned()));
+    }
     let made: Option<i64> = sqlx::query_scalar(INSERT)
         .bind(kind.name())
         .fetch_optional(&mut *transaction)
@@ -181,16 +202,10 @@ pub async fn find(executor: impl PgExecutor<'_>, name: &str) -> Result<Option<Ki
         .transpose()
 }
 
-/// Whether a person has approved the kind `name`, and, if `before` is a request, had done so
-/// when it was filed.
-pub async fn approved(
-    executor: impl PgExecutor<'_>,
-    name: &str,
-    before: Option<RequestId>,
-) -> Result<bool, StoreError> {
+/// Whether a person has approved the kind `name`.
+pub async fn approved(executor: impl PgExecutor<'_>, name: &str) -> Result<bool, StoreError> {
     Ok(sqlx::query_scalar(APPROVED)
         .bind(name)
-        .bind(before.map(|request| request.0))
         .fetch_one(executor)
         .await?)
 }
