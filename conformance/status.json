@@ -160,7 +160,8 @@
         "Asking again under a key whose action has ended gives the recorded answer, and under a key held for a pending request gives the hold, without that comparison and with no effect.",
         "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind.",
         "A stop voids the approval of a kind that no agent has been created under, and a person must then approve it again on a new request. Once an agent has been created under a kind, its approval stands.",
-        "The steward can retire a kind that no active agent has. Nothing is then created under it, its name is never used again, and the gateway logs the retirement when it next writes an entry."
+        "The steward can retire a kind that no active agent has. Nothing is then created under it, its name is never used again, and the gateway logs the retirement when it next writes an entry.",
+        "The line for a subordinate's budget is judged on its monthly allowance with the new sum added, so smaller sums for one subordinate are added up."
       ],
       "cases": [
         {
@@ -222,10 +223,17 @@
         {
           "says": "An agent asks for a subordinate of a retired kind. Refused.",
           "test": "crates/service/tests/kinds_stop.rs::nothing_is_created_under_a_retired_kind"
+        },
+        {
+          "says": "With the line at 500, an agent funds a subordinate with 300 and then 300 more. The second waits for the steward.",
+          "test": "crates/service/tests/allowance.rs::a_second_fund_that_takes_the_allowance_over_the_line_is_held"
+        },
+        {
+          "says": "An agent sends two such requests at the same moment. Only one goes through.",
+          "test": "crates/service/tests/allowance.rs::two_funds_at_once_cannot_both_pass_under_the_line"
         }
       ],
       "missing": [
-        "The threshold is applied to each request, so smaller budgets for one purpose are not added up.",
         "The threshold is a setting the software is given, and the software does not publish it.",
         "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
         "Model calls are never held for a human, whatever they cost.",
@@ -251,7 +259,8 @@
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else.",
         "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries.",
-        "An auditor can check whether the database's protections are still the ones the release ships."
+        "An auditor can check whether the database's protections are still the ones the release ships.",
+        "Each allowance the steward sets for a top-level agent gets one entry of its own when the gateway next writes one."
       ],
       "cases": [
         {
@@ -285,11 +294,15 @@
         {
           "says": "The database owner switches off a protection of the log and widens a grant. The auditor's check names both.",
           "test": "crates/steward/tests/schema.rs::each_difference_is_said_under_its_kind"
+        },
+        {
+          "says": "The steward sets an allowance and later withdraws it. The log holds one entry for each.",
+          "test": "crates/store/tests/allowance.rs::the_log_holds_one_entry_for_each_of_the_stewards_allowances"
         }
       ],
       "missing": [
         "Model calls get no log entry.",
-        "The steward's decisions, funding, spending caps, new top-level agents and closes of dead reservations get no log entry of their own.",
+        "The steward's decisions, spending caps, new top-level agents, closes of dead reservations and money its database role writes straight into the ledger get no log entry of their own.",
         "Nothing keeps a fingerprint of the log outside the system by itself, because nothing runs the code that would store it.",
         "Nothing keeps personal data out of the log, since resource names are free text.",
         "Only notes on stops and reasons for resuming are kept where they can be deleted, no command deletes them, and there is still no way to delete personal data on request.",
@@ -304,7 +317,10 @@
       "summary": "A subordinate's budget and permissions must come from within its parent's, and agent spending must be capped.",
       "status": "partly",
       "does": [
-        "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it, and the gateway moves it when it carries out a create or a fund.",
+        "Every budget is a monthly allowance, by calendar month in UTC. The first cost, model call, settlement, budget request or allowance change of a month makes every balance again from the allowances, so unspent room does not carry over.",
+        "A subordinate's allowance is taken from its parent's budget for the month, and the ledger refuses to overdraw it. Creating or funding a subordinate adds to its allowance.",
+        "A top-level agent's allowance is set, lowered or withdrawn by the steward and drawn from the monthly cap, and a raise that would pass the cap is refused.",
+        "Where there is not enough, what has been spent comes off first and subordinates are covered first created first, as are top-level agents when the cap is lowered. An agent left out is refused and not retired.",
         "A subordinate is permitted only what every agent above it is also permitted.",
         "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent.",
@@ -363,6 +379,38 @@
         {
           "says": "The gateway's database role tries to retire a top-level agent, and the steward's a subordinate. Refused.",
           "test": "crates/store/tests/retire_rules.rs::each_role_retires_only_its_own"
+        },
+        {
+          "says": "An agent spends part of its allowance and the month ends. The next month it has the allowance and no more.",
+          "test": "crates/store/tests/allowance.rs::unspent_room_does_not_carry_over"
+        },
+        {
+          "says": "A new month begins and nobody funds anything. The first cost of the month finds every allowance renewed.",
+          "test": "crates/store/tests/allowance.rs::the_first_write_of_a_month_renews_every_allowance"
+        },
+        {
+          "says": "A parent's allowance is lowered below what its subordinates have. The one created first is covered first.",
+          "test": "crates/store/tests/allowance.rs::a_shortfall_covers_the_first_created_first"
+        },
+        {
+          "says": "A parent spends from its own budget before its subordinates are covered. They share what is left.",
+          "test": "crates/store/tests/allowance.rs::what_the_parent_has_spent_comes_off_before_its_subordinates"
+        },
+        {
+          "says": "An agent the money does not reach tries to spend. Refused, and it is not retired.",
+          "test": "crates/store/tests/allowance.rs::an_agent_left_out_is_refused_and_not_retired"
+        },
+        {
+          "says": "The steward raises top-level allowances past the monthly cap. Refused.",
+          "test": "crates/store/tests/allowance.rs::top_level_allowances_cannot_pass_the_cap"
+        },
+        {
+          "says": "The cap is lowered below the top-level allowances. The one created first is covered first.",
+          "test": "crates/store/tests/allowance.rs::a_lowered_cap_covers_the_first_created_first"
+        },
+        {
+          "says": "The table of allowances cannot be read. Every cost and model call is refused.",
+          "test": "crates/store/tests/allowance.rs::an_allowance_table_that_cannot_be_read_refuses"
         }
       ],
       "missing": [
@@ -471,7 +519,6 @@
     "The charter forbids deciding about a person's standing, and the policies have no action for it.",
     "The charter lets an agent retire its own subordinates, and the policies also let it retire or fund agents further down.",
     "The charter frees creating and funding subordinates of an existing kind, and the policies do not check the kind.",
-    "The charter sets the line for a subordinate at 25 dollars a month, and the policies only take a yes or no on whether one request is above the line.",
     "The charter pauses an agent for a human decision when a job is projected to run worse than planned, and the policies have nothing for it."
   ],
   "example": {
