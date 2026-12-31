@@ -277,38 +277,6 @@ async fn a_statement_that_skips_an_agent_of_a_line_strands_nothing(pool: PgPool)
     assert_eq!(free(&books, ["boss"]).await, [9_000]);
 }
 
-/// The account is short by what the charge passed what it had, which is nothing once the money
-/// has gone back.
-#[sqlx::test(migrations = false)]
-async fn a_charge_above_its_reservation_after_retirement_leaves_the_account_short(pool: PgPool) {
-    let books = deep(pool).await;
-    let held = reserve(&books.gateway, &text("worker"), 100).await.unwrap();
-    agents::retire(&books.gateway, &uid("lead")).await.unwrap();
-    assert_eq!(free(&books, ["boss"]).await, [8_900]);
-
-    settle(&books.gateway, held, 150).await.unwrap();
-
-    assert_eq!(free(&books, ["worker", "boss"]).await, [-50, 8_900]);
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_late_charge_on_a_closed_reservation_is_short_the_whole_of_it(pool: PgPool) {
-    let books = deep(pool).await;
-    let dead = reserve(&books.gateway, &text("worker"), 100).await.unwrap();
-    backdate(&books.owner, dead.0, MIN_CLOSE_AGE * 2).await;
-    agents::retire(&books.gateway, &uid("lead")).await.unwrap();
-    reservation::close(&books.steward, dead, "the process died")
-        .await
-        .unwrap();
-    assert_eq!(free(&books, ["worker", "boss"]).await, [0, 9_000]);
-
-    reservation::record(&books.gateway, dead, &money::charge(70))
-        .await
-        .unwrap();
-
-    assert_eq!(free(&books, ["worker", "boss"]).await, [-70, 9_000]);
-}
-
 #[sqlx::test(migrations = false)]
 async fn an_overrun_account_in_the_line_takes_what_it_lacks_from_below(pool: PgPool) {
     let books = deep(pool).await;

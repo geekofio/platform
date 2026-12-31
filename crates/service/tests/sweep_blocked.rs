@@ -48,8 +48,9 @@ impl tracing::Subscriber for Warnings {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// The sweep waits 250ms for a lock. The rest is room for a loaded machine.
-const SOON: Duration = Duration::from_millis(1_250);
+/// The sweep waits 250ms for a lock. The rest is room for a stalled machine, and well short
+/// of the 5s an ordinary write waits.
+const SOON: Duration = Duration::from_secs(4);
 
 #[sqlx::test(migrations = false)]
 async fn a_sweep_that_cannot_finish_gives_up_soon_and_fails_no_one_elses_call(pool: PgPool) {

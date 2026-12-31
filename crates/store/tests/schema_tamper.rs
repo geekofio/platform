@@ -170,9 +170,17 @@ case!(
        enable always trigger agent_serialise,
        enable always trigger agent_is_final",
     [
+        "constraint trigger | agent_retirement_cause_is_an_agent running RI_FKey_check_ins on \
+         geekofio.agent_retirement | state origin -> disabled",
+        "constraint trigger | agent_retirement_cause_is_an_agent running RI_FKey_check_upd on \
+         geekofio.agent_retirement | state origin -> disabled",
         "constraint trigger | agent_retirement_of_an_agent running RI_FKey_check_ins on \
          geekofio.agent_retirement | state origin -> disabled",
         "constraint trigger | agent_retirement_of_an_agent running RI_FKey_check_upd on \
+         geekofio.agent_retirement | state origin -> disabled",
+        "constraint trigger | ledger_transaction_of_a_retirement running RI_FKey_noaction_del on \
+         geekofio.agent_retirement | state origin -> disabled",
+        "constraint trigger | ledger_transaction_of_a_retirement running RI_FKey_noaction_upd on \
          geekofio.agent_retirement | state origin -> disabled",
     ]
 );

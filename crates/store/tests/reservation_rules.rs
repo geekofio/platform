@@ -462,10 +462,10 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             ("model_excess_charge", false),
             ("model_reservation_allowed", true),
             ("model_reservation_hold", true),
+            ("model_send_up", true),
             ("model_settlement_allowed", true),
             ("model_settlement_charge", false),
             ("model_settlement_release", true),
-            ("model_settlement_return", true),
             ("settlement_asks", false),
         ]
         .map(|(name, definer)| (name.to_owned(), definer, path.clone(), 0))
@@ -486,9 +486,11 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             "model_close_allowed",
             "model_close_is_final",
             "model_close_settle",
+            "model_excess_after_retirements",
             "model_excess_allowed",
             "model_excess_charge",
             "model_excess_is_final",
+            "model_excess_return",
             "model_reservation_allowed",
             "model_reservation_hold",
             "model_reservation_is_final",

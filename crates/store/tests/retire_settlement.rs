@@ -167,7 +167,7 @@ async fn a_close_waiting_for_the_registry_holds_up_no_cost(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_reservation_is_settled_or_closed_at_read_committed_only(pool: PgPool) {
+async fn a_reservation_is_charged_or_closed_at_read_committed_only(pool: PgPool) {
     let books = held_below_a_retired_agent(pool).await;
     for level in ["repeatable read", "serializable"] {
         for (role, end) in [("gateway", SETTLE), ("steward", CLOSE)] {
@@ -179,4 +179,10 @@ async fn a_reservation_is_settled_or_closed_at_read_committed_only(pool: PgPool)
         }
     }
     ok(&books.gateway, SETTLE).await;
+
+    let excess = "insert into geekofio.model_excess (reservation_id, billed_micros)
+                  select id, 200 from geekofio.model_reservation";
+    let sql = format!("begin isolation level repeatable read; {excess}; commit");
+    refused(&books.gateway, sql, UNSUPPORTED, None).await;
+    ok(&books.gateway, excess).await;
 }

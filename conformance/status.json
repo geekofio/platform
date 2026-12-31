@@ -265,7 +265,8 @@
         "The gateway refuses a subordinate whose kind lists an action that its parent's does not.",
         "Retiring an agent retires every agent below it, and what none of them has spent or set aside goes back to the agent above, or to the funding source from a top-level agent.",
         "An agent past its expiry is retired, with those below it, at the next request to the gateway or model call, whoever makes it, or a later one if that cannot finish.",
-        "Only the steward retires a top-level agent, and the gateway every other."
+        "Only the steward retires a top-level agent, and the gateway every other.",
+        "What a retired agent spends after its money has gone back, such as above what was set aside, is charged to the nearest agent above that is not retired, or to the funding source."
       ],
       "cases": [
         {
@@ -320,7 +321,6 @@
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "A cost recorded after a retired agent's money has gone back, such as one above what was set aside or a late one on a closed reservation, leaves that account short.",
         "Model calls are not checked against the agent's kind."
       ]
     },
