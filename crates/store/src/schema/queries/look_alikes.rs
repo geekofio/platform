@@ -2,7 +2,8 @@
 
 // Casts belong to no schema, so one between two built-in types answers inside every function.
 // Only a superuser can add to `pg_catalog`. OIDs from 16384 up are made after the cluster was.
-// The migration record's name is one other applications use, and is not matched.
+// The migration record's name is one other applications use, and is not matched. Every
+// statement the release sends qualifies its operators, so one on built-in types answers none.
 pub(super) const LOOK_ALIKES: &str = "
     , our_types (oid) as (
         select y.oid from pg_catalog.pg_type y
@@ -13,14 +14,6 @@ pub(super) const LOOK_ALIKES: &str = "
           join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) r.oid
           join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
          where n.nspname operator(pg_catalog.=) 'geekofio'
-    ), pinned (name) as (
-        select pg_catalog.btrim(u.part, ' \"')
-          from functions f
-          join pg_catalog.pg_proc q on q.oid operator(pg_catalog.=) f.oid
-         cross join lateral pg_catalog.unnest(q.proconfig) s (entry)
-         cross join lateral pg_catalog.unnest(pg_catalog.string_to_array(
-                   pg_catalog.split_part(s.entry, '=', 2), ',')) u (part)
-         where pg_catalog.starts_with(s.entry, 'search_path=')
     ), outsiders (kind, object) as (
         select 'function', pg_catalog.concat(
                    e.name, '.', pg_catalog.quote_ident(p.proname::pg_catalog.text),
@@ -58,9 +51,6 @@ pub(super) const LOOK_ALIKES: &str = "
                    select from our_types y
                     where y.oid operator(pg_catalog.=) any (
                               array[p.oprleft, p.oprright, p.oprresult]))
-            or exists (
-                   select from pinned s
-                    where s.name operator(pg_catalog.=) pg_catalog.btrim(e.name, '\"'))
          union all
         select 'cast', x.identity
           from pg_catalog.pg_cast c

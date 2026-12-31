@@ -142,6 +142,14 @@ fn sentence(difference: &Difference) -> String {
             "function {} runs as its owner, within reach of the application's roles",
             quoted(object)
         )),
+        ("outside trigger", Change::Unexpected) => Some(format!(
+            "trigger {} runs one of this release's functions",
+            named(object)
+        )),
+        ("outside aggregate", Change::Unexpected) => Some(format!(
+            "aggregate {} runs one of this release's security definer functions",
+            quoted(object)
+        )),
         ("outside schema", Change::Unexpected) => {
             object.split_once(" owned by ").map(|(schema, role)| {
                 format!(
@@ -373,6 +381,18 @@ mod tests {
                 "public.f()",
                 Change::Unexpected,
                 "function `public.f()` runs as its owner, within reach of the application's roles",
+            ),
+            (
+                "outside trigger",
+                "t on public.t",
+                Change::Unexpected,
+                "trigger `t` on `public.t` runs one of this release's functions",
+            ),
+            (
+                "outside aggregate",
+                "public.r(text)",
+                Change::Unexpected,
+                "aggregate `public.r(text)` runs one of this release's security definer functions",
             ),
             (
                 "outside schema",

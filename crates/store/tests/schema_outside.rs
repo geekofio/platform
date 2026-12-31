@@ -52,6 +52,89 @@ case!(
      create trigger t before insert on public.t for each row execute function public.f()",
     ["outside function | public.f() | unexpected"]
 );
+// Migration 0003 names this: the trigger moves balances with no movement recorded.
+case!(
+    one_of_our_trigger_functions_on_a_table_elsewhere,
+    "create table public.t (like geekofio.ledger_transaction);
+     create trigger t after insert on public.t
+       for each row execute function geekofio.ledger_apply();
+     grant insert on public.t to geekofio_gateway",
+    ["outside trigger | t on public.t | unexpected"]
+);
+case!(
+    one_of_our_invoker_trigger_functions_elsewhere,
+    "create table public.t (x int);
+     create trigger t before insert on public.t
+       for each row execute function geekofio.audit_entry_is_final()",
+    ["outside trigger | t on public.t | unexpected"]
+);
+// An aggregate runs its functions without asking whether the caller may execute them.
+case!(
+    a_function_elsewhere_that_an_aggregate_steps_with,
+    "create function public.w(int, int) returns int language sql security definer
+       as 'select 0';
+     revoke all on function public.w(int, int) from public;
+     create aggregate public.total(int) (sfunc = public.w, stype = int, initcond = '0')",
+    ["outside function | public.w(integer, integer) | unexpected"]
+);
+case!(
+    a_function_elsewhere_that_an_aggregate_ends_with,
+    "create function public.w(int) returns int language sql security definer as 'select 0';
+     revoke all on function public.w(int) from public;
+     create function public.keep(int, int) returns int language sql as 'select $1';
+     create aggregate public.total(int)
+       (sfunc = public.keep, stype = int, initcond = '0', finalfunc = public.w)",
+    ["outside function | public.w(integer) | unexpected"]
+);
+case!(
+    a_function_elsewhere_that_an_aggregate_combines_with,
+    "create function public.w(int, int) returns int language sql security definer
+       as 'select 0';
+     revoke all on function public.w(int, int) from public;
+     create function public.keep(int, int) returns int language sql as 'select $1';
+     create aggregate public.total(int)
+       (sfunc = public.keep, stype = int, initcond = '0', combinefunc = public.w)",
+    ["outside function | public.w(integer, integer) | unexpected"]
+);
+case!(
+    a_function_elsewhere_that_a_moving_aggregate_steps_with,
+    "create function public.w(int, int) returns int language sql security definer
+       as 'select 0';
+     revoke all on function public.w(int, int) from public;
+     create function public.keep(int, int) returns int language sql as 'select $1';
+     create aggregate public.total(int)
+       (sfunc = public.keep, stype = int, initcond = '0', msfunc = public.w,
+        minvfunc = public.keep, mstype = int, minitcond = '0')",
+    ["outside function | public.w(integer, integer) | unexpected"]
+);
+case!(
+    a_function_elsewhere_that_a_moving_aggregate_takes_back_with,
+    "create function public.w(int, int) returns int language sql security definer
+       as 'select 0';
+     revoke all on function public.w(int, int) from public;
+     create function public.keep(int, int) returns int language sql as 'select $1';
+     create aggregate public.total(int)
+       (sfunc = public.keep, stype = int, initcond = '0', msfunc = public.keep,
+        minvfunc = public.w, mstype = int, minitcond = '0')",
+    ["outside function | public.w(integer, integer) | unexpected"]
+);
+case!(
+    a_function_elsewhere_that_a_moving_aggregate_ends_with,
+    "create function public.w(int) returns int language sql security definer as 'select 0';
+     revoke all on function public.w(int) from public;
+     create function public.keep(int, int) returns int language sql as 'select $1';
+     create aggregate public.total(int)
+       (sfunc = public.keep, stype = int, initcond = '0', msfunc = public.keep,
+        minvfunc = public.keep, mstype = int, minitcond = '0', mfinalfunc = public.w)",
+    ["outside function | public.w(integer) | unexpected"]
+);
+case!(
+    an_aggregate_over_one_of_our_definer_functions,
+    "create function public.keep(text, text) returns text language sql as 'select $2';
+     create aggregate public.r(text)
+       (sfunc = public.keep, stype = text, finalfunc = geekofio.ledger_hold_return)",
+    ["outside aggregate | public.r(text) | unexpected"]
+);
 case!(
     a_schema_that_one_of_the_three_owns,
     "create schema x authorization geekofio_gateway",
@@ -77,17 +160,6 @@ case!(
        as 'select true';
      create operator public.= (leftarg = geekofio.agent, rightarg = int, function = public.same)",
     ["look-alike | operator public.=(geekofio.agent,integer) | unexpected"]
-);
-case!(
-    an_operator_on_a_path_that_a_function_pins,
-    "create function public.same(text, text) returns boolean language sql as 'select true';
-     create operator public.= (leftarg = text, rightarg = text, function = public.same);
-     alter function geekofio.audit_entry_is_final() set search_path = public, pg_catalog",
-    [
-        "function | geekofio.audit_entry_is_final() | settings search_path=pg_catalog, pg_temp \
-         -> search_path=public, pg_catalog",
-        "look-alike | operator public.=(pg_catalog.text,pg_catalog.text) | unexpected",
-    ]
 );
 case!(
     a_cast_to_one_of_our_rows,
