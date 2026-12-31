@@ -5,7 +5,7 @@ mod common;
 
 use common::held::*;
 use common::*;
-use geekofio_gateway::DenyReason;
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
 use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
@@ -239,7 +239,7 @@ async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     assert!(!permit.good_at(&world.gateway).await);
     let fresh = permitted(ask(&world, read_task(), 3).await);
     assert!(fresh.good_at(&world.gateway).await);
-    world.record_hash([0; 32]).await;
+    world.record(PolicyFiles::CARRIED).await;
     assert!(!fresh.good_at(&world.gateway).await, "another record");
 }
 
