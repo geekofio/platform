@@ -89,7 +89,7 @@ const UNLOGGED: &str = r#"
       ) act
      order by act.kind operator(pg_catalog.=) 'retirement',
               act.kind operator(pg_catalog.=) 'adoption', act.stop_id nulls last,
-              act.adoption_id, act.at, act.kind operator(pg_catalog.=) 'resume'
+              act.adoption_id, act.kind operator(pg_catalog.=) 'resume', act.at
 "#;
 
 #[derive(sqlx::FromRow)]

@@ -10,7 +10,7 @@ use books::*;
 use common::audit::{append, assert_sound};
 use common::{DAY, check_in, session};
 use geekofio_store::kinds::{self, Kind};
-use geekofio_store::{StoreError, agents, transaction};
+use geekofio_store::{StoreError, agents, stop, transaction};
 use named::{kind, registry, soon, uid};
 use sqlx::PgPool;
 
@@ -185,6 +185,30 @@ async fn nothing_is_created_under_a_retired_kind(pool: PgPool) {
     root(&books, "writes", &kind("writer", &["writeTask"]))
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retired_kind_a_person_approved_stays_listed_after_a_stop(pool: PgPool) {
+    let books = proposed(pool).await;
+    ok(&books.owner, APPROVE_PROPOSED).await;
+    let listed = async || {
+        let public = kinds::public(&books.steward).await.unwrap();
+        public
+            .into_iter()
+            .map(|listed| (listed.kind.name().to_owned(), listed.retired))
+            .collect::<Vec<_>>()
+    };
+    let alpha = ("alpha".to_owned(), false);
+    let stopped = stop::stop(&books.steward, None).await.unwrap();
+    stop::resume(&books.steward, stopped.id, "reviewed")
+        .await
+        .unwrap();
+    // The stop voided its approval, and no agent was created under it.
+    assert_eq!(listed().await, std::slice::from_ref(&alpha));
+
+    kinds::retire(&books.steward, "reader").await.unwrap();
+
+    assert_eq!(listed().await, [alpha, ("reader".to_owned(), true)]);
 }
 
 #[sqlx::test(migrations = false)]

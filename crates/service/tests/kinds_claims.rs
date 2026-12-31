@@ -6,7 +6,8 @@ mod common;
 use common::act::*;
 use common::kinds::*;
 use common::*;
-use geekofio_service::{ApprovalRefusal, Call};
+use geekofio_gateway::DenyReason;
+use geekofio_service::Call;
 use geekofio_store::agents as registry;
 use sqlx::PgPool;
 
@@ -126,8 +127,20 @@ async fn a_request_that_says_its_kind_was_approved_is_not_taken_at_its_word(pool
         )
         .await;
 
-    let outcome = world.claim("lead", big(), id).await;
+    let outcome = world.gateway.claim(&uid("lead"), big(), id).await;
 
-    assert_eq!(unclaimed(outcome), ApprovalRefusal::Unknown);
+    let reason = denied(outcome.unwrap());
+    assert!(
+        matches!(&reason, DenyReason::RegistryRefused { message } if message.contains("approved")),
+        "{reason:?}"
+    );
+    // The decision, then why the good claim permits nothing.
+    world.tally(2).await;
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("registry_refused"));
+    assert!(row.context.contains("approvalRequest"), "{}", row.context);
+    registry::proposal(&world.books, &uid("big"))
+        .await
+        .unwrap_err();
     world.finish().await;
 }

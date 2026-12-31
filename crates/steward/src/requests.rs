@@ -151,11 +151,6 @@ fn body(out: &mut Report<'_>, filed: &Filed, named: &Named, limit: Option<usize>
             out,
             "  digest    withheld: the fields are not what it was taken of"
         );
-    } else if matches!(named, Named::Unshown(_)) {
-        say!(
-            out,
-            "  digest    withheld: the list of its kind cannot be shown"
-        );
     } else if cut {
         say!(
             out,
@@ -164,6 +159,13 @@ fn body(out: &mut Report<'_>, filed: &Filed, named: &Named, limit: Option<usize>
         );
     } else {
         say!(out, "  digest    {}", hex(&filed.digest));
+        if matches!(named, Named::Unshown(_)) {
+            say!(
+                out,
+                "  FOR `refuse` ONLY: the list of its kind cannot be shown,"
+            );
+            say!(out, "  so `approve` will not take this digest.");
+        }
     }
     if !intact {
         say!(

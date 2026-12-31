@@ -4,10 +4,11 @@
 use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::agents::Chain;
-use geekofio_store::approval;
 use geekofio_store::kinds::{self, Kind};
+use geekofio_store::{StoreError, approval};
 use sqlx::PgPool;
 
+use crate::Call;
 use crate::error::registry;
 use crate::request::{Draft, Stage};
 
@@ -37,9 +38,10 @@ pub(crate) fn within_parent<'a>(
     within.map_or_else(|| Err(not_permitted(actor)), |(child, _)| Ok(child))
 }
 
-/// Whether nobody had approved `kind` when the request at `stage` was asked, which the record
-/// says either way. A claim reads that from the filed request, whose approval may have approved
-/// the kind since, as may another's.
+/// Whether a subordinate of `kind` waits for a person. The record says whether the kind was
+/// approved when the request at `stage` was asked: a claim reads that from the filed request, so
+/// that it matches what was filed, though its own approval or another's has approved the kind
+/// since. The filed word holds nothing open: [`stands`] is asked of a good claim.
 pub(crate) async fn unapproved(
     pool: &PgPool,
     kind: &Kind,
@@ -52,12 +54,28 @@ pub(crate) async fn unapproved(
             .await
             .map_err(registry)?,
     };
-    // A request that says the kind was approved is not taken at its word.
-    let approved =
-        kinds::approved(pool, kind.name()).await.map_err(registry)? && filed.unwrap_or(true);
-    let value = RestrictedExpression::new_bool(approved);
+    let current = kinds::approved(pool, kind.name()).await.map_err(registry)?;
+    let recorded = filed.unwrap_or(current);
+    let value = RestrictedExpression::new_bool(recorded);
     draft.record.push((APPROVED.to_owned(), value));
-    Ok(!approved)
+    // A request that says the kind was approved is not taken at its word.
+    Ok(!(recorded && current))
+}
+
+/// Refuses a claimed create whose kind has no approval that stands: its own request's
+/// approval gave it one, unless it was filed saying the kind had one already.
+pub(crate) async fn stands(
+    pool: &PgPool,
+    call: &Call,
+    resource: &EntityUid,
+) -> Result<(), Box<DenyReason>> {
+    let Call::CreateSubordinate { kind, .. } = call else {
+        return Ok(());
+    };
+    if kinds::approved(pool, kind.name()).await.map_err(registry)? {
+        return Ok(());
+    }
+    Err(registry(StoreError::KindUnapproved(resource.to_string())))
 }
 
 /// A subordinate of a kind nobody has approved waits for a person, whatever the policies say.

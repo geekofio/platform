@@ -164,6 +164,42 @@ async fn a_stop_that_commits_during_a_first_creation_leaves_no_agent(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
+async fn two_creations_in_one_transaction_do_not_keep_each_other(pool: PgPool) {
+    let books = approved_and_unused(pool).await;
+    for (names, stopped) in [(&["one", "two"][..], true), (&["one"], true)] {
+        let mut open = transaction(&books.gateway).await.unwrap();
+        for name in names {
+            agents::activate_in(&mut open, &uid(name)).await.unwrap();
+        }
+        if stopped {
+            halt(&books).await;
+        }
+        let committed = open.commit().await;
+        assert!(committed.is_err(), "{names:?}: {committed:?}");
+        assert_eq!(count(&books, "agent_activation").await, 0);
+        assert!(!stands(&books).await);
+        approve(&books).await;
+    }
+    // With no stop between, one commits, and so do two.
+    let mut open = transaction(&books.gateway).await.unwrap();
+    agents::activate_in(&mut open, &uid("one")).await.unwrap();
+    agents::activate_in(&mut open, &uid("two")).await.unwrap();
+    open.commit().await.unwrap();
+    halt(&books).await;
+    assert!(stands(&books).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn no_role_says_which_transaction_made_an_activation(pool: PgPool) {
+    let books = approved_and_unused(pool).await;
+    let forged = "insert into geekofio.agent_activation (agent_id, made_in)
+                  select id, '1' from geekofio.agent where parent_id is not null";
+    denied(&books.gateway, forged).await;
+    denied(&books.steward, forged).await;
+    activate(&books, "one").await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_first_creation_waits_for_a_stop_in_flight(pool: PgPool) {
     let books = approved_and_unused(pool).await;
     let mut stopping = books.steward.begin().await.unwrap();

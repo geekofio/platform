@@ -4,7 +4,7 @@ mod common;
 
 use std::time::SystemTime;
 
-use common::store::approval::{AS_GATEWAY, Action, context, digest_of, file, uid};
+use common::store::approval::{AS_GATEWAY, Action, context, file, uid};
 use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_service::{Call, Config, Gateway, Kind, Outcome};
@@ -97,9 +97,6 @@ async fn a_kind_no_agent_has_is_retired_and_stays_listed(pool: PgPool) {
     let gateway = setup(&pool, "createSubordinate,readTask").await;
     let reader = kind("reader", "readTask");
     let id = asked(&gateway, "one", reader, 1).await;
-    let shown = done(&pool, &["show", &id]).await;
-    let digest = value(&shown, "  digest    ");
-
     let line = ["kinds", "retire", "reader"];
     let before = rows(&pool).await;
     let output = refused(&pool, &line, "add --yes").await;
@@ -127,8 +124,10 @@ async fn a_kind_no_agent_has_is_retired_and_stays_listed(pool: PgPool) {
     assert!(listed.starts_with("1 approved, 0 retired\n"), "{listed}");
     let out = done(&pool, &["show", &id]).await;
     assert!(out.contains("the kind is retired"), "{out}");
+    let digest = value(&out, "  digest    ");
     let approve = ["approve", &id, "--digest", digest, "--yes"];
     refused(&pool, &approve, "cannot be shown: nothing was written").await;
+    done(&pool, &["refuse", &id, "--digest", digest, "--yes"]).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -236,8 +235,9 @@ async fn a_list_that_cannot_be_shown_cannot_be_approved(pool: PgPool) {
     let gateway = setup(&pool, "createSubordinate,readTask,writeTask").await;
     let id = asked(&gateway, "one", kind("reader", "readTask"), 1).await;
     let shown = done(&pool, &["show", &id]).await;
-    let digest = value(&shown, "  digest    ");
+    assert!(!shown.contains("FOR `refuse` ONLY"), "{shown}");
     let of_reader = "(select id from geekofio.agent_kind where name = 'reader')";
+    let mut digest = String::new();
 
     let cases = [
         (
@@ -267,20 +267,22 @@ async fn a_list_that_cannot_be_shown_cannot_be_approved(pool: PgPool) {
             "{out}"
         );
         assert!(out.contains(why), "{why:?} not in {out}");
-        assert!(
-            out.contains("  digest    withheld: the list of its kind cannot be shown\n"),
-            "{out}"
-        );
-        assert!(!out.contains(digest), "{out}");
+        assert!(out.contains(REFUSE_ONLY), "{out}");
+        digest = value(&out, "  digest    ").to_owned();
         let before = rows(&pool).await;
-        let approve = ["approve", &id, "--digest", digest, "--yes"];
+        let approve = ["approve", &id, "--digest", &digest, "--yes"];
         refused(&pool, &approve, "cannot be shown: nothing was written").await;
         assert_eq!(rows(&pool).await, before);
     }
     // Refusing it approves nothing, so it stays open to the steward.
-    let refuse = ["refuse", &id, "--digest", digest, "--yes"];
+    let refuse = ["refuse", &id, "--digest", &digest, "--yes"];
     assert_eq!(tool(&pool, &refuse).await.code, DONE);
+    assert_eq!(done(&pool, &["pending"]).await, "0 waiting\n");
 }
+
+/// What stands under the digest of a request that can only be refused.
+const REFUSE_ONLY: &str = "  FOR `refuse` ONLY: the list of its kind cannot be shown,\n  \
+                           so `approve` will not take this digest.\n";
 
 /// A request by `boss` to create a subordinate, with `shown` for its context.
 fn filed(shown: serde_json::Value) -> Action {
@@ -329,17 +331,10 @@ async fn a_nested_kind_cannot_be_approved(pool: PgPool) {
         let number = id.0.to_string();
         let out = done(&pool, &["show", &number, "--full"]).await;
         assert!(out.contains("nests a record or set"), "{out}");
-        assert!(
-            out.contains("  digest    withheld: the list of its kind cannot be shown\n"),
-            "{out}"
-        );
-        let hex: String = digest_of(&pool, id)
-            .await
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        assert!(out.contains(REFUSE_ONLY), "{out}");
+        let digest = value(&out, "  digest    ");
         let before = rows(&pool).await;
-        let approve = ["approve", &number, "--digest", &hex, "--yes"];
+        let approve = ["approve", &number, "--digest", digest, "--yes"];
         refused(&pool, &approve, "cannot be shown: nothing was written").await;
         assert_eq!(rows(&pool).await, before);
     }

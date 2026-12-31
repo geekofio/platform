@@ -62,6 +62,11 @@ alter table geekofio.agent
     add column kind_id pg_catalog.int8 not null
         constraint agent_kind_is_registered references geekofio.agent_kind (id);
 
+-- The transaction that activated the agent, savepoints and all. No role is granted the
+-- column, so the database fills it, and no row is updated.
+alter table geekofio.agent_activation
+    add column made_in pg_catalog.xid8 not null default pg_catalog.pg_current_xact_id();
+
 create function geekofio.agent_kind_made() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -260,9 +265,9 @@ begin
 end
 $$;
 
--- The kind's approval stands at this activation: no stop has come since it, or another agent
--- has already been created under the kind. Runs before the insert and again at commit, where
--- this agent's own activation must not count.
+-- The kind's approval stands at this activation: no stop has come since it, or an agent was
+-- already created under the kind. Runs before the insert and again at commit. No activation
+-- of the running transaction counts, or two of them would each keep the other.
 create function geekofio.agent_kind_approved() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -277,10 +282,11 @@ begin
                 or exists (
                     select from geekofio.agent o
                      where o.kind_id operator(pg_catalog.=) a.kind_id
-                       and o.id operator(pg_catalog.<>) a.id
                        and (o.parent_id is null or exists (
                            select from geekofio.agent_activation v
-                            where v.agent_id operator(pg_catalog.=) o.id)))))
+                            where v.agent_id operator(pg_catalog.=) o.id
+                              and v.made_in operator(pg_catalog.<>)
+                                  pg_catalog.pg_current_xact_id())))))
     then
         raise exception using
             errcode = 'check_violation',

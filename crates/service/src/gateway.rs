@@ -204,6 +204,15 @@ impl Gateway {
         if let Err(reason) = checked {
             return Ok(refused(reason));
         }
+        if let Err(reason) = kind::stands(&self.pool, &call, &logged.resource).await {
+            let decision = Decision::Deny(*reason.clone());
+            let appended = self.append(logged, Some(id), None, &decision).await;
+            // The log's error is the one to report.
+            let withdrawn = self.withdraw(held).await;
+            appended?;
+            withdrawn?;
+            return Ok(refused(*reason));
+        }
         let entry = match self.append(logged, Some(id), None, &Decision::Allow).await {
             Ok(entry) => entry,
             Err(error) => {

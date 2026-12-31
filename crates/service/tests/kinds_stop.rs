@@ -7,8 +7,8 @@ use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Acted, Kind};
-use geekofio_store::{approval, kinds, lease, stop};
+use geekofio_service::{Acted, ApprovalRefusal, Call, Kind};
+use geekofio_store::{agents, approval, kinds, lease, stop};
 use sqlx::PgPool;
 
 fn reader() -> Kind {
@@ -58,6 +58,40 @@ async fn a_stop_voids_a_kind_no_agent_has(pool: PgPool) {
     halt(&world).await;
     done(act(&world, "lead", "3", create_of("three", reader())).await);
     assert!(world.pending().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_claim_after_a_stop_says_the_request_ended(pool: PgPool) {
+    let world = World::new(pool).await;
+    let first = held(world.call("lead", create_of("one", reader())).await);
+    // Approved, and no agent is made of it.
+    world.answer(first, true).await;
+    let big = || Call::CreateSubordinate {
+        agent: "big".to_owned(),
+        expires_at: soon(),
+        budget_micros: THRESHOLD + 1,
+        kind: reader(),
+    };
+    // Held for its budget, and filed saying that the kind is approved.
+    let second = held(world.call("lead", big()).await);
+    assert!(has(&world.last().await, "kindApproved", true));
+    world.answer(second, true).await;
+
+    halt(&world).await;
+
+    let claims = [
+        ("one", create_of("one", reader()), first),
+        ("big", big(), second),
+    ];
+    for (name, call, id) in claims {
+        let outcome = world.gateway.claim(&uid("lead"), call, id).await.unwrap();
+        assert_eq!(unclaimed(outcome), ApprovalRefusal::Ended, "{name}");
+        // The proposal is retired with its request.
+        agents::proposal(&world.books, &uid(name))
+            .await
+            .unwrap_err();
+    }
+    assert_eq!(world.count("geekofio.agent_retirement").await, 2);
 }
 
 #[sqlx::test(migrations = false)]
