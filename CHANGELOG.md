@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/geekofio/platform/compare/v0.5.0...v0.6.0) (2026-12-31)
+
+
+### Features
+
+* **service:** carry out subordinate actions in the pipeline ([#62](https://github.com/geekofio/platform/issues/62)) ([702c014](https://github.com/geekofio/platform/commit/702c014f4dabb36dcd1dff778f39f31568345ebc))
+* **steward:** check a live database's protections against the release ([#75](https://github.com/geekofio/platform/issues/75)) ([2225c81](https://github.com/geekofio/platform/commit/2225c81d82ccc7218e3233d4ffc5058c1077b572))
+* **store:** let the lease holder record which charter is in force ([#64](https://github.com/geekofio/platform/issues/64)) ([64804f8](https://github.com/geekofio/platform/commit/64804f804a1ae687692568c382d802de3c11a4eb))
+
 ## [0.5.0](https://github.com/geekofio/platform/compare/v0.4.0...v0.5.0) (2026-12-31)
 
 
