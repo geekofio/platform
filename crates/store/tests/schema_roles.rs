@@ -13,7 +13,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 
 /// What the auditor finds once `change` is made.
 async fn found_after(pool: &PgPool, change: &str) -> Vec<String> {
-    let mut transaction = pool.begin().await.unwrap();
+    let mut transaction = geekofio_store::transaction(pool).await.unwrap();
     let sql = format!("{change}; set local role geekofio_auditor");
     sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(&mut *transaction)

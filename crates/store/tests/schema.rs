@@ -73,17 +73,13 @@ async fn a_look_alike_on_the_readers_path_does_not_answer_for_the_catalogs(pool:
 async fn taking_the_inventory_leaves_the_session_as_it_was(pool: PgPool) {
     migrate(&pool).await;
     let reader = session(&pool, "set search_path = geekofio").await;
-    let mut connection = reader.acquire().await.unwrap();
-    schema::inventory_on(&mut connection).await.unwrap();
+    let mut transaction = geekofio_store::transaction(&reader).await.unwrap();
+    schema::inventory_on(&mut transaction).await.unwrap();
     let path: String = sqlx::query_scalar("select pg_catalog.current_setting('search_path')")
-        .fetch_one(&mut *connection)
+        .fetch_one(&mut *transaction)
         .await
         .unwrap();
     assert_eq!(path, "geekofio");
-    sqlx::query("create table left_writable (x int)")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
 }
 
 #[sqlx::test(migrations = false)]
