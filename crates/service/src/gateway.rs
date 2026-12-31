@@ -17,7 +17,9 @@ use crate::error::registry;
 use crate::flag::flagged;
 use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
-use crate::{ApprovalRefusal, Call, ConstructionError, Outcome, Permit, Refusal, ServiceError};
+use crate::{
+    ApprovalRefusal, Call, ConstructionError, Outcome, Permit, Refusal, ServiceError, kind,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -216,6 +218,15 @@ impl Gateway {
         if let Err(reason) = checked {
             return Ok(refused(reason));
         }
+        if let Err(reason) = kind::stands(&self.pool, &call, &logged.resource).await {
+            let decision = Decision::Deny(*reason.clone());
+            let appended = self.append(logged, Some(id), None, &decision).await;
+            // The log's error is the one to report.
+            let withdrawn = self.withdraw(held).await;
+            appended?;
+            withdrawn?;
+            return Ok(refused(*reason));
+        }
         let entry = match self.append(logged, Some(id), None, &Decision::Allow).await {
             Ok(entry) => entry,
             Err(error) => {
@@ -308,7 +319,7 @@ impl Gateway {
             reading,
         };
         let decision = match asked.and_then(entities) {
-            Ok((context, entities)) => {
+            Ok((context, entities, unapproved_kind)) => {
                 match self
                     .policies
                     .engine
@@ -318,7 +329,7 @@ impl Gateway {
                     Decision::Deny(DenyReason::LeaseLapsed) => {
                         Decision::Deny(lapsed(&subject.reading))
                     }
-                    decided => decided,
+                    decided => kind::held(decided, unapproved_kind),
                 }
             }
             Err(reason) => Decision::Deny(*reason),
@@ -359,10 +370,10 @@ fn refused(reason: DenyReason) -> Outcome {
     Outcome::Refused(Refusal::Denied(reason))
 }
 
-fn entities(asked: Asked) -> Result<(Context, Entities), Box<DenyReason>> {
+fn entities(asked: Asked) -> Result<(Context, Entities, bool), Box<DenyReason>> {
     let entities = Entities::from_entities(asked.entities, None).map_err(|error| {
         let message = error.to_string();
         DenyReason::InvalidEntities { message }
     })?;
-    Ok((asked.context, entities))
+    Ok((asked.context, entities, asked.unapproved_kind))
 }

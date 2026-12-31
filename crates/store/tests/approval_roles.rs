@@ -263,7 +263,8 @@ async fn a_request_must_be_well_formed(pool: PgPool) {
     assert_happy_path(&pool).await;
 }
 
-const TRIGGERS: [(&str, &str); 14] = [
+const TRIGGERS: [(&str, &str); 15] = [
+    ("approval_decision", "approval_decision_approves_kind"),
     ("approval_decision", "approval_decision_awaits_stop"),
     ("approval_decision", "approval_decision_before_stop"),
     ("approval_decision", "approval_decision_commit_awaits_stop"),
@@ -280,9 +281,10 @@ const TRIGGERS: [(&str, &str); 14] = [
     ("approval_use", "approval_use_still_before_stop"),
 ];
 
-const FUNCTIONS: [&str; 6] = [
+const FUNCTIONS: [&str; 7] = [
     "approval_awaits_stop",
     "approval_before_stop",
+    "approval_decision_approves_kind",
     "approval_decision_in_time",
     "approval_request_after_stop",
     "approval_request_stop_is_final",
@@ -318,7 +320,7 @@ async fn the_roles_cannot_change_or_stand_in_for_the_triggers(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(enabled, ["A"; 14]);
+    assert_eq!(enabled, ["A"; 15]);
 
     for role in [AS_GATEWAY, AS_STEWARD] {
         let session = session(&pool, role).await;

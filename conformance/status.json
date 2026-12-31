@@ -94,7 +94,8 @@
         "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
         "An agent's attempt to amend layer 1 or 2 of the charter is refused but not flagged.",
         "Model calls spend money from a budget without passing the gateway's policy check.",
-        "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own."
+        "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
+        "A subordinate of a kind that allows more than its parent's is refused but not flagged as forbidden."
       ]
     },
     {
@@ -109,7 +110,10 @@
         "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
         "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry.",
         "The gateway refuses every new decision unless the latest record names the policy files it decides by, and refuses when none is recorded or the record cannot be read.",
-        "Asking again under a key whose action has ended gives the recorded answer, and under a key held for a pending request gives the hold, without that comparison and with no effect."
+        "Asking again under a key whose action has ended gives the recorded answer, and under a key held for a pending request gives the hold, without that comparison and with no effect.",
+        "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind.",
+        "A stop voids the approval of a kind that no agent has been created under, and a person must then approve it again on a new request. Once an agent has been created under a kind, its approval stands.",
+        "The steward can retire a kind that no active agent has. Nothing is then created under it, its name is never used again, and the gateway logs the retirement when it next writes an entry."
       ],
       "cases": [
         {
@@ -151,17 +155,34 @@
         {
           "says": "A permit is checked after another record of the charter in force is made. It is no longer good.",
           "test": "crates/service/tests/charter.rs::a_permit_dies_when_another_record_is_made_and_stays_dead"
+        },
+        {
+          "says": "An agent asks for a subordinate of a new kind. It waits for the steward, and the next one of that kind does not.",
+          "test": "crates/service/tests/kinds.rs::a_new_kind_waits_for_a_person_once"
+        },
+        {
+          "says": "The list of actions changes after the steward has approved it. Refused.",
+          "test": "crates/service/tests/kinds.rs::an_approval_is_for_the_list_that_was_shown"
+        },
+        {
+          "says": "The steward stops the system after approving a kind that no agent has yet. The next agent of that kind waits for the steward again.",
+          "test": "crates/service/tests/kinds_stop.rs::a_stop_voids_a_kind_no_agent_has"
+        },
+        {
+          "says": "An agent asks for a subordinate of a retired kind. Refused.",
+          "test": "crates/service/tests/kinds_stop.rs::nothing_is_created_under_a_retired_kind"
         }
       ],
       "missing": [
         "The threshold is applied to each request, so smaller budgets for one purpose are not added up.",
         "The threshold is a setting the software is given, and the software does not publish it.",
-        "Nothing defines a kind of agent, so creating a new kind never waits for a human.",
         "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
         "Model calls are never held for a human, whatever they cost.",
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
-        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer."
+        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
+        "Nothing publishes the list of kinds, which only the steward's tool prints.",
+        "A free create under a kind with no agent yet can fail at commit when a stop lands at that moment: nothing is done, and the proposed subordinate stays registered."
       ]
     },
     {
@@ -177,7 +198,8 @@
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else.",
-        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries."
+        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries.",
+        "An auditor can check whether the database's protections are still the ones the release ships."
       ],
       "cases": [
         {
@@ -207,6 +229,10 @@
         {
           "says": "The steward stops the system with a written note. The log holds a fingerprint of the note and no part of it.",
           "test": "crates/store/tests/stop_text.rs::the_log_holds_a_fingerprint_and_no_part_of_the_text"
+        },
+        {
+          "says": "The database owner switches off a protection of the log and widens a grant. The auditor's check names both.",
+          "test": "crates/steward/tests/schema.rs::each_difference_is_said_under_its_kind"
         }
       ],
       "missing": [
@@ -217,7 +243,8 @@
         "Only the steward's notes on stops and reasons for resuming are kept where they can be deleted, no command deletes them, and there is still no way to delete personal data on request.",
         "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again.",
         "There is no public record yet.",
-        "A person cannot yet see what is held about them."
+        "A person cannot yet see what is held about them.",
+        "Nothing runs the check of the database's protections on a schedule or publishes its result, and the database's owner can restore them before a check."
       ]
     },
     {
@@ -228,7 +255,9 @@
         "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it, and the gateway moves it when it carries out a create or a fund.",
         "A subordinate is permitted only what every agent above it is also permitted.",
         "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
-        "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
+        "A model call's likely highest cost is set aside from the budget and the cap before it is sent.",
+        "Each agent has a kind, and the gateway refuses an action that the agent's kind, or that of any agent above it, does not list.",
+        "The gateway refuses a subordinate whose kind lists an action that its parent's does not."
       ],
       "cases": [
         {
@@ -258,12 +287,21 @@
         {
           "says": "An agent tries to fund or retire its subordinate's subordinate. Refused.",
           "test": "crates/service/tests/act_subordinates.rs::only_an_own_child_is_funded_or_retired"
+        },
+        {
+          "says": "An agent asks for something that only its parent's parent is not allowed to do. Refused.",
+          "test": "crates/service/tests/kinds.rs::every_agent_above_has_to_have_the_action_too"
+        },
+        {
+          "says": "An agent asks for a subordinate that may do more than it can. Refused.",
+          "test": "crates/service/tests/kinds.rs::a_subordinates_kind_is_within_its_parents"
         }
       ],
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them."
+        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them.",
+        "Model calls are not checked against the agent's kind."
       ]
     },
     {

@@ -44,7 +44,11 @@ pub(crate) fn registry(error: StoreError) -> Box<DenyReason> {
         StoreError::AgentProposed(agent) => DenyReason::ProposedAgent { agent },
         StoreError::AgentRetired(agent) => DenyReason::RetiredAgent { agent },
         StoreError::AgentExpired(agent) => DenyReason::ExpiredAgent { agent },
-        StoreError::AgentNotProposed(_) => return registry_refused(&error),
+        StoreError::AgentNotProposed(_)
+        | StoreError::KindUnapproved(_)
+        | StoreError::KindRetired(_) => {
+            return registry_refused(&error);
+        }
         other => DenyReason::RegistryUnreadable {
             message: other.to_string(),
         },

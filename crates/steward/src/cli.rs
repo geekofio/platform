@@ -9,8 +9,9 @@ use crate::{parse, pilot};
 /// The steward's tool for a geekofio instance.
 ///
 /// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
-/// an argument. The login must be allowed to `set role geekofio_steward`. Its password comes
-/// only from the URL: .pgpass and PGPASSWORD are ignored.
+/// an argument. The login must be allowed to `set role geekofio_steward`, or for `schema` to
+/// `set role geekofio_auditor`. Its password comes only from the URL: .pgpass and PGPASSWORD
+/// are ignored.
 ///
 /// A database on another machine is reached only with full TLS verification.
 ///
@@ -26,6 +27,7 @@ use crate::{parse, pilot};
 ///      not have happened, and the message says so: check before running it again.
 ///   4  `stop` only: not confirmed stopped. Run `stop` again, which is harmless.
 ///   5  a fault in the tool itself. A write already sent may or may not have happened.
+///   6  `schema check` only: the database's protections differ from this release's.
 #[derive(Debug, Parser)]
 #[command(name = "geekofio-steward", verbatim_doc_comment)]
 pub(crate) struct Cli {
@@ -102,6 +104,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Option<AgentsCommand>,
     },
+    /// The kinds of agent a person has approved.
+    Kinds {
+        #[command(subcommand)]
+        command: KindsCommand,
+    },
     /// Move money from the funding source to a root agent. At most 300.00 at a time.
     Fund(Funding),
     /// The monthly spending cap.
@@ -131,6 +138,27 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Whether the database's protections are the ones this release ships.
+    ///
+    /// A clean result means the protections match the release at the moment of the check, and
+    /// says nothing about data already changed.
+    Schema {
+        #[command(subcommand)]
+        command: SchemaCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SchemaCommand {
+    /// Compare the live database with the release, and list each difference.
+    ///
+    /// A clean result means the protections match the release at the moment of the check, and
+    /// says nothing about data already changed.
+    Check,
+    /// Print the live database's inventory.
+    Show,
+    /// Print the SHA-256 of the release's inventory and of the live one.
+    Fingerprint,
 }
 
 #[derive(Debug, Args)]
@@ -151,6 +179,23 @@ pub(crate) enum AgentsCommand {
     CreateRoot(NewRoot),
 }
 
+#[derive(Debug, Subcommand)]
+pub(crate) enum KindsCommand {
+    /// Each approved and each retired kind with its actions, which is the public list
+    /// (charter 2.11).
+    List,
+    /// Retire a kind that no active agent has. Nothing is created under it again, and its name
+    /// is never used again. This cannot be undone.
+    Retire {
+        /// The kind's name.
+        #[arg(value_parser = parse::name)]
+        name: String,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct NewRoot {
     /// ASCII letters, digits, `.`, `_` and `-`, at most 64.
@@ -161,6 +206,13 @@ pub(crate) struct NewRoot {
     pub expires: SystemTime,
     #[arg(long)]
     pub orchestrator: bool,
+    /// The agent's kind, named as an agent is. Creating the agent approves the kind.
+    #[arg(long, value_name = "NAME", value_parser = parse::name)]
+    pub kind: String,
+    /// What an agent of the kind may do, such as readTask,writeTask. A registered kind takes
+    /// its own list and no other.
+    #[arg(long, value_delimiter = ',', required = true, value_parser = parse::action)]
+    pub actions: Vec<String>,
     /// Write it.
     #[arg(long)]
     pub yes: bool,

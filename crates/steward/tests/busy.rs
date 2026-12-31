@@ -10,7 +10,15 @@ use sqlx::PgPool;
 #[sqlx::test(migrations = false)]
 async fn a_write_kept_waiting_is_reported_as_not_written(pool: PgPool) {
     migrate(&pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let first = file(&gateway, &publish()).await.0.to_string();
@@ -26,6 +34,8 @@ async fn a_write_kept_waiting_is_reported_as_not_written(pool: PgPool) {
         "two",
         "--expires",
         "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
         "--yes",
     ];
     let before = rows(&pool).await;

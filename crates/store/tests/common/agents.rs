@@ -3,10 +3,10 @@
 use std::time::SystemTime;
 
 use geekofio_gateway::cedar_policy::EntityUid;
-use geekofio_store::agents;
 use sqlx::PgPool;
 
 use crate::books::{AS_GATEWAY, AS_STEWARD, Books, ok};
+use crate::common::any::{self, ID as ANY, agents};
 use crate::common::{DAY, migrate, session};
 
 pub fn uid(name: &str) -> EntityUid {
@@ -19,6 +19,7 @@ pub fn tomorrow() -> SystemTime {
 
 pub async fn empty(pool: PgPool) -> Books {
     migrate(&pool).await;
+    any::seed(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
     Books {
@@ -68,8 +69,8 @@ pub fn agent_id(name: &str) -> String {
 
 pub fn root(name: &str, orchestrator: bool, expires: &str) -> String {
     format!(
-        "insert into geekofio.agent (uid, orchestrator, expires_at)
-         values ('{}', {orchestrator}, {expires})",
+        "insert into geekofio.agent (uid, orchestrator, expires_at, kind_id)
+         values ('{}', {orchestrator}, {expires}, {ANY})",
         text(name)
     )
 }
@@ -77,8 +78,8 @@ pub fn root(name: &str, orchestrator: bool, expires: &str) -> String {
 /// A subordinate that expires `after` its parent does, such as `'-1 second'`.
 pub fn child_after(name: &str, parent: &str, after: &str) -> String {
     format!(
-        "insert into geekofio.agent (uid, parent_id, expires_at)
-         select '{}', p.id, p.expires_at + interval {after} from geekofio.agent p
+        "insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
+         select '{}', p.id, p.expires_at + interval {after}, {ANY} from geekofio.agent p
           where p.uid = '{}'",
         text(name),
         text(parent)
@@ -92,8 +93,8 @@ pub fn child(name: &str, parent: &str) -> String {
 /// A subordinate under a literal parent id, which need not exist.
 pub fn child_of_id(name: &str, parent: &str) -> String {
     format!(
-        "insert into geekofio.agent (uid, parent_id, expires_at)
-         values ('{}', {parent}, now() + interval '1 hour')",
+        "insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
+         values ('{}', {parent}, now() + interval '1 hour', {ANY})",
         text(name)
     )
 }
@@ -136,13 +137,20 @@ pub async fn expire(owner: &PgPool, name: &str) {
 }
 
 /// Every trigger on the registry's own tables.
-pub const TRIGGERS: [(&str, &str); 10] = [
+pub const TRIGGERS: [(&str, &str); 17] = [
     ("agent", "agent_authorise"),
     ("agent", "agent_is_final"),
+    ("agent", "agent_kind_in_use"),
+    ("agent", "agent_kind_within_parent"),
     ("agent", "agent_open_account"),
     ("agent", "agent_serialise"),
     ("agent_activation", "agent_activation_allowed"),
     ("agent_activation", "agent_is_final"),
+    ("agent_activation", "agent_kind_approval_awaits_stop"),
+    ("agent_activation", "agent_kind_approved"),
+    ("agent_activation", "agent_kind_commit_awaits_stop"),
+    ("agent_activation", "agent_kind_in_use"),
+    ("agent_activation", "agent_kind_still_approved"),
     ("agent_activation", "agent_serialise"),
     ("agent_retirement", "agent_is_final"),
     ("agent_retirement", "agent_retirement_allowed"),

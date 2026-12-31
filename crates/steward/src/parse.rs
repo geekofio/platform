@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use geekofio_audit::Head;
+use geekofio_store::kinds::ACTIONS;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime};
 
@@ -141,6 +142,18 @@ pub(crate) fn name(text: &str) -> Result<String, String> {
             "give the name alone: ASCII letters, digits, `.`, `_` and `-`, at most 64 of them"
                 .to_owned(),
         )
+    }
+}
+
+/// An action this build knows. A kind's list is for good, so a misspelt one is refused.
+pub(crate) fn action(text: &str) -> Result<String, String> {
+    if ACTIONS.contains(&text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "not an action. The actions are {}",
+            ACTIONS.join(", ")
+        ))
     }
 }
 
@@ -349,6 +362,27 @@ mod tests {
         }
         for text in ["", "a b", "a\"", "a\\", "á", "а", "a\n", &"a".repeat(65)] {
             assert!(name(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_action_is_one_this_build_knows() {
+        for text in ACTIONS {
+            assert_eq!(action(text), Ok(text.to_owned()));
+        }
+        for text in [
+            "",
+            "readTasks",
+            "readtask",
+            "read",
+            "readTask,writeTask",
+            " readTask",
+        ] {
+            let why = action(text).unwrap_err();
+            assert!(
+                why.contains("accessCredential, ") && why.ends_with(", writeTask"),
+                "{text:?}: {why}"
+            );
         }
     }
 

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{EntityId, EntityTypeName, EntityUid, RestrictedExpression};
 use geekofio_store::approval::{AMOUNT_MICROS, BUDGET_MICROS};
+use geekofio_store::kinds::{KIND_ACTIONS_HASH, KIND_NAME, Kind};
 
 /// The most bytes in the identifier of a resource that is not an agent.
 pub const MAX_ID_BYTES: usize = 256;
@@ -22,7 +23,7 @@ pub enum Tier {
     Free,
     Approval,
     Forbidden,
-    /// On a subordinate. The budgets decide whether it is free or waits for the steward.
+    /// On a subordinate. Its budget and kind decide whether it is free or waits for the steward.
     Subordinate,
 }
 
@@ -84,6 +85,9 @@ pub enum Call {
         agent: String,
         expires_at: SystemTime,
         budget_micros: i64,
+        /// The actions the subordinate may take. A kind nobody has approved waits for the
+        /// steward.
+        kind: Kind,
     },
     FundSubordinate {
         agent: String,
@@ -215,14 +219,20 @@ impl Call {
     /// approval request, so that both are about this call and no other.
     pub(crate) fn parameters(&self) -> Vec<(String, RestrictedExpression)> {
         let long = |name: &str, value| (name.to_owned(), RestrictedExpression::new_long(value));
+        let string = |name: &str, value| (name.to_owned(), RestrictedExpression::new_string(value));
         match self {
             Self::ProposeAmendment { layer, .. } => vec![long("layer", *layer)],
             Self::CreateSubordinate {
                 expires_at,
                 budget_micros,
+                kind,
                 ..
             } => {
-                let mut parameters = vec![long(BUDGET_MICROS, *budget_micros)];
+                let mut parameters = vec![
+                    long(BUDGET_MICROS, *budget_micros),
+                    string(KIND_NAME, kind.name().to_owned()),
+                    string(KIND_ACTIONS_HASH, kind.actions_hash()),
+                ];
                 parameters
                     .extend(micros(*expires_at).map(|micros| long("expiresAtMicros", micros)));
                 parameters

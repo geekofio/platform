@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use agent::{tomorrow, uid};
 use books::{micros, register};
+use common::any::agents;
 use common::approval::{answer, claim, file, publish};
 use common::audit::append;
 use common::{DAY, backdate, check_in, migrate, run, session};
@@ -17,9 +18,10 @@ use geekofio_audit::Outcome;
 use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::charter::{self, Release};
+use geekofio_store::kinds::{self, Kind};
 use geekofio_store::pilot::{self, Confirmations};
 use geekofio_store::reservation::{self, Charge, Token};
-use geekofio_store::{agents, audit, ledger, stop, text, transaction};
+use geekofio_store::{audit, ledger, stop, text, transaction};
 use sqlx::PgPool;
 
 /// Records the setting each write commits under.
@@ -51,6 +53,14 @@ const WATCH: &str = "
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent
       for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_kind
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_kind_action
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_kind_approval
+      for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_kind_retirement
+      for each row execute function public.note();
     create trigger note after insert on geekofio.agent_activation
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_retirement
@@ -81,7 +91,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 46] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -105,6 +115,11 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
         .await
         .unwrap();
     let (boss, sub, expires) = (uid("boss"), uid("sub"), tomorrow());
+    // A kind of its own, so that registering it is among the writes.
+    let kind = Kind::new("lone", ["readTask"]).unwrap();
+    geekofio_store::agents::create_root(pool, &uid("lone"), false, expires, &kind)
+        .await
+        .unwrap();
     agents::create_root(pool, &boss, false, expires)
         .await
         .unwrap();
@@ -135,7 +150,12 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
     };
     charter::adopt(pool, &release).await.unwrap();
     run(pool, "reset role").await;
-    // Logs the stop, the resume, the pilot's end and the adoption ahead of its own entry.
+    agents::retire(pool, &uid("lone")).await.unwrap();
+    run(pool, "set role geekofio_steward").await;
+    kinds::retire(pool, "lone").await.unwrap();
+    run(pool, "reset role").await;
+    // Logs the stop, the resume, the pilot's end, the adoption and the retirement ahead of
+    // its own entry.
     append(pool).await;
     let held = reservation::reserve(pool, "a", Token([7; 16]), micros(2))
         .await
@@ -167,6 +187,11 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
         "ledger_transaction",
         "ledger_transaction",
         "ledger_transaction",
+        "agent_kind",
+        "agent_kind_action",
+        "ledger_account",
+        "agent",
+        "agent_kind_approval",
         "ledger_account",
         "agent",
         "ledger_account",
@@ -182,6 +207,9 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
         "steward_resume",
         "pilot_end",
         "charter_in_force",
+        "agent_retirement",
+        "agent_kind_retirement",
+        "audit_entry",
         "audit_entry",
         "audit_entry",
         "audit_entry",
@@ -202,7 +230,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 38] {
 
 /// The writes one caller's transaction can hold, after `write_everything`, and the tables they
 /// insert into.
-async fn write_together(pool: &PgPool) -> [&'static str; 15] {
+async fn write_together(pool: &PgPool) -> [&'static str; 17] {
     let (boss, held, expires) = (uid("boss"), uid("held"), tomorrow());
     agents::propose_subordinate(pool, &boss, &held, expires - Duration::from_secs(60))
         .await
@@ -240,6 +268,8 @@ async fn write_together(pool: &PgPool) -> [&'static str; 15] {
         .await
         .unwrap();
     text::keep_in(&mut open, "y").await.unwrap();
+    let kind = Kind::new("drill", ["readTask"]).unwrap();
+    kinds::propose_in(&mut open, &kind).await.unwrap();
     open.commit().await.unwrap();
     [
         "ledger_account",
@@ -257,12 +287,15 @@ async fn write_together(pool: &PgPool) -> [&'static str; 15] {
         "approval_request",
         "audit_entry",
         "kept_text",
+        "agent_kind",
+        "agent_kind_action",
     ]
 }
 
 /// What the writes of a session set up by `setup` committed under.
 async fn settings(pool: PgPool, setup: &'static str, expected: &str) {
     migrate(&pool).await;
+    common::any::seed(&pool).await;
     register(&pool, "root", None).await;
     register(&pool, "a", Some("root")).await;
     run(&pool, WATCH).await;

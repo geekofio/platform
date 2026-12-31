@@ -314,8 +314,8 @@ async fn the_triggers_fire_for_a_replica_session(pool: PgPool) {
         id("funding")
     );
     let registry = Some("ledger_account_follows_the_registry");
-    let root =
-        "insert into geekofio.agent (uid, expires_at) values ('x', now() + interval '1 day')";
+    let root = "insert into geekofio.agent (uid, expires_at, kind_id)
+         select 'x', now() + interval '1 day', k.id from geekofio.agent_kind k";
     unopened(&books.owner, root).await;
     refused(&replica, under_funding.clone(), CHECK_VIOLATION, registry).await;
     // With the registry's check out of the way, the route still holds.

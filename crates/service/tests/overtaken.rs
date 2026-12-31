@@ -5,11 +5,12 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use common::any::agents;
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{Call, Outcome, ServiceError};
-use geekofio_store::{agents, lease};
+use geekofio_store::lease;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -279,6 +280,7 @@ async fn a_subordinate_that_expires_while_its_request_is_filed_files_nothing(poo
         agent: "new".to_owned(),
         expires_at: SystemTime::now() + Duration::from_secs(4),
         budget_micros: THRESHOLD + 1,
+        kind: common::any::kind(),
     };
     let outcome = expires_between_the_reads(&world, "lead", brief, "new").await;
     let expired = overtaken("an agent the call depends on has expired");

@@ -7,7 +7,7 @@ mod render;
 
 use std::time::Duration;
 
-use geekofio_audit::record_context;
+use geekofio_audit::{ContextValue, record_context};
 use geekofio_gateway::cedar_policy::{Context, EntityUid};
 use geekofio_gateway::{DenyReason, check_context};
 use sqlx::{PgConnection, PgPool};
@@ -110,6 +110,12 @@ const LOOK_UP: &str = "
 const USE: &str = "
     insert into geekofio.approval_use (request_id) values ($1)
     on conflict (request_id) do nothing
+";
+
+const CONTEXT: &str = "
+    select r.context::pg_catalog.text
+      from geekofio.approval_request r
+     where r.id operator(pg_catalog.=) $1
 ";
 
 const EXPIRED: &str = "
@@ -344,6 +350,27 @@ impl Standing {
             Some(true) => Self::Approved,
         }
     }
+}
+
+/// The boolean that request `id` was filed with under `name`, or nothing if there is no such
+/// request or it holds none.
+pub async fn filed_flag(
+    pool: &PgPool,
+    id: RequestId,
+    name: &str,
+) -> Result<Option<bool>, StoreError> {
+    let filed: Option<String> = sqlx::query_scalar(CONTEXT)
+        .bind(id.0)
+        .fetch_optional(pool)
+        .await?;
+    let Some(filed) = filed else {
+        return Ok(None);
+    };
+    let context = context::decode(&filed, MAX_DEPTH + 1).ok_or(StoreError::Altered)?;
+    Ok(match context.get(name) {
+        Some(ContextValue::Bool(flag)) => Some(*flag),
+        _ => None,
+    })
 }
 
 /// Where request `id` stands, without using anything up. A request that does not exist is an

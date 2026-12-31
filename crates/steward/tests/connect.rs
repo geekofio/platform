@@ -7,10 +7,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use common::store::any::agents;
 use common::store::approval::{file, publish, roles};
 use common::*;
 use geekofio_steward::{DONE, Output, Setup, UNTRUSTED, USAGE, run, run_with};
-use geekofio_store::agents;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
 
 /// A login role for this test, a member of `member_of`. Roles outlive the test's database,
@@ -126,6 +126,8 @@ async fn busy(pool: &PgPool) -> Vec<Vec<String>> {
             "new",
             "--expires",
             "2099-01-01",
+            "--kind=reader",
+            "--actions=readTask",
             "--yes",
         ],
         &["fund", "boss", "1", "--yes"],

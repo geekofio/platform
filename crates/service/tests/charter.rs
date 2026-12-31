@@ -552,6 +552,7 @@ async fn a_subordinate_that_expires_before_its_create_commits_is_not_made(pool: 
         agent: "new".to_owned(),
         expires_at: SystemTime::now() + Duration::from_secs(3),
         budget_micros: 1,
+        kind: common::any::kind(),
     };
     let (acted, ()) = tokio::join!(act(&world, "lead", "new", brief), async {
         world.until_waiting(1, "geekofio.action_end").await;

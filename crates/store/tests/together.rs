@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use agent::{text, uid};
 use books::{Books, micros};
+use common::any::agents;
 use common::approval::{Action, answer, claim, file, publish};
 use common::audit::case::Case;
 use common::audit::{append, assert_sound, count, request};
@@ -20,7 +21,7 @@ use geekofio_audit::{ContextValue, Outcome, ReasonCode};
 use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
 use geekofio_store::approval::{self, Claim, MAX_WAIT, RequestId};
 use geekofio_store::ledger::{self, LedgerError};
-use geekofio_store::{StoreError, Transaction, agents, audit, stop};
+use geekofio_store::{StoreError, Transaction, audit, stop};
 use shared::{active, begin, done_in, funded, held, propose};
 use sqlx::{Connection, PgConnection, PgPool};
 

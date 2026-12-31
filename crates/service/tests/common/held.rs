@@ -5,7 +5,7 @@ use std::time::Duration;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{Call, Outcome, ServiceError};
 use geekofio_store::approval::RequestId;
-use geekofio_store::{agents, lease};
+use geekofio_store::lease;
 
 use super::*;
 

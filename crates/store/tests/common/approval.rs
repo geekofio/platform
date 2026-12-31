@@ -35,6 +35,19 @@ pub fn context(value: Value) -> Context {
     Context::from_json_value(value, None).unwrap()
 }
 
+/// A context holding `depth` records or sets, one inside another.
+pub fn nested(depth: usize, record: bool) -> Value {
+    let mut value = json!(1);
+    for _ in 0..depth {
+        value = if record {
+            json!({ "a": value })
+        } else {
+            json!([value])
+        };
+    }
+    json!({ "deep": value })
+}
+
 pub fn base_context() -> Value {
     json!({
         "note": "quarterly",

@@ -841,6 +841,30 @@ async fn stopped(roles: &Roles) -> StopId {
 const DECIDED: &str = "push octo-org/example 1 allow";
 
 #[sqlx::test(migrations = false)]
+async fn a_clock_stepped_back_logs_no_resume_ahead_of_its_stop(pool: PgPool) {
+    let roles = roles(pool).await;
+    stop::stop(&roles.steward, None).await.unwrap();
+    let id = stopped(&roles).await;
+    stop::resume(&roles.steward, id, "reviewed").await.unwrap();
+    // As a clock set back between the two would have it, which only the owner can write.
+    run(
+        &roles.owner,
+        "alter table geekofio.steward_resume disable trigger steward_resume_is_final;
+         update geekofio.steward_resume set resumed_at = resumed_at - interval '1 hour';
+         alter table geekofio.steward_resume enable always trigger steward_resume_is_final",
+    )
+    .await;
+
+    append(&roles.gateway).await;
+
+    let act = |action: &str| format!("{action} {} 0 allow", id.0);
+    assert_eq!(
+        log(&roles.owner).await,
+        [act("stopSystem"), act("resumeSystem"), DECIDED.to_owned()]
+    );
+}
+
+#[sqlx::test(migrations = false)]
 async fn the_next_append_logs_each_stop_and_resume_once_and_in_order(pool: PgPool) {
     let roles = roles(pool).await;
     append(&roles.gateway).await;

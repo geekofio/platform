@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use agent::{text, uid};
 use books::{AS_GATEWAY, micros};
+use common::any::agents;
 use common::approval::{answer, file, publish};
 use common::audit::{append, count};
 use common::{code, session};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::ledger;
-use geekofio_store::{StoreError, agents, stop};
+use geekofio_store::{StoreError, stop};
 use shared::{active, begin, done_in, funded, held, propose};
 use sqlx::PgPool;
 

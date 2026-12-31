@@ -155,7 +155,15 @@ async fn until_a_write_waits(pool: &PgPool) {
 #[sqlx::test(migrations = false)]
 async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
     migrate(&pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let id = file(&gateway, &publish()).await.0.to_string();
@@ -177,7 +185,15 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
     }
     let mut holder = pool.acquire().await.unwrap();
 
-    let other = ["agents", "create-root", "two", "--expires", "2099-01-01"];
+    let other = [
+        "agents",
+        "create-root",
+        "two",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     for line in [
         &["check-in", "--for", "1d", "--resume"][..],
         &["approve", &id, "--digest", &digest],
@@ -211,7 +227,15 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
     migrate(&pool).await;
-    let root = ["agents", "create-root", "boss", "--expires", "2099-01-01"];
+    let root = [
+        "agents",
+        "create-root",
+        "boss",
+        "--expires",
+        "2099-01-01",
+        "--kind=reader",
+        "--actions=readTask",
+    ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
     // The balance is read at once before the transfer, and slowly after it.
     execute(

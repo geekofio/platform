@@ -3,10 +3,10 @@
 
 mod common;
 
+use common::any::agents;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{ApprovalRefusal, Call};
-use geekofio_store::agents;
 use geekofio_store::approval::RequestId;
 use sqlx::PgPool;
 

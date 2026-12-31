@@ -9,11 +9,12 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use agent::*;
+use common::any::agents;
 use common::charter_engine;
 use geekofio_gateway::cedar_policy::{Context, Entities, Entity, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason};
 use geekofio_store::StoreError;
-use geekofio_store::agents::{self, Chain};
+use geekofio_store::agents::Chain;
 use serde_json::json;
 use sqlx::PgPool;
 
