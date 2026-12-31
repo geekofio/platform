@@ -19,6 +19,7 @@ mod engine;
 mod error;
 mod json;
 mod limits;
+mod policy_files;
 mod presence;
 mod trusted;
 
@@ -28,3 +29,4 @@ pub use engine::{ActionRequest, Engine};
 pub use error::{EngineError, PolicySetName};
 pub use json::context_from_json;
 pub use limits::{MAX_CONTEXT_BYTES, MAX_CONTEXT_DEPTH, check_context};
+pub use policy_files::PolicyFiles;
