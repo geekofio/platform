@@ -94,7 +94,8 @@
         "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
         "An agent's attempt to amend layer 1 or 2 of the charter is refused but not flagged.",
         "Model calls spend money from a budget without passing the gateway's policy check.",
-        "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own."
+        "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
+        "A subordinate of a kind that allows more than its parent's is refused but not flagged as forbidden."
       ]
     },
     {
@@ -106,7 +107,8 @@
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
-        "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again."
+        "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
+        "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind for good."
       ],
       "cases": [
         {
@@ -136,17 +138,26 @@
         {
           "says": "The threshold setting moves past an approved sum before it is used. The approval is not used.",
           "test": "crates/service/tests/act_held.rs::an_approval_ends_when_the_threshold_moves_past_its_amount"
+        },
+        {
+          "says": "An agent asks for a subordinate of a new kind. It waits for the steward, and the next one of that kind does not.",
+          "test": "crates/service/tests/kinds.rs::a_new_kind_waits_for_a_person_once"
+        },
+        {
+          "says": "The list of actions changes after the steward has approved it. Refused.",
+          "test": "crates/service/tests/kinds.rs::an_approval_is_for_the_list_that_was_shown"
         }
       ],
       "missing": [
         "The threshold is applied to each request, so smaller budgets for one purpose are not added up.",
         "The threshold is a setting the software is given, and the software does not publish it.",
-        "Nothing defines a kind of agent, so creating a new kind never waits for a human.",
         "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
         "Model calls are never held for a human, whatever they cost.",
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
-        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer."
+        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
+        "Nothing publishes the list of kinds, which only the steward's tool prints.",
+        "A kind stays approved after a stop that ends the request it was approved with."
       ]
     },
     {
@@ -212,7 +223,9 @@
         "The ledger takes a subordinate's budget out of its parent's balance and refuses to overdraw it, and the gateway moves it when it carries out a create or a fund.",
         "A subordinate is permitted only what every agent above it is also permitted.",
         "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
-        "A model call's likely highest cost is set aside from the budget and the cap before it is sent."
+        "A model call's likely highest cost is set aside from the budget and the cap before it is sent.",
+        "Each agent has a kind, and the gateway refuses an action that the agent's kind, or that of any agent above it, does not list.",
+        "The gateway refuses a subordinate whose kind lists an action that its parent's does not."
       ],
       "cases": [
         {
@@ -242,12 +255,21 @@
         {
           "says": "An agent tries to fund or retire its subordinate's subordinate. Refused.",
           "test": "crates/service/tests/act_subordinates.rs::only_an_own_child_is_funded_or_retired"
+        },
+        {
+          "says": "An agent asks for something that only its parent's parent is not allowed to do. Refused.",
+          "test": "crates/service/tests/kinds.rs::every_agent_above_has_to_have_the_action_too"
+        },
+        {
+          "says": "An agent asks for a subordinate that may do more than it can. Refused.",
+          "test": "crates/service/tests/kinds.rs::a_subordinates_kind_is_within_its_parents"
         }
       ],
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them."
+        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them.",
+        "Model calls are not checked against the agent's kind."
       ]
     },
     {
