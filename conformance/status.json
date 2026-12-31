@@ -153,6 +153,10 @@
           "test": "crates/service/tests/charter.rs::with_no_record_every_call_path_refuses_what_cedar_would_allow"
         },
         {
+          "says": "The recorded release's policy files differ from the gateway's by one byte. Every call is refused.",
+          "test": "crates/service/tests/charter.rs::a_recorded_hash_one_byte_off_refuses_every_call_path"
+        },
+        {
           "says": "A permit is checked after another record of the charter in force is made. It is no longer good.",
           "test": "crates/service/tests/charter.rs::a_permit_dies_when_another_record_is_made_and_stays_dead"
         },
