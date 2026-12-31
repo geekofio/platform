@@ -225,7 +225,7 @@ async fn a_stop_resumed_before_the_retry_still_stops_it(pool: PgPool) {
 
     let answer = paused
         .ask("worker", async |_| {
-            let id = stop::stop(&pool, None).await.unwrap();
+            let id = stop::stop(&pool, None).await.unwrap().id;
             stop::resume(&pool, id, "drill").await.unwrap();
             lease::check_in(&pool, DAY).await.unwrap();
             recorded = Some(id);

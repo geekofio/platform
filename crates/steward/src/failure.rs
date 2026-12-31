@@ -5,6 +5,7 @@ use geekofio_store::ledger::LedgerError;
 use geekofio_store::pilot::EndError;
 use geekofio_store::reservation::CloseError;
 use geekofio_store::stop::{ResumeError, StopError};
+use geekofio_store::text::TextError;
 
 use crate::text::escape;
 use crate::{REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
@@ -87,6 +88,15 @@ impl From<LedgerError> for Failure {
     }
 }
 
+impl From<TextError> for Failure {
+    fn from(error: TextError) -> Self {
+        match error {
+            TextError::Database(error) => error.into(),
+            error => Self::Database(error.to_string()),
+        }
+    }
+}
+
 pub(crate) fn stopped() -> Failure {
     Failure::Refused(
         "nothing was written: the system is stopped. Review why, then `resume` before a \
@@ -127,7 +137,6 @@ pub(crate) fn failed_stop(error: StopError) -> Failure {
         StopError::Unknown(error) => return unsure_stop(lost(&error)),
         StopError::Database(error) => Failure::from(error).report().1.trim_end().to_owned(),
         StopError::Busy => "the database is busy".to_owned(),
-        error => error.to_string(),
     };
     Failure::Refused(format!("{why}\nnothing was written: run `stop` again"))
 }
@@ -204,11 +213,7 @@ mod tests {
         let (code, why) = failed_stop(StopError::Unknown(lost())).report();
         assert_eq!(code, UNCONFIRMED);
         assert!(why.contains("may or may not"), "{why}");
-        for error in [
-            StopError::Database(lost()),
-            StopError::Busy,
-            StopError::NoteBlank,
-        ] {
+        for error in [StopError::Database(lost()), StopError::Busy] {
             let (code, why) = failed_stop(error).report();
             assert_eq!(code, REFUSED);
             assert!(

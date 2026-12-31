@@ -1,7 +1,8 @@
 //! The stop and the resume, charter 3.6.
 
 use geekofio_store::lease::{self, LeaseState};
-use geekofio_store::stop::{self, Stop, StopId};
+use geekofio_store::stop::{self, NoteError, Stop, StopId, Written};
+use geekofio_store::text;
 use sqlx::PgPool;
 
 use crate::failure::{Failure, confirmed, failed_resume, failed_stop};
@@ -30,14 +31,19 @@ pub(crate) async fn stop(
     confirmed(yes)?;
     out.stopping = true;
     out.sending();
-    stop::stop(pool, note).await.map_err(failed_stop)?;
+    let made = stop::stop(pool, note).await.map_err(failed_stop)?;
     out.written();
+    if let Some(lost) = made.note_lost {
+        let line = lost_note(lost);
+        say!(out, "{line}");
+        say!(out.notes, "{line}");
+    }
     match lease::read(pool).await.state() {
         LeaseState::Stopped => {
             say!(out, "stopped.");
             // The system is stopped whether or not the details can be read.
             if let Ok(Some(latest)) = stop::latest(pool).await {
-                describe(out, &latest);
+                let _ = describe(pool, out, &latest).await;
             }
             say!(
                 out,
@@ -59,8 +65,24 @@ pub(crate) async fn stop(
     }
 }
 
-/// The stop's number and times, and what was written about it.
-pub(crate) fn describe(out: &mut Report<'_>, stop: &Stop) {
+fn lost_note(lost: NoteError) -> String {
+    match lost {
+        NoteError::Unknown(error) => format!(
+            "THE NOTE MAY NOT HAVE BEEN KEPT: the commit failed: {}\n\
+             A second stop was written without the note. An earlier stop may hold it.",
+            escape(&error.to_string())
+        ),
+        lost => format!("THE NOTE WAS NOT KEPT: {}", escape(&lost.to_string())),
+    }
+}
+
+/// The stop's number and times, and what was written about it. Fails if a text that may still
+/// be there cannot be read.
+pub(crate) async fn describe(
+    pool: &PgPool,
+    out: &mut Report<'_>,
+    stop: &Stop,
+) -> Result<(), Failure> {
     let since = utc(stop.stopped_at);
     match &stop.resumed {
         None => say!(out, "stop {}: in force since {since}", stop.id.0),
@@ -71,11 +93,47 @@ pub(crate) fn describe(out: &mut Report<'_>, stop: &Stop) {
             utc(resume.resumed_at)
         ),
     }
-    if let Some(note) = &stop.note {
-        out.field("note", &escape(note), None);
+    let mut read = Ok(());
+    match stop.note {
+        Some(note) => read = written(pool, out, "note", note).await,
+        None if stop.resumed.is_none() => match stop::unresumed_note_before(pool, stop.id).await {
+            Ok(Some((earlier, note))) => {
+                say!(out, "  from stop {}, never resumed:", earlier.0);
+                read = written(pool, out, "note", note).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                say!(out, "  the stop before this one CANNOT BE READ");
+                read = Err(error.into());
+            }
+        },
+        None => {}
     }
     if let Some(resume) = &stop.resumed {
-        out.field("reason", &escape(&resume.reason), None);
+        read = read.and(written(pool, out, "reason", resume.reason).await);
+    }
+    read
+}
+
+async fn written(
+    pool: &PgPool,
+    out: &mut Report<'_>,
+    label: &str,
+    words: Written,
+) -> Result<(), Failure> {
+    match text::read(pool, words.text).await {
+        Ok(Some(body)) => {
+            out.field(label, &escape(&body), None);
+            Ok(())
+        }
+        Ok(None) => {
+            say!(out, "  {label:<10}[the text has been deleted]");
+            Ok(())
+        }
+        Err(error) => {
+            say!(out, "  {label:<10}[CANNOT BE READ]");
+            Err(error.into())
+        }
     }
 }
 
@@ -92,7 +150,7 @@ pub(crate) async fn resume(
             "nothing was written: the system is not stopped".to_owned(),
         ));
     };
-    describe(out, &latest);
+    describe(pool, out, &latest).await?;
     if latest.id != id {
         return Err(Failure::Refused(format!(
             "nothing was written: the stop in force is {}, not {}. Review it first.",

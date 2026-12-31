@@ -176,8 +176,11 @@ async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
     run(
         &pool,
         "create function public.undo() returns trigger language plpgsql as
-           $$ begin
-               insert into geekofio.steward_resume (stop_id, reason) values (new.id, 'x');
+           $$ declare kept bigint;
+           begin
+               insert into geekofio.kept_text (body) values ('x') returning id into kept;
+               insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+                   values (new.id, kept, decode(repeat('00', 32), 'hex'));
                return null;
            end $$;
          create trigger undo after insert on geekofio.steward_stop
