@@ -55,7 +55,8 @@ impl Records<'_> {
         let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
         draft.chain = chain.uids();
         // Ahead of the one write, so that no name is spent without a charter in force.
-        self.policies
+        let _ = self
+            .policies
             .in_force(self.pool)
             .await
             .map_err(|message| DenyReason::NoCharterInForce { message })?;

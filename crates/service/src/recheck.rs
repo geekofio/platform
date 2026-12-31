@@ -7,6 +7,7 @@ use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::approval::{self, RequestId};
+use geekofio_store::charter::RecordId;
 use geekofio_store::lease::LeaseState;
 use geekofio_store::stop::StopId;
 use geekofio_store::{StoreError, agents, lease, transaction};
@@ -36,10 +37,17 @@ impl<'a> Subordinate<'a> {
     }
 }
 
+/// What the last look found a permit to rest on.
+pub(crate) struct Holds {
+    pub(crate) until: SystemTime,
+    pub(crate) stop: Option<StopId>,
+    pub(crate) record: RecordId,
+}
+
 impl Gateway {
-    /// Until when a permit for `call` holds, and the latest stop it was decided under. If it holds no longer, that is logged, naming
-    /// the `allow` entry it cancels, the `doomed` subordinate is retired and the reason
-    /// comes back.
+    /// What a permit for `call` rests on. If it holds no longer, that is logged, naming the
+    /// `allow` entry it cancels, the `doomed` subordinate is retired and the reason comes
+    /// back.
     pub(crate) async fn recheck(
         &self,
         agent: &EntityUid,
@@ -48,7 +56,7 @@ impl Gateway {
         claim: Option<RequestId>,
         allowed: Option<&Entry>,
         doomed: Option<&EntityUid>,
-    ) -> Result<Result<(SystemTime, Option<StopId>), DenyReason>, ServiceError> {
+    ) -> Result<Result<Holds, DenyReason>, ServiceError> {
         let subordinate = Subordinate::of(call, &logged.resource);
         let current = match self.pool.acquire().await {
             // One connection for every read, so that no wait for the pool comes between them.
@@ -120,7 +128,7 @@ pub(crate) async fn current(
     agent: &EntityUid,
     subordinate: Subordinate<'_>,
     stop: Option<StopId>,
-) -> Result<(SystemTime, Option<StopId>), String> {
+) -> Result<Holds, String> {
     let why = |error: StoreError| error.to_string();
     let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
     let mut until = chain.valid_until();
@@ -142,7 +150,7 @@ pub(crate) async fn current(
     if let Some(subordinate) = subordinate {
         until = until.min(subordinate);
     }
-    policies
+    let record = policies
         .in_force(&mut *connection)
         .await
         .map_err(|why| format!("no matching charter is in force: {why}"))?;
@@ -164,5 +172,9 @@ pub(crate) async fn current(
     if lease.now >= until {
         return Err("an agent the call depends on has expired".to_owned());
     }
-    Ok((until.min(lease.expires_at), lease.stop))
+    Ok(Holds {
+        until: until.min(lease.expires_at),
+        stop: lease.stop,
+        record,
+    })
 }

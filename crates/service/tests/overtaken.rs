@@ -179,9 +179,9 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
     assert_eq!(permit.valid_until(), chain);
     let mut reading = lease::read(&world.books).await;
     reading.now = chain - Duration::from_micros(1);
-    assert!(permit.good_at(&reading));
+    assert!(permit.good_at(&reading, &world.gateway).await);
     reading.now = chain;
-    assert!(!permit.good_at(&reading));
+    assert!(!permit.good_at(&reading, &world.gateway).await);
 
     // A subordinate that expires first bounds a call about it.
     let early = soon() - DAY / 4;

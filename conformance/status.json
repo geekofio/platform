@@ -147,6 +147,10 @@
         {
           "says": "The gateway's policy files are not those of the recorded release, or none is recorded. Every call is refused.",
           "test": "crates/service/tests/charter.rs::with_no_record_every_call_path_refuses_what_cedar_would_allow"
+        },
+        {
+          "says": "A permit is checked after another record of the charter in force is made. It is no longer good.",
+          "test": "crates/service/tests/charter.rs::a_permit_dies_when_another_record_is_made_and_stays_dead"
         }
       ],
       "missing": [

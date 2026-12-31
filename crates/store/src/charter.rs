@@ -16,6 +16,10 @@ pub struct Release {
     pub policies: [u8; 32],
 }
 
+/// Which record is meant. A later one has a larger number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordId(pub i64);
+
 /// What the record says.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +61,7 @@ const ADOPT: &str = "
 ";
 
 const LATEST: &str = "
-    select charter_version, charter_commit, policies_sha256
+    select id, charter_version, charter_commit, policies_sha256
       from geekofio.charter_in_force
      order by id desc
      limit 1
@@ -102,22 +106,26 @@ pub async fn adopt(pool: &PgPool, release: &Release) -> Result<(), AdoptError> {
 
 /// The release the latest record names.
 pub async fn in_force(executor: impl PgExecutor<'_>) -> Result<InForce, StoreError> {
-    let row = sqlx::query_as::<_, (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>)>(LATEST)
+    Ok(match latest(executor).await? {
+        None => InForce::None,
+        Some((_, release)) => InForce::Recorded {
+            version: release.version,
+            commit: release.commit,
+            policies: release.policies,
+        },
+    })
+}
+
+/// The release the latest record names, and which record that is.
+pub async fn latest(
+    executor: impl PgExecutor<'_>,
+) -> Result<Option<(RecordId, Release)>, StoreError> {
+    type Row = (i64, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>);
+    let row = sqlx::query_as::<_, Row>(LATEST)
         .fetch_optional(executor)
         .await?;
-    let Some((version, commit, policies)) = row else {
-        return Ok(InForce::None);
-    };
-    let Release {
-        version,
-        commit,
-        policies,
-    } = read(version, commit, policies)?;
-    Ok(InForce::Recorded {
-        version,
-        commit,
-        policies,
-    })
+    row.map(|(id, version, commit, policies)| Ok((RecordId(id), read(version, commit, policies)?)))
+        .transpose()
 }
 
 /// The latest record with its recorder, which only the steward and the auditor may read.

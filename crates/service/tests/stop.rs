@@ -227,19 +227,35 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
 async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     let world = World::new(pool).await;
     let permit = permitted(world.call("lead", read_task()).await);
-    assert!(permit.good_at(&lease::read(&world.books).await));
+    assert!(
+        permit
+            .good_at(&lease::read(&world.books).await, &world.gateway)
+            .await
+    );
 
     halt(&world).await;
-    assert!(!permit.good_at(&lease::read(&world.books).await));
+    assert!(
+        !permit
+            .good_at(&lease::read(&world.books).await, &world.gateway)
+            .await
+    );
     resume(&world).await;
-    assert!(!permit.good_at(&lease::read(&world.books).await));
+    assert!(
+        !permit
+            .good_at(&lease::read(&world.books).await, &world.gateway)
+            .await
+    );
     lease::check_in(&world.steward, DAY).await.unwrap();
 
     let reading = lease::read(&world.books).await;
     assert!(reading.now < permit.valid_until());
-    assert!(!permit.good_at(&reading));
+    assert!(!permit.good_at(&reading, &world.gateway).await);
     let fresh = permitted(ask(&world, read_task(), 3).await);
-    assert!(fresh.good_at(&lease::read(&world.books).await));
+    assert!(
+        fresh
+            .good_at(&lease::read(&world.books).await, &world.gateway)
+            .await
+    );
 }
 
 #[sqlx::test(migrations = false)]

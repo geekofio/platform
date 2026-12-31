@@ -7,10 +7,12 @@ use geekofio_audit::Entry;
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::approval::RequestId;
+use geekofio_store::charter::RecordId;
 use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::stop::StopId;
 
-use crate::Call;
+use crate::recheck::Holds;
+use crate::{Call, Gateway};
 
 /// What was decided and logged.
 #[derive(Debug)]
@@ -65,8 +67,10 @@ impl fmt::Display for ApprovalRefusal {
 ///
 /// It is an upper bound and no more. An executor must read the lease again before acting and
 /// act only if [`Permit::good_at`] that reading, which no stop since the permit's decision
-/// survives. A retirement after it issues does not change it, so the agents are read again too. It reserves no money: the balance is checked before it
-/// issues and can be spent before it is used.
+/// survives, nor another record of the charter in force. [`Permit::redeem`] checks neither. A
+/// retirement after it issues does not change it, so the agents are read again too. It
+/// reserves no money: the balance is checked before it issues and can be spent before it is
+/// used.
 ///
 /// Nothing outside this crate can make one:
 ///
@@ -103,7 +107,7 @@ impl fmt::Display for ApprovalRefusal {
 /// fn forge(entry: &geekofio_audit::Entry) -> Permit {
 ///     let agent = r#"Geekofio::Agent::"a""#.parse().unwrap();
 ///     let call = Call::ReadTask { task: "t".to_owned() };
-///     Permit::new(agent, call, entry, (std::time::SystemTime::now(), None))
+///     Permit::new(agent, call, entry, todo!())
 /// }
 /// ```
 #[derive(Debug)]
@@ -115,18 +119,15 @@ pub struct Permit {
     hash: [u8; 32],
     valid_until: SystemTime,
     stop: Option<StopId>,
+    record: RecordId,
 }
 
 impl Permit {
-    pub(crate) fn new(
-        agent: EntityUid,
-        call: Call,
-        entry: &Entry,
-        (valid_until, stop): (SystemTime, Option<StopId>),
-    ) -> Self {
+    pub(crate) fn new(agent: EntityUid, call: Call, entry: &Entry, holds: Holds) -> Self {
         Self {
-            valid_until,
-            stop,
+            valid_until: holds.until,
+            stop: holds.stop,
+            record: holds.record,
             agent,
             call,
             sequence: entry.sequence,
@@ -162,13 +163,15 @@ impl Permit {
     }
 
     /// Whether the lease read as `lease` is current, has seen no stop since the permit's
-    /// decision, and is from before [`Permit::valid_until`]. True does not say the agents are
-    /// still current.
+    /// decision, and is from before [`Permit::valid_until`], and whether `gateway`, reading
+    /// the charter in force now, finds the record the permit was given under and its own
+    /// policy files in it. True does not say the agents are still current.
     #[must_use]
-    pub fn good_at(&self, lease: &LeaseReading) -> bool {
+    pub async fn good_at(&self, lease: &LeaseReading, gateway: &Gateway) -> bool {
         matches!(lease.state(), LeaseState::Current)
             && lease.stop == self.stop
             && lease.now < self.valid_until
+            && gateway.policies.in_force(&gateway.pool).await == Ok(self.record)
     }
 
     /// Uses the permit up, giving who may do what.
