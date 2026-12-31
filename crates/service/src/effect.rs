@@ -103,7 +103,7 @@ impl Effect {
                 ledger::delegate_in(transaction, &parent, &account, amount, memo, Some(action))
                     .await?;
             }
-            // The database retires all below and returns the money.
+            // The database retires all below and returns the money, under no action.
             Self::Retire => agents::retire_in(transaction, child)
                 .await
                 .map_err(cascaded)?,

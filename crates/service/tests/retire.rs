@@ -6,7 +6,7 @@ mod common;
 use common::act::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_gateway::PolicyFiles;
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::{Acted, Call, Outcome};
 use geekofio_store::{audit, lease, ledger};
 use sqlx::PgPool;
@@ -142,4 +142,38 @@ async fn two_acts_that_retire_one_subordinate_at_once_return_the_money_once(pool
     assert_eq!(world.holds("lead").await, LEAD_HOLDS + WORKER_HOLDS);
     allowed(ask(&world, "peer", read_task()).await);
     assert_eq!(reasons(&world).await, pairs(&[("worker", "parent")]));
+}
+
+/// The sweep waits for the row another session holds, gives up, and the call goes on.
+#[sqlx::test(migrations = false)]
+async fn a_sweep_that_cannot_finish_fails_no_one_elses_call(pool: PgPool) {
+    let world = World::new(pool).await;
+    world.expire_agent("worker").await;
+    let held = world
+        .hold(format!(
+            "select from geekofio.ledger_account where agent_uid = '{}' for no key update",
+            text("worker")
+        ))
+        .await;
+
+    allowed(ask(&world, "peer", read_task()).await);
+
+    assert_eq!(retirements(&world).await, []);
+    let gone = denied(ask(&world, "worker", read_task()).await);
+    assert!(matches!(gone, DenyReason::ExpiredAgent { .. }), "{gone:?}");
+    held.commit().await.unwrap();
+    allowed(ask(&world, "peer", read_task()).await);
+    assert_eq!(reasons(&world).await, pairs(&[("worker", "expired")]));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_refused_proposal_is_logged_as_withdrawn(pool: PgPool) {
+    let world = World::new(pool).await;
+    plant(&world, &raise("ledger_account_balance_not_negative")).await;
+
+    let acted = act(&world, "lead", "a", create("new", 1)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::EffectFailed);
+    allowed(ask(&world, "peer", read_task()).await);
+    assert_eq!(reasons(&world).await, pairs(&[("new", "withdrawn")]));
 }

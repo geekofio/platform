@@ -450,3 +450,34 @@ async fn a_model_call_returns_an_expired_subordinates_money(pool: PgPool) {
     assert_eq!(held("brief").await, 0);
     assert_eq!(held("boss").await, before + PLENTY);
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_sweep_that_cannot_finish_fails_no_model_call(pool: PgPool) {
+    let (_server, billing) = started(&pool).await;
+    brief(&pool).await;
+    sqlx::raw_sql(
+        "alter table geekofio.agent disable trigger agent_is_final;
+         update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+          where uid like '%brief%';
+         alter table geekofio.agent enable always trigger agent_is_final",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query(
+        "select from geekofio.ledger_account where agent_uid like '%brief%' for no key update",
+    )
+    .execute(&mut *held)
+    .await
+    .unwrap();
+
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
+
+    let retired: i64 = sqlx::query_scalar("select count(*) from geekofio.agent_retirement")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(retired, 0);
+    held.commit().await.unwrap();
+}
