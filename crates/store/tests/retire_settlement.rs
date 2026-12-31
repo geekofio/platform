@@ -183,6 +183,8 @@ async fn a_reservation_is_charged_or_closed_at_read_committed_only(pool: PgPool)
     let excess = "insert into geekofio.model_excess (reservation_id, billed_micros)
                   select id, 200 from geekofio.model_reservation";
     let sql = format!("begin isolation level repeatable read; {excess}; commit");
-    refused(&books.gateway, sql, UNSUPPORTED, None).await;
+    // A session of its own, which the refusal leaves in a failed transaction.
+    let own = pool_of(&books.owner, AS_GATEWAY, 1).await;
+    refused(&own, sql, UNSUPPORTED, None).await;
     ok(&books.gateway, excess).await;
 }
