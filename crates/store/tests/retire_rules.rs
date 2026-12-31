@@ -12,6 +12,7 @@ use agent::*;
 use books::*;
 use common::any::agents;
 use common::{code, session};
+use geekofio_store::ledger::{self, LedgerError};
 use sqlx::{AssertSqlSafe, PgPool};
 use tree::*;
 
@@ -179,9 +180,10 @@ async fn beside(pool: PgPool, write: &str, write_first: bool) {
          values ({worker}, '\\x00000000000000000000000000000001', 300)"
     );
     let (write, refusal) = match write {
+        // Behind a retirement its refusal turns on the moment, so each moment has its own test.
         "fund" => (
             insert("delegate", &text("lead"), &text("worker"), "100"),
-            "ledger_receiver_may_act",
+            "",
         ),
         "cost" => (insert("cost", &text("leaf"), "cost", "100"), OVERDRAW),
         "reserve" => (held_before.replace("01'", "02'"), OVERDRAW),
@@ -219,13 +221,119 @@ macro_rules! beside {
 
 beside! {
     a_funding_in_flight_is_returned: "fund", true;
-    a_funding_behind_a_retirement_is_refused: "fund", false;
     a_cost_in_flight_is_not_returned: "cost", true;
     a_cost_behind_a_retirement_overdraws: "cost", false;
     a_reservation_in_flight_stays_held: "reserve", true;
     a_reservation_behind_a_retirement_overdraws: "reserve", false;
     a_settlement_in_flight_frees_what_it_left: "settle", true;
     a_settlement_behind_a_retirement_sends_up_what_it_left: "settle", false;
+}
+
+/// Holds whoever inserts into `table`, at the place a trigger of this name has among its
+/// triggers, until the returned transaction ends.
+async fn pause_at(
+    owner: &PgPool,
+    trigger: &str,
+    table: &str,
+    when: &str,
+) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    ok(
+        owner,
+        format!(
+            "create function public.paused() returns trigger language plpgsql as $$
+             begin perform pg_catalog.pg_advisory_xact_lock_shared(99); return new; end $$;
+             create trigger {trigger} before insert on geekofio.{table}
+                 for each row when ({when}) execute function public.paused()"
+        ),
+    )
+    .await;
+    let mut pause = owner.begin().await.unwrap();
+    sqlx::raw_sql("select pg_advisory_xact_lock(99)")
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    pause
+}
+
+fn funding_of_the_line() -> String {
+    insert("delegate", &text("lead"), &text("worker"), "100")
+}
+
+fn refused_by(result: Result<(), sqlx::Error>) -> Option<String> {
+    let error = result.err()?;
+    let constraint = error.as_database_error().and_then(|e| e.constraint());
+    Some(constraint.map_or_else(|| code(&error).unwrap(), str::to_owned))
+}
+
+/// Under way when the retirement is made, and asked about the receiver only once it has
+/// committed.
+#[sqlx::test(migrations = false)]
+async fn a_funding_behind_a_retirement_is_refused(pool: PgPool) {
+    let books = deep(pool).await;
+    // By name, after `ledger_authorise` and before `ledger_receiver_may_act`.
+    let held = "new.kind = 'delegate'";
+    let pause = pause_at(&books.owner, "ledger_paused", "ledger_transaction", held).await;
+    let other = session(&books.owner, AS_GATEWAY).await;
+    let retire = async {
+        until_blocked(&books.owner).await;
+        ok(&books.gateway, retirement("lead")).await;
+        pause.commit().await.unwrap();
+    };
+
+    let (funded, ()) = tokio::join!(execute(&other, funding_of_the_line()), retire);
+
+    assert_eq!(
+        refused_by(funded).as_deref(),
+        Some("ledger_receiver_may_act")
+    );
+    assert_retired_once(&books).await;
+}
+
+/// The retirement holds the registry and no account yet, so the funding takes its rows and
+/// finds the registry held.
+#[sqlx::test(migrations = false)]
+async fn a_funding_that_arrives_as_a_retirement_begins_is_busy(pool: PgPool) {
+    let books = deep(pool).await;
+    // After `agent_serialise`, which is a statement's trigger and so comes first.
+    let (name, table) = ("agent_retirement_paused", "agent_retirement");
+    let pause = pause_at(&books.owner, name, table, "true").await;
+    let other = session(&books.owner, AS_GATEWAY).await;
+    let funding = async {
+        until_blocked(&books.owner).await;
+        let funded = execute(&other, funding_of_the_line()).await;
+        pause.commit().await.unwrap();
+        funded
+    };
+
+    let (retired, funded) = tokio::join!(execute(&books.gateway, retirement("lead")), funding);
+
+    retired.unwrap();
+    assert_eq!(refused_by(funded).as_deref(), Some("ledger_registry_free"));
+    assert_retired_once(&books).await;
+}
+
+/// It waits on the accounts and may wake before the registry's lock is let go, which the store
+/// tries again.
+#[sqlx::test(migrations = false)]
+async fn a_funding_waiting_on_a_retirement_is_told_the_receiver_may_not_act(pool: PgPool) {
+    let books = deep(pool).await;
+    let other = session(&books.owner, AS_GATEWAY).await;
+    let mut retiring = books.gateway.begin().await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(retirement("lead")))
+        .execute(&mut *retiring)
+        .await
+        .unwrap();
+    let commit = async {
+        until_blocked(&books.owner).await;
+        retiring.commit().await.unwrap();
+    };
+    let (lead, worker) = (text("lead"), text("worker"));
+    let funding = ledger::delegate(&other, &lead, &worker, micros(100), "", None);
+
+    let (funded, ()) = tokio::join!(funding, commit);
+
+    assert!(matches!(funded, Err(LedgerError::Inactive)), "{funded:?}");
+    assert_retired_once(&books).await;
 }
 
 /// Fails the return out of `lead`, the last of the cascade, after those below have moved.
