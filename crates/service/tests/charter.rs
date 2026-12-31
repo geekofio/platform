@@ -651,6 +651,42 @@ async fn a_subordinate_retired_before_its_create_is_filed_files_nothing(pool: Pg
     assert_eq!(world.count("geekofio.approval_request").await, 0);
 }
 
+/// The registry's rows that a create could add to.
+async fn registered(world: &World) -> [i64; 4] {
+    [
+        world.count("geekofio.agent").await,
+        world.count("geekofio.agent_kind").await,
+        world.count("geekofio.agent_kind_action").await,
+        world.count("geekofio.agent_kind_approval").await,
+    ]
+}
+
+/// The kind is approved, so only the charter stands between the call and the subordinate.
+#[sqlx::test(migrations = false)]
+async fn with_no_record_a_create_under_an_approved_kind_registers_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    world.sql(FORGET).await;
+    let before = registered(&world).await;
+
+    let reason = denied(world.call("lead", create("new", 1)).await);
+    assert_eq!(reason, no_charter(NONE), "nothing is recorded");
+    let acted = act(&world, "lead", "a", create("other", 1)).await;
+    assert_eq!(refusal(acted), ReasonCode::NoCharterInForce);
+    assert_eq!(registered(&world).await, before);
+
+    world.record(PolicyFiles::CARRIED).await;
+    allowed(
+        world
+            .gateway
+            .call(&uid("lead"), create("new", 1))
+            .await
+            .unwrap(),
+    );
+    done(act(&world, "lead", "b", create("other", 1)).await);
+    let [agents, ..] = registered(&world).await;
+    assert_eq!(agents, before[0] + 2);
+}
+
 #[sqlx::test(migrations = false)]
 async fn policy_files_that_do_not_load_make_no_gateway(pool: PgPool) {
     let not_text = PolicyFiles {
