@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::store::approval::AS_GATEWAY;
+use common::store::approval::{AS_GATEWAY, AS_STEWARD};
 use common::*;
 use geekofio_steward::{DONE, REFUSED, Setup, UNTRUSTED, USAGE};
 use geekofio_store::ledger::{self, Micros};
@@ -24,7 +24,11 @@ async fn migrated_with_boss(pool: &PgPool) {
         "--actions=readTask",
     ];
     done(pool, &[&root[..], &["--yes"]].concat()).await;
-    done(pool, &["fund", "boss", "100", "--yes"]).await;
+    let steward = session(pool, AS_STEWARD).await;
+    let budget = Micros::new(100_000_000).unwrap();
+    ledger::fund(&steward, BOSS, budget, "", None)
+        .await
+        .unwrap();
 }
 
 async fn spend(pool: &PgPool, micros: i64) {

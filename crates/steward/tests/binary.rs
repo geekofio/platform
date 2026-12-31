@@ -65,7 +65,7 @@ fn arguments_it_cannot_take_exit_2() {
         &["nonsense"],
         &["check-in"],
         &["check-in", "--for", "8d"],
-        &["fund", "boss", "1.005"],
+        &["allowance", "set", "boss", "1.005"],
         &["approve", "1"],
         &["status", "--yes"],
         &["status"],
@@ -74,7 +74,7 @@ fn arguments_it_cannot_take_exit_2() {
         assert_eq!((code, out.as_str()), (2, ""), "{line:?}: {err}");
         assert!(!err.is_empty(), "{line:?}");
     }
-    let (_, _, err) = binary(None, &["fund", "boss", "-1"]);
+    let (_, _, err) = binary(None, &["allowance", "set", "boss", "-1"]);
     assert!(err.contains("two decimal places"), "{err}");
 }
 

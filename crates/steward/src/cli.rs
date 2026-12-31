@@ -19,8 +19,8 @@ use crate::{parse, pilot};
 /// A command that writes says what it will do, and does it only with --yes.
 ///
 /// Exit codes:
-///   0  done. For `stop`, the system was read back as stopped. A check-in, a resume, a transfer
-///      or a `cap set` that committed exits 0 even if reading it back fails, and says so on
+///   0  done. For `stop`, the system was read back as stopped. A check-in, a resume, an
+///      `allowance set` or a `cap set` that committed exits 0 even if reading it back fails, and says so on
 ///      standard error.
 ///   1  refused, or a write without --yes: nothing was written.
 ///   2  usage: nothing was written.
@@ -113,8 +113,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: KindsCommand,
     },
-    /// Move money from the funding source to a root agent. At most 300.00 at a time.
-    Fund(Funding),
+    /// What a root agent may spend each month.
+    Allowance {
+        #[command(subcommand)]
+        command: AllowanceCommand,
+    },
     /// The monthly spending cap.
     Cap {
         #[command(subcommand)]
@@ -232,20 +235,24 @@ pub(crate) struct NewRoot {
     pub yes: bool,
 }
 
-#[derive(Debug, Args)]
-pub(crate) struct Funding {
-    /// A root agent's name, as given to `agents create-root`.
-    #[arg(value_parser = parse::name)]
-    pub agent: String,
-    /// Dollars, with at most two decimal places, such as 25 or 25.50.
-    #[arg(value_parser = parse::dollars, allow_negative_numbers = true)]
-    pub amount: i64,
-    /// What the ledger records about it, at most 200 characters.
-    #[arg(long, default_value = "steward funding")]
-    pub memo: String,
-    /// Write it.
-    #[arg(long)]
-    pub yes: bool,
+#[derive(Debug, Subcommand)]
+pub(crate) enum AllowanceCommand {
+    /// Set a root agent's monthly allowance, which renews each month from the spending cap.
+    ///
+    /// It applies to this month at once, less what the agent and those below it have spent.
+    /// Unspent room does not carry over. A lower amount takes the rest back, and 0 withdraws
+    /// the allowance. A raise is refused if the root agents' allowances would pass the cap.
+    Set {
+        /// A root agent's name, as given to `agents create-root`.
+        #[arg(value_parser = parse::name)]
+        agent: String,
+        /// Dollars a month, with at most two decimal places, such as 25 or 25.50, or 0.
+        #[arg(value_parser = parse::allowance, allow_negative_numbers = true)]
+        amount: i64,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

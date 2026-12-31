@@ -12,7 +12,7 @@ use crate::text::rfc3339;
 /// The charter's lease, 3.5.
 pub(crate) const LONGEST_PERIOD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// The most one `fund` moves, the charter's monthly cap on running costs.
+/// The charter's monthly cap on running costs, the highest cap taken.
 pub(crate) const MOST_MICROS: i64 = 300_000_000;
 
 const DAY_SECONDS: u64 = 24 * 60 * 60;
@@ -52,21 +52,23 @@ pub(crate) fn period(text: &str) -> Result<Duration, String> {
     Ok(period)
 }
 
-/// What one `fund` moves, in dollars and cents, as millionths of a dollar.
-pub(crate) fn dollars(text: &str) -> Result<i64, String> {
-    amount(text, "one `fund` moves at most 300.00")
-}
-
-/// A monthly spending cap, written as [`dollars`] is.
+/// A monthly spending cap, in dollars and cents, as millionths of a dollar.
 pub(crate) fn cap(text: &str) -> Result<i64, String> {
-    amount(
-        text,
-        "the cap is at most 300.00, the organisation's whole monthly limit",
-    )
+    let most = "the cap is at most 300.00, the organisation's whole monthly limit";
+    let micros = amount(text, MOST_MICROS, most)?;
+    if micros == 0 {
+        return Err("an amount must be at least 0.01".to_owned());
+    }
+    Ok(micros)
 }
 
-/// An amount no larger than [`MOST_MICROS`], refused with `most` if it is.
-fn amount(text: &str, most: &str) -> Result<i64, String> {
+/// A monthly allowance, written as [`cap`] is, or zero. Only the cap bounds it.
+pub(crate) fn allowance(text: &str) -> Result<i64, String> {
+    amount(text, i64::MAX, "the amount is too large")
+}
+
+/// An amount no larger than `limit`, refused with `most` if it is.
+fn amount(text: &str, limit: i64, most: &str) -> Result<i64, String> {
     const FORM: &str = "write dollars with at most two decimal places, such as 25 or 25.50";
     let (dollars, fraction) = match text.split_once('.') {
         Some((dollars, fraction)) if (1..=2).contains(&fraction.len()) => (dollars, fraction),
@@ -85,11 +87,8 @@ fn amount(text: &str, most: &str) -> Result<i64, String> {
         .and_then(|hundredths| hundredths.checked_add(fraction))
         .and_then(|hundredths| hundredths.checked_mul(10_000))
         .and_then(|micros| i64::try_from(micros).ok())
-        .filter(|micros| *micros <= MOST_MICROS)
+        .filter(|micros| *micros <= limit)
         .ok_or(most)?;
-    if micros == 0 {
-        return Err("an amount must be at least 0.01".to_owned());
-    }
     Ok(micros)
 }
 
@@ -241,7 +240,8 @@ mod tests {
             ("300", 300_000_000),
             ("300.00", 300_000_000),
         ] {
-            assert_eq!(dollars(text), Ok(expected), "{text}");
+            assert_eq!(cap(text), Ok(expected), "{text}");
+            assert_eq!(allowance(text), Ok(expected), "{text}");
         }
     }
 
@@ -249,8 +249,6 @@ mod tests {
     fn anything_else_is_no_amount() {
         for text in [
             "",
-            "0",
-            "0.00",
             "-1",
             "-0.01",
             "+1",
@@ -268,16 +266,13 @@ mod tests {
             "1_000",
             "$5",
             "١",
-            "300.01",
-            "301",
             "92233720368547758.08",
             "184467440737095516.16",
             "99999999999999999999",
         ] {
-            assert!(dollars(text).is_err(), "{text:?}");
+            assert!(cap(text).is_err(), "{text:?}");
+            assert!(allowance(text).is_err(), "{text:?}");
         }
-        assert!(dollars("300.01").unwrap_err().contains("at most"));
-        assert!(dollars("0").unwrap_err().contains("at least"));
     }
 
     #[test]
@@ -289,6 +284,14 @@ mod tests {
         }
         let why = cap("300.01").unwrap_err();
         assert!(why.contains("the cap is at most 300.00"), "{why}");
+        assert!(cap("0.00").unwrap_err().contains("at least"));
+    }
+
+    #[test]
+    fn an_allowance_may_be_zero_and_is_not_bounded_here() {
+        assert_eq!(allowance("0"), Ok(0));
+        assert_eq!(allowance("300.01"), Ok(300_010_000));
+        assert_eq!(allowance("9223372036854.77"), Ok(9_223_372_036_854_770_000));
     }
 
     #[test]

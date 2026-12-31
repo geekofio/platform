@@ -20,6 +20,7 @@ async fn a_write_kept_waiting_is_reported_as_not_written(pool: PgPool) {
         "--actions=readTask",
     ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let first = file(&gateway, &publish()).await.0.to_string();
     let second = file(&gateway, &publish()).await.0.to_string();
@@ -27,7 +28,7 @@ async fn a_write_kept_waiting_is_reported_as_not_written(pool: PgPool) {
     let digest = value(&shown, "  digest    ");
     let approve = ["approve", &first, "--digest", digest, "--yes"];
     let refuse = ["refuse", &second, "--digest", digest, "--yes"];
-    let fund = ["fund", "boss", "1", "--yes"];
+    let fund = ["allowance", "set", "boss", "1", "--yes"];
     let other = [
         "agents",
         "create-root",

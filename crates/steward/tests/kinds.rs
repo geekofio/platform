@@ -34,7 +34,8 @@ async fn setup(pool: &PgPool, actions: &str) -> Gateway {
     migrate(pool).await;
     check_in(pool, DAY).await;
     done(pool, &root_line("boss", "lead", actions)).await;
-    done(pool, &["fund", "boss", "1", "--yes"]).await;
+    done(pool, &["cap", "set", "300", "--yes"]).await;
+    done(pool, &["allowance", "set", "boss", "1", "--yes"]).await;
     let books = session(pool, AS_GATEWAY).await;
     let config = Config {
         approval_threshold_micros: 100,

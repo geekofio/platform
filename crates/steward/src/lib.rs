@@ -48,8 +48,8 @@ use geekofio_store::stop::StopId;
 use sqlx::PgPool;
 
 use cli::{
-    AgentsCommand, AuditCommand, CapCommand, CharterCommand, Cli, Command, KindsCommand,
-    PilotCommand, ReservationsCommand, SchemaCommand,
+    AgentsCommand, AllowanceCommand, AuditCommand, CapCommand, CharterCommand, Cli, Command,
+    KindsCommand, PilotCommand, ReservationsCommand, SchemaCommand,
 };
 use failure::Failure;
 use report::{Progress, Report};
@@ -299,7 +299,9 @@ async fn dispatch(
         Command::Kinds {
             command: KindsCommand::Retire { name, yes },
         } => kinds::retire(pool, &name, yes, out).await,
-        Command::Fund(funding) => agents::fund(pool, &funding, out).await,
+        Command::Allowance {
+            command: AllowanceCommand::Set { agent, amount, yes },
+        } => agents::set_allowance(pool, &agent, amount, yes, out).await,
         Command::Cap {
             command: CapCommand::Show,
         } => cap::show(pool, out).await,

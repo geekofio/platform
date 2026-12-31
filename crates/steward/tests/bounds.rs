@@ -165,6 +165,7 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
         "--actions=readTask",
     ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let id = file(&gateway, &publish()).await.0.to_string();
     let shown = done(&pool, &["show", &id]).await;
@@ -199,7 +200,7 @@ async fn every_write_is_announced_before_it_is_sent(pool: PgPool) {
         &["approve", &id, "--digest", &digest],
         &["stop"],
         &other,
-        &["fund", "boss", "1"],
+        &["allowance", "set", "boss", "1"],
     ] {
         sqlx::query("select pg_advisory_lock(77)")
             .execute(&mut *holder)
@@ -237,6 +238,7 @@ async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
         "--actions=readTask",
     ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
     // The balance is read at once before the transfer, and slowly after it.
     execute(
         &pool,
@@ -248,7 +250,7 @@ async fn a_transfer_that_is_never_confirmed_is_still_made(pool: PgPool) {
              to geekofio_gateway, current_user using (true)",
     )
     .await;
-    let line = ["fund", "boss", "1", "--yes"];
+    let line = ["allowance", "set", "boss", "1", "--yes"];
     let output = tool_setup(bounded(NEVER, SOON), &pool, &line).await;
     assert_eq!(output.code, DONE, "{output:?}");
     assert!(output.err.starts_with("THE WRITE WAS MADE."), "{output:?}");

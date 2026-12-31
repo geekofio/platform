@@ -136,6 +136,7 @@ async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
         "--actions=readTask",
     ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
     // A retirement that lands between the tool's look at the agent and its transfer. The
     // trigger's name sorts ahead of the ledger's own.
     run(
@@ -152,7 +153,7 @@ async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
     .await;
     let before = rows(&pool).await;
 
-    let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
+    let output = tool(&pool, &["allowance", "set", "boss", "1", "--yes"]).await;
 
     assert_eq!(output.code, REFUSED, "{output:?}");
     assert_eq!(
