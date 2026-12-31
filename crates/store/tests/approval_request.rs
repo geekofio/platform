@@ -8,7 +8,7 @@ use geekofio_gateway::cedar_policy::{Context, EntityId, EntityUid, RestrictedExp
 use geekofio_gateway::{DenyReason, MAX_CONTEXT_BYTES, check_context};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Claim, RequestId};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -53,19 +53,6 @@ async fn writes_wait_for_the_disk_when_the_session_would_not(pool: PgPool) {
             on("approval_use")
         ]
     );
-}
-
-/// A context holding `depth` records or sets, one inside another.
-fn nested(depth: usize, record: bool) -> Value {
-    let mut value = json!(1);
-    for _ in 0..depth {
-        value = if record {
-            json!({ "a": value })
-        } else {
-            json!([value])
-        };
-    }
-    json!({ "deep": value })
 }
 
 #[sqlx::test(migrations = false)]

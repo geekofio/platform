@@ -9,7 +9,7 @@ mod named;
 use std::time::SystemTime;
 
 use books::*;
-use common::approval::{Action, answer, claim, context, file, intact, uid as typed};
+use common::approval::{Action, answer, claim, context, file, intact, nested, uid as typed};
 use common::{DAY, migrate, run, session};
 use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::kinds::{self, Kind};
@@ -253,6 +253,16 @@ async fn a_filed_flag_is_read_back_from_its_request(pool: PgPool) {
     .await;
     let altered = approval::filed_flag(&books.gateway, id, "yes").await;
     assert!(matches!(altered, Err(StoreError::Altered)), "{altered:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_filed_flag_is_read_from_the_deepest_context_allowed(pool: PgPool) {
+    let books = registry(pool).await;
+    let mut shown = nested(32, true);
+    shown["yes"] = json!(true);
+    let id = file(&books.gateway, &request("publishExport", shown)).await;
+    let flag = approval::filed_flag(&books.gateway, id, "yes").await;
+    assert_eq!(flag.unwrap(), Some(true));
 }
 
 #[sqlx::test(migrations = false)]
