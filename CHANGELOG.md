@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0](https://github.com/geekofio/platform/compare/v0.4.0...v0.5.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **store:** the stop and resume entries carry noteFingerprint and reasonFingerprint, and migration 0024 refuses a database that holds a stop, so recreate it.
+
+### Features
+
+* **store:** let a person record that the pilot has ended ([#60](https://github.com/geekofio/platform/issues/60)) ([b49aff4](https://github.com/geekofio/platform/commit/b49aff4704a8e33e75d9297975fb4940554d3e2b))
+
+
+### Bug Fixes
+
+* **store:** keep stop notes and resume reasons out of the log ([#63](https://github.com/geekofio/platform/issues/63)) ([fbb4ed1](https://github.com/geekofio/platform/commit/fbb4ed16671325d7c75b7022714536f4f0f5aec3))
+
 ## [0.4.0](https://github.com/geekofio/platform/compare/v0.3.0...v0.4.0) (2026-12-30)
 
 

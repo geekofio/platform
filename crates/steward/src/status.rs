@@ -15,7 +15,9 @@ pub(crate) async fn show(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Fail
     let lease = crate::lease::describe(&lease::read(pool).await).map(|(line, _)| line);
     part(out, &mut failed, "lease", lease);
     match stop::latest(pool).await {
-        Ok(Some(latest)) => crate::stop::describe(out, &latest),
+        Ok(Some(latest)) => {
+            failed = failed.and(crate::stop::describe(pool, out, &latest).await);
+        }
         Ok(None) => {}
         Err(error) => part(out, &mut failed, "last stop", Err(error.into())),
     }

@@ -195,7 +195,7 @@ async fn retiring_and_then_returning_runs_beside_creating(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_rolled_back_append_leaves_the_stop_and_resume_to_the_next(pool: PgPool) {
     let books = funded(pool).await;
-    let id = stop::stop(&books.steward, None).await.unwrap();
+    let id = stop::stop(&books.steward, None).await.unwrap().id;
     stop::resume(&books.steward, id, "drill").await.unwrap();
 
     let mut open = begin(&books.gateway).await;

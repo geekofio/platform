@@ -66,8 +66,10 @@ async fn an_approval_used_before_its_claim_ends_the_action(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_stop_before_the_claim_ends_the_action(pool: PgPool) {
     let change = "insert into geekofio.steward_stop default values;
-        insert into geekofio.steward_resume (stop_id, reason)
-            select max(id), 'reviewed' from geekofio.steward_stop;
+        insert into geekofio.kept_text (body) values ('reviewed');
+        insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+            select (select max(id) from geekofio.steward_stop), max(id), sha256('reviewed')
+              from geekofio.kept_text;
         insert into geekofio.steward_check_in (expires_at)
             values (clock_timestamp() + interval '1 day')";
     assert_overtaken_claim(pool, change, Some("ended by a stop")).await;

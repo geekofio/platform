@@ -187,14 +187,18 @@
         {
           "says": "History that a stored fingerprint already covers is rewritten. A check against the fingerprints kept outside the database refuses it.",
           "test": "crates/anchor/tests/job.rs::a_history_rewritten_after_the_oldest_head_is_refused"
+        },
+        {
+          "says": "The steward stops the system with a written note. The log holds a fingerprint of the note and no part of it.",
+          "test": "crates/store/tests/stop_text.rs::the_log_holds_a_fingerprint_and_no_part_of_the_text"
         }
       ],
       "missing": [
         "Model calls get no log entry.",
         "The steward's decisions, funding, spending caps, new top-level agents and closes of dead reservations get no log entry of their own.",
         "Nothing keeps a fingerprint of the log outside the system by itself, because nothing runs the code that would store it.",
-        "Nothing keeps personal data out of the log, since resource names and the steward's notes on stops are free text.",
-        "There is a store for text that can be deleted, but nothing uses it yet, so there is still no way to delete personal data on request.",
+        "Nothing keeps personal data out of the log, since resource names are free text.",
+        "Only the steward's notes on stops and reasons for resuming are kept where they can be deleted, no command deletes them, and there is still no way to delete personal data on request.",
         "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again.",
         "There is no public record yet.",
         "A person cannot yet see what is held about them."

@@ -91,7 +91,7 @@ async fn an_approval_that_can_no_longer_be_had_ends_the_action(pool: PgPool) {
             2 => {
                 world.answer(request, true).await;
                 let stopped = stop::stop(&world.steward, None).await.unwrap();
-                stop::resume(&world.steward, stopped, "reviewed")
+                stop::resume(&world.steward, stopped.id, "reviewed")
                     .await
                     .unwrap();
                 lease::check_in(&world.steward, DAY).await.unwrap();

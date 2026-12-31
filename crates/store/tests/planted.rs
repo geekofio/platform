@@ -406,7 +406,9 @@ async fn use_lease(gateway: &PgPool, steward: &PgPool) {
 async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     let action = publish();
     let held = file(gateway, &action).await;
-    let id = stop::stop(steward, Some("drill")).await.unwrap();
+    let made = stop::stop(steward, Some("drill")).await.unwrap();
+    assert!(made.note_lost.is_none(), "{:?}", made.note_lost);
+    let id = made.id;
     let ended = claim(gateway, held, &action).await;
     assert!(matches!(ended, Claim::Ended), "{ended:?}");
     let filed = approval::request(gateway, &action.proposal(), DAY).await;
@@ -418,7 +420,11 @@ async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     stop::resume(steward, id, "done").await.unwrap();
     check_in(steward, DAY).await;
     assert_eq!(decide(&lease::read(gateway).await), Decision::Allow);
-    assert!(stop::latest(auditor).await.unwrap().is_some());
+    let read = stop::latest(auditor).await.unwrap().unwrap();
+    let note = read.note.unwrap().text;
+    let kept = text::read(steward, note).await.unwrap();
+    assert_eq!(kept.as_deref(), Some("drill"));
+    assert_eq!(text::read(gateway, note).await.unwrap(), None);
     append(gateway).await;
     assert_eq!(assert_sound(auditor).await.count, 5);
 }
