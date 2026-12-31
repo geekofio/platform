@@ -301,6 +301,15 @@ case!(
      revoke all on function geekofio.extra() from public",
     ["function | geekofio.extra() | unexpected"]
 );
+// A new function has no stored grants, and PUBLIC may execute it all the same.
+case!(
+    an_unknown_function_left_open,
+    "create function geekofio.extra() returns int language sql as 'select 1'",
+    [
+        "function | geekofio.extra() | unexpected",
+        "grant | EXECUTE on function geekofio.extra() to PUBLIC | unexpected",
+    ]
+);
 case!(
     an_unknown_type,
     "create type geekofio.extra as enum ('a')",
@@ -457,7 +466,9 @@ async fn a_deployments_own_settings_and_logins_are_left_alone(pool: PgPool) {
          create schema elsewhere;
          grant create on schema elsewhere to pg_monitor;
          grant usage on schema elsewhere to geekofio_gateway;
-         create table elsewhere.unrelated (x int)"
+         create table elsewhere.unrelated (x int);
+         alter table geekofio.pilot_end add column gone int;
+         alter table geekofio.pilot_end drop column gone"
     );
     sqlx::raw_sql(AssertSqlSafe(settings))
         .execute(&pool)

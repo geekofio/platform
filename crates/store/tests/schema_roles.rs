@@ -57,7 +57,7 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
         ),
         (
             "create role schema_both nologin;
-             grant geekofio_gateway to schema_both;
+             grant geekofio_gateway to schema_both with set false;
              grant geekofio_steward to schema_both with inherit false, set true"
                 .to_owned(),
             vec!["shared login | schema_both | unexpected".to_owned()],
