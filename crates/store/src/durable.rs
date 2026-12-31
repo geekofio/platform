@@ -69,13 +69,18 @@ pub struct Transaction {
 
 /// Begins a [`Transaction`].
 pub async fn transaction(pool: &PgPool) -> Result<Transaction, StoreError> {
-    let mut inner = begin_bounded(pool, PATIENCE).await?;
+    let mut transaction = patient(pool, PATIENCE).await?;
     sqlx::query(WHOLE_BOUND)
         .bind(format!("{}ms", WHOLE.as_millis()))
-        .execute(&mut *inner)
+        .execute(&mut *transaction)
         .await?;
+    Ok(transaction)
+}
+
+/// A [`Transaction`] that waits `patience` for a lock and has no bound on the whole.
+pub(crate) async fn patient(pool: &PgPool, patience: Duration) -> Result<Transaction, StoreError> {
     Ok(Transaction {
-        inner,
+        inner: begin_bounded(pool, patience).await?,
         spoiled: false,
     })
 }

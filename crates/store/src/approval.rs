@@ -162,6 +162,12 @@ pub async fn request(
     file(pool, &request, wait).await.map_err(refusal)
 }
 
+/// A [`Transaction`] for [`request_in`] that waits for a lock as long as [`request`] does. It
+/// must not append to the log, whose writers it would hold up with no bound on the whole.
+pub async fn filing(pool: &PgPool) -> Result<Transaction, StoreError> {
+    durable::patient(pool, PATIENCE).await
+}
+
 /// [`request`] inside `transaction`.
 pub async fn request_in(
     transaction: &mut Transaction,
