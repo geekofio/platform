@@ -108,7 +108,7 @@ impl Records<'_> {
                 }
                 // Before anything is written, so that a refused kind takes no name.
                 kinds::within_parent(Some(kind), &chain, actor, draft)?;
-                let (held, flags) = self.budget(actor, *budget_micros).await?;
+                let (held, flags) = self.budget(actor, *budget_micros, *budget_micros).await?;
                 context = flags;
                 if stage == Stage::Call {
                     let micros = *budget_micros;
@@ -143,7 +143,8 @@ impl Records<'_> {
                 let kind = child.agents().last().map(|agent| &agent.kind);
                 let kind = kinds::within_parent(kind, &chain, actor, draft)?;
                 unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
-                context = self.budget(actor, *amount_micros).await?.1;
+                let after = self.allowance_after(&resource, *amount_micros).await?;
+                context = self.budget(actor, *amount_micros, after).await?.1;
             }
             Call::RetireSubordinate { .. } => {
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
@@ -228,14 +229,30 @@ impl Records<'_> {
         Err(DenyReason::ForeignSubordinate { agent }.into())
     }
 
+    /// The subordinate's monthly allowance with `micros` added.
+    async fn allowance_after(
+        &self,
+        child: &EntityUid,
+        micros: i64,
+    ) -> Result<i64, Box<DenyReason>> {
+        let before = ledger::allowance(self.pool, &child.to_string())
+            .await
+            .map_err(|error| ledger_refusal(&error))?;
+        Ok(before.saturating_add(micros))
+    }
+
     /// What the actor holds, and the two facts about money, from the ledger and the
-    /// configuration.
+    /// configuration. `after` is the subordinate's monthly allowance if the call is made.
     async fn budget(
         &self,
         actor: &EntityUid,
         micros: i64,
+        after: i64,
     ) -> Result<(i64, Vec<(String, RestrictedExpression)>), Box<DenyReason>> {
         let account = actor.to_string();
+        ledger::roll_month(self.pool)
+            .await
+            .map_err(|error| ledger_refusal(&error))?;
         let held = ledger::balance(self.pool, Account::Agent(&account))
             .await
             .map_err(|error| ledger_refusal(&error))?;
@@ -244,7 +261,7 @@ impl Records<'_> {
             flag("withinParentBudget", micros <= held),
             flag(
                 "aboveApprovalBudget",
-                micros > self.approval_threshold_micros,
+                after > self.approval_threshold_micros,
             ),
         ];
         Ok((held, flags))

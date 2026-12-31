@@ -470,10 +470,18 @@ impl Gateway {
             }
         }
         let child = &judged.subject.resource;
-        effect
+        let allowance = effect
             .make(&mut transaction, acting.id, acting.agent, child)
             .await
             .map_err(ServiceError::Effect)?;
+        // The allowance was judged before its lock was held, and another call may have added
+        // to it since. Only a person's approval takes it over the line.
+        if acting.held.is_none()
+            && allowance.is_some_and(|total| total > self.config.approval_threshold_micros)
+        {
+            let why = "the subordinate's allowance passed the approval line".to_owned();
+            return Ok(Step::Overtaken(why));
+        }
         let allow = judged
             .subject
             .append_in(&mut transaction, &record, &Outcome::Allow)

@@ -44,8 +44,8 @@ async fn each_recheck_takes_one_connection_from_the_pool(pool: PgPool) {
     // for the recheck.
     for (call, connections) in [
         (read_task(), 7),
-        (fund("worker", 1), 11),
-        (create("new", 1), 13),
+        (fund("worker", 1), 13),
+        (create("new", 1), 14),
     ] {
         let before = taken.load(Ordering::SeqCst);
         allowed(gateway.call(&uid("lead"), call.clone()).await.unwrap());
