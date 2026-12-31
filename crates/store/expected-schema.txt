@@ -16,11 +16,24 @@ column	geekofio.agent.created_at	definition	timestamp with time zone not null de
 column	geekofio.agent.depth	definition	integer not null
 column	geekofio.agent.expires_at	definition	timestamp with time zone not null
 column	geekofio.agent.id	definition	bigint not null identity always
+column	geekofio.agent.kind_id	definition	bigint not null
 column	geekofio.agent.orchestrator	definition	boolean not null default false
 column	geekofio.agent.parent_id	definition	bigint
 column	geekofio.agent.uid	definition	text not null
 column	geekofio.agent_activation.activated_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.agent_activation.agent_id	definition	bigint not null
+column	geekofio.agent_activation.made_in	definition	xid8 not null default pg_current_xact_id()
+column	geekofio.agent_kind.id	definition	bigint not null identity always
+column	geekofio.agent_kind.made_in	definition	xid8 not null
+column	geekofio.agent_kind.name	definition	text not null
+column	geekofio.agent_kind_action.action	definition	text not null
+column	geekofio.agent_kind_action.kind_id	definition	bigint not null
+column	geekofio.agent_kind_approval.after_stop_id	definition	bigint not null
+column	geekofio.agent_kind_approval.approved_at	definition	timestamp with time zone not null default clock_timestamp()
+column	geekofio.agent_kind_approval.kind_id	definition	bigint not null
+column	geekofio.agent_kind_approval.request_id	definition	bigint
+column	geekofio.agent_kind_retirement.kind_id	definition	bigint not null
+column	geekofio.agent_kind_retirement.retired_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.agent_retirement.agent_id	definition	bigint not null
 column	geekofio.agent_retirement.retired_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.approval_decision.approved	definition	boolean not null
@@ -179,6 +192,7 @@ constraint	action_request_digest_length on geekofio.action	definition	CHECK ((oc
 constraint	action_request_digest_not_null on geekofio.action	definition	NOT NULL request_digest
 constraint	agent_activation_activated_at_not_null on geekofio.agent_activation	definition	NOT NULL activated_at
 constraint	agent_activation_agent_id_not_null on geekofio.agent_activation	definition	NOT NULL agent_id
+constraint	agent_activation_made_in_not_null on geekofio.agent_activation	definition	NOT NULL made_in
 constraint	agent_activation_of_an_agent on geekofio.agent_activation	definition	FOREIGN KEY (agent_id) REFERENCES geekofio.agent(id)
 constraint	agent_activation_once on geekofio.agent_activation	definition	PRIMARY KEY (agent_id)
 constraint	agent_created_at_not_null on geekofio.agent	definition	NOT NULL created_at
@@ -188,6 +202,32 @@ constraint	agent_expires_after_creation on geekofio.agent	definition	CHECK ((exp
 constraint	agent_expires_at_finite on geekofio.agent	definition	CHECK (isfinite(expires_at))
 constraint	agent_expires_at_not_null on geekofio.agent	definition	NOT NULL expires_at
 constraint	agent_id_not_null on geekofio.agent	definition	NOT NULL id
+constraint	agent_kind_action_action_not_null on geekofio.agent_kind_action	definition	NOT NULL action
+constraint	agent_kind_action_kind_id_not_null on geekofio.agent_kind_action	definition	NOT NULL kind_id
+constraint	agent_kind_action_of_a_kind on geekofio.agent_kind_action	definition	FOREIGN KEY (kind_id) REFERENCES geekofio.agent_kind(id)
+constraint	agent_kind_action_once on geekofio.agent_kind_action	definition	PRIMARY KEY (kind_id, action)
+constraint	agent_kind_action_plain on geekofio.agent_kind_action	definition	CHECK ((action ~ '^[A-Za-z]{1,64}$'::text))
+constraint	agent_kind_approval_after_stop_id_not_null on geekofio.agent_kind_approval	definition	NOT NULL after_stop_id
+constraint	agent_kind_approval_approved_at_not_null on geekofio.agent_kind_approval	definition	NOT NULL approved_at
+constraint	agent_kind_approval_kind_id_not_null on geekofio.agent_kind_approval	definition	NOT NULL kind_id
+constraint	agent_kind_approval_of_a_kind on geekofio.agent_kind_approval	definition	FOREIGN KEY (kind_id) REFERENCES geekofio.agent_kind(id)
+constraint	agent_kind_approval_of_a_request on geekofio.agent_kind_approval	definition	FOREIGN KEY (request_id) REFERENCES geekofio.approval_request(id)
+constraint	agent_kind_approval_once on geekofio.agent_kind_approval	definition	PRIMARY KEY (kind_id, after_stop_id)
+constraint	agent_kind_commit_awaits_stop on geekofio.agent_activation	definition	TRIGGER DEFERRABLE INITIALLY DEFERRED
+constraint	agent_kind_id_not_null on geekofio.agent_kind	definition	NOT NULL id
+constraint	agent_kind_id_not_null1 on geekofio.agent	definition	NOT NULL kind_id
+constraint	agent_kind_is_registered on geekofio.agent	definition	FOREIGN KEY (kind_id) REFERENCES geekofio.agent_kind(id)
+constraint	agent_kind_listed on geekofio.agent_kind	definition	TRIGGER DEFERRABLE INITIALLY DEFERRED
+constraint	agent_kind_made_in_not_null on geekofio.agent_kind	definition	NOT NULL made_in
+constraint	agent_kind_name_not_null on geekofio.agent_kind	definition	NOT NULL name
+constraint	agent_kind_name_once on geekofio.agent_kind	definition	UNIQUE (name)
+constraint	agent_kind_name_plain on geekofio.agent_kind	definition	CHECK ((name ~ '^[A-Za-z0-9._-]{1,64}$'::text))
+constraint	agent_kind_pkey on geekofio.agent_kind	definition	PRIMARY KEY (id)
+constraint	agent_kind_retirement_kind_id_not_null on geekofio.agent_kind_retirement	definition	NOT NULL kind_id
+constraint	agent_kind_retirement_of_a_kind on geekofio.agent_kind_retirement	definition	FOREIGN KEY (kind_id) REFERENCES geekofio.agent_kind(id)
+constraint	agent_kind_retirement_once on geekofio.agent_kind_retirement	definition	PRIMARY KEY (kind_id)
+constraint	agent_kind_retirement_retired_at_not_null on geekofio.agent_kind_retirement	definition	NOT NULL retired_at
+constraint	agent_kind_still_approved on geekofio.agent_activation	definition	TRIGGER DEFERRABLE INITIALLY DEFERRED
 constraint	agent_only_a_root_is_at_depth_0 on geekofio.agent	definition	CHECK (((parent_id IS NULL) = (depth = 0)))
 constraint	agent_orchestrator_is_a_root on geekofio.agent	definition	CHECK (((NOT orchestrator) OR (parent_id IS NULL)))
 constraint	agent_orchestrator_not_null on geekofio.agent	definition	NOT NULL orchestrator
@@ -429,6 +469,46 @@ constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_del on 
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_del on geekofio.agent	state	origin
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	definition	events 17
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	state	origin
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_action	definition	events 5
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_action	state	origin
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_action	definition	events 17
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_action	state	origin
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	definition	events 9
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	definition	events 17
+constraint trigger	agent_kind_action_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_approval	definition	events 5
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_approval	state	origin
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_approval	definition	events 17
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_approval	state	origin
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	definition	events 9
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	definition	events 17
+constraint trigger	agent_kind_approval_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_check_ins on geekofio.agent_kind_approval	definition	events 5
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_check_ins on geekofio.agent_kind_approval	state	origin
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_check_upd on geekofio.agent_kind_approval	definition	events 17
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_check_upd on geekofio.agent_kind_approval	state	origin
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_noaction_del on geekofio.approval_request	definition	events 9
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_noaction_del on geekofio.approval_request	state	origin
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_noaction_upd on geekofio.approval_request	definition	events 17
+constraint trigger	agent_kind_approval_of_a_request running RI_FKey_noaction_upd on geekofio.approval_request	state	origin
+constraint trigger	agent_kind_is_registered running RI_FKey_check_ins on geekofio.agent	definition	events 5
+constraint trigger	agent_kind_is_registered running RI_FKey_check_ins on geekofio.agent	state	origin
+constraint trigger	agent_kind_is_registered running RI_FKey_check_upd on geekofio.agent	definition	events 17
+constraint trigger	agent_kind_is_registered running RI_FKey_check_upd on geekofio.agent	state	origin
+constraint trigger	agent_kind_is_registered running RI_FKey_noaction_del on geekofio.agent_kind	definition	events 9
+constraint trigger	agent_kind_is_registered running RI_FKey_noaction_del on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_is_registered running RI_FKey_noaction_upd on geekofio.agent_kind	definition	events 17
+constraint trigger	agent_kind_is_registered running RI_FKey_noaction_upd on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_retirement	definition	events 5
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_retirement	state	origin
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_retirement	definition	events 17
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_retirement	state	origin
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	definition	events 9
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_noaction_del on geekofio.agent_kind	state	origin
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	definition	events 17
+constraint trigger	agent_kind_retirement_of_a_kind running RI_FKey_noaction_upd on geekofio.agent_kind	state	origin
 constraint trigger	agent_parent_is_registered running RI_FKey_check_ins on geekofio.agent	definition	events 5
 constraint trigger	agent_parent_is_registered running RI_FKey_check_ins on geekofio.agent	state	origin
 constraint trigger	agent_parent_is_registered running RI_FKey_check_upd on geekofio.agent	definition	events 17
@@ -589,6 +669,46 @@ function	geekofio.agent_is_final()	security	invoker
 function	geekofio.agent_is_final()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.agent_is_final()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.agent_is_final()	source	9533bd5ac4a51cb0a4627b04a8c59dfacf0566f9f8a11bf1ab4e7dd3a3e3e41a
+function	geekofio.agent_kind_action_allowed()	owner	(migrator)
+function	geekofio.agent_kind_action_allowed()	security	invoker
+function	geekofio.agent_kind_action_allowed()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_action_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_action_allowed()	source	96be37427044e7ff5c5d47b258e7ebbd23af752070c81984ca5ac01664dcd0c2
+function	geekofio.agent_kind_approval_allowed()	owner	(migrator)
+function	geekofio.agent_kind_approval_allowed()	security	invoker
+function	geekofio.agent_kind_approval_allowed()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_approval_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_approval_allowed()	source	bce43b1cf2d04159c0bde44289548f636cfa2d844059d06fe59bc8ae8326250f
+function	geekofio.agent_kind_approved()	owner	(migrator)
+function	geekofio.agent_kind_approved()	security	invoker
+function	geekofio.agent_kind_approved()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_approved()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_approved()	source	53295e2af9826bf58d32067418ac92b1c4a69e4895ff4b162fc4a2204473700b
+function	geekofio.agent_kind_in_use()	owner	(migrator)
+function	geekofio.agent_kind_in_use()	security	invoker
+function	geekofio.agent_kind_in_use()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_in_use()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_in_use()	source	1a9e522c560ab0dfd9e7ab2d2369cff0ff25cb8f24019e0476a14ce6bb989558
+function	geekofio.agent_kind_listed()	owner	(migrator)
+function	geekofio.agent_kind_listed()	security	invoker
+function	geekofio.agent_kind_listed()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_listed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_listed()	source	5faead64ca0ab0c786cf166413cea1306868373390d89900b81def5dc3238250
+function	geekofio.agent_kind_made()	owner	(migrator)
+function	geekofio.agent_kind_made()	security	invoker
+function	geekofio.agent_kind_made()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_made()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_made()	source	bae83b0586556d38a7355d632175bdb9d7c91434f6ab32ee6098a7ed85248873
+function	geekofio.agent_kind_retirement_allowed()	owner	(migrator)
+function	geekofio.agent_kind_retirement_allowed()	security	invoker
+function	geekofio.agent_kind_retirement_allowed()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_retirement_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_retirement_allowed()	source	e32634cb65c86ed3b832507715bbfb144d65c3742c135f556c447b3b6bb2c37c
+function	geekofio.agent_kind_within_parent()	owner	(migrator)
+function	geekofio.agent_kind_within_parent()	security	invoker
+function	geekofio.agent_kind_within_parent()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_kind_within_parent()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_kind_within_parent()	source	2c731031aa49da9128db95a92cbab72277d0a2b8976584d7439d0f3da920f249
 function	geekofio.agent_ledger_account()	owner	(migrator)
 function	geekofio.agent_ledger_account()	security	invoker
 function	geekofio.agent_ledger_account()	settings	search_path=pg_catalog, pg_temp
@@ -619,6 +739,11 @@ function	geekofio.approval_before_stop()	security	invoker
 function	geekofio.approval_before_stop()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.approval_before_stop()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.approval_before_stop()	source	4e2f92abf5ba72933892b7d4502b76e5a6b428ec83f86863890ba6e73f6597c8
+function	geekofio.approval_decision_approves_kind()	owner	(migrator)
+function	geekofio.approval_decision_approves_kind()	security	definer
+function	geekofio.approval_decision_approves_kind()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.approval_decision_approves_kind()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.approval_decision_approves_kind()	source	49de8a2fa2a7f9caea29c8dd2055eaf6bd90a845f4f223a9582703511d6487e8
 function	geekofio.approval_decision_in_time()	owner	(migrator)
 function	geekofio.approval_decision_in_time()	security	invoker
 function	geekofio.approval_decision_in_time()	settings	search_path=pg_catalog, pg_temp
@@ -797,11 +922,21 @@ grant	INSERT on column geekofio.action_held.action_id to geekofio_gateway	grante
 grant	INSERT on column geekofio.action_held.request_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.expires_at to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.expires_at to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent.kind_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent.kind_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent.orchestrator to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent.parent_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.uid to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.uid to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_activation.agent_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_kind.name to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_kind.name to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent_kind_action.action to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_kind_action.action to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent_kind_action.kind_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_kind_action.kind_id to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent_kind_approval.kind_id to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent_kind_retirement.kind_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_retirement.agent_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.approval_decision.approved to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.approval_decision.digest to geekofio_steward	granted	yes
@@ -887,6 +1022,14 @@ grant	SELECT on table geekofio.agent to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.agent_activation to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent_activation to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.agent_kind to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.agent_kind to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.agent_kind_action to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.agent_kind_action to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.agent_kind_approval to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.agent_kind_approval to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.agent_kind_retirement to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.agent_kind_retirement to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.agent_retirement to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent_retirement to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.approval_decision to geekofio_gateway	granted	yes
@@ -949,6 +1092,16 @@ index	geekofio.action_pkey	definition	CREATE UNIQUE INDEX action_pkey ON geekofi
 index	geekofio.action_pkey	state	valid, ready, live, immediate
 index	geekofio.agent_activation_once	definition	CREATE UNIQUE INDEX agent_activation_once ON geekofio.agent_activation USING btree (agent_id)
 index	geekofio.agent_activation_once	state	valid, ready, live, immediate
+index	geekofio.agent_kind_action_once	definition	CREATE UNIQUE INDEX agent_kind_action_once ON geekofio.agent_kind_action USING btree (kind_id, action)
+index	geekofio.agent_kind_action_once	state	valid, ready, live, immediate
+index	geekofio.agent_kind_approval_once	definition	CREATE UNIQUE INDEX agent_kind_approval_once ON geekofio.agent_kind_approval USING btree (kind_id, after_stop_id)
+index	geekofio.agent_kind_approval_once	state	valid, ready, live, immediate
+index	geekofio.agent_kind_name_once	definition	CREATE UNIQUE INDEX agent_kind_name_once ON geekofio.agent_kind USING btree (name)
+index	geekofio.agent_kind_name_once	state	valid, ready, live, immediate
+index	geekofio.agent_kind_pkey	definition	CREATE UNIQUE INDEX agent_kind_pkey ON geekofio.agent_kind USING btree (id)
+index	geekofio.agent_kind_pkey	state	valid, ready, live, immediate
+index	geekofio.agent_kind_retirement_once	definition	CREATE UNIQUE INDEX agent_kind_retirement_once ON geekofio.agent_kind_retirement USING btree (kind_id)
+index	geekofio.agent_kind_retirement_once	state	valid, ready, live, immediate
 index	geekofio.agent_pkey	definition	CREATE UNIQUE INDEX agent_pkey ON geekofio.agent USING btree (id)
 index	geekofio.agent_pkey	state	valid, ready, live, immediate
 index	geekofio.agent_retirement_once	definition	CREATE UNIQUE INDEX agent_retirement_once ON geekofio.agent_retirement USING btree (agent_id)
@@ -969,6 +1122,8 @@ index	geekofio.audit_entry_forbidden_time	definition	CREATE INDEX audit_entry_fo
 index	geekofio.audit_entry_forbidden_time	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_charter_adoption	definition	CREATE UNIQUE INDEX audit_entry_one_charter_adoption ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"adoptCharterVersion"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
 index	geekofio.audit_entry_one_charter_adoption	state	valid, ready, live, immediate
+index	geekofio.audit_entry_one_kind_retirement	definition	CREATE UNIQUE INDEX audit_entry_one_kind_retirement ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"retireKind"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
+index	geekofio.audit_entry_one_kind_retirement	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_per_steward_act	definition	CREATE UNIQUE INDEX audit_entry_one_per_steward_act ON geekofio.audit_entry USING btree (resource, action) WHERE ((action = 'Geekofio::Action::"stopSystem"'::text) OR (action = 'Geekofio::Action::"resumeSystem"'::text))
 index	geekofio.audit_entry_one_per_steward_act	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_pilot_end	definition	CREATE UNIQUE INDEX audit_entry_one_pilot_end ON geekofio.audit_entry USING btree (action) WHERE ((action = 'Geekofio::Action::"endPilot"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
@@ -1061,6 +1216,11 @@ sequence	geekofio.agent_id_seq	owner	(migrator)
 sequence	geekofio.agent_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
 sequence	geekofio.agent_id_seq	persistence	logged
 sequence	geekofio.agent_id_seq	row security	off
+sequence	geekofio.agent_kind_id_seq	options	none
+sequence	geekofio.agent_kind_id_seq	owner	(migrator)
+sequence	geekofio.agent_kind_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
+sequence	geekofio.agent_kind_id_seq	persistence	logged
+sequence	geekofio.agent_kind_id_seq	row security	off
 sequence	geekofio.approval_request_id_seq	options	none
 sequence	geekofio.approval_request_id_seq	owner	(migrator)
 sequence	geekofio.approval_request_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
@@ -1130,6 +1290,22 @@ table	geekofio.agent_activation	options	none
 table	geekofio.agent_activation	owner	(migrator)
 table	geekofio.agent_activation	persistence	logged
 table	geekofio.agent_activation	row security	off
+table	geekofio.agent_kind	options	none
+table	geekofio.agent_kind	owner	(migrator)
+table	geekofio.agent_kind	persistence	logged
+table	geekofio.agent_kind	row security	off
+table	geekofio.agent_kind_action	options	none
+table	geekofio.agent_kind_action	owner	(migrator)
+table	geekofio.agent_kind_action	persistence	logged
+table	geekofio.agent_kind_action	row security	off
+table	geekofio.agent_kind_approval	options	none
+table	geekofio.agent_kind_approval	owner	(migrator)
+table	geekofio.agent_kind_approval	persistence	logged
+table	geekofio.agent_kind_approval	row security	off
+table	geekofio.agent_kind_retirement	options	none
+table	geekofio.agent_kind_retirement	owner	(migrator)
+table	geekofio.agent_kind_retirement	persistence	logged
+table	geekofio.agent_kind_retirement	row security	off
 table	geekofio.agent_retirement	options	none
 table	geekofio.agent_retirement	owner	(migrator)
 table	geekofio.agent_retirement	persistence	logged
@@ -1252,6 +1428,38 @@ trigger	agent_is_final on geekofio.agent_activation	definition	CREATE TRIGGER ag
 trigger	agent_is_final on geekofio.agent_activation	state	always
 trigger	agent_is_final on geekofio.agent_retirement	definition	CREATE TRIGGER agent_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_retirement FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
 trigger	agent_is_final on geekofio.agent_retirement	state	always
+trigger	agent_kind_action_allowed on geekofio.agent_kind_action	definition	CREATE TRIGGER agent_kind_action_allowed BEFORE INSERT ON geekofio.agent_kind_action FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_action_allowed()
+trigger	agent_kind_action_allowed on geekofio.agent_kind_action	state	always
+trigger	agent_kind_approval_allowed on geekofio.agent_kind_approval	definition	CREATE TRIGGER agent_kind_approval_allowed BEFORE INSERT ON geekofio.agent_kind_approval FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_approval_allowed()
+trigger	agent_kind_approval_allowed on geekofio.agent_kind_approval	state	always
+trigger	agent_kind_approval_awaits_stop on geekofio.agent_activation	definition	CREATE TRIGGER agent_kind_approval_awaits_stop BEFORE INSERT ON geekofio.agent_activation FOR EACH ROW EXECUTE FUNCTION geekofio.approval_awaits_stop()
+trigger	agent_kind_approval_awaits_stop on geekofio.agent_activation	state	always
+trigger	agent_kind_approved on geekofio.agent_activation	definition	CREATE TRIGGER agent_kind_approved BEFORE INSERT ON geekofio.agent_activation FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_approved()
+trigger	agent_kind_approved on geekofio.agent_activation	state	always
+trigger	agent_kind_commit_awaits_stop on geekofio.agent_activation	definition	CREATE CONSTRAINT TRIGGER agent_kind_commit_awaits_stop AFTER INSERT ON geekofio.agent_activation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION geekofio.approval_awaits_stop()
+trigger	agent_kind_commit_awaits_stop on geekofio.agent_activation	state	always
+trigger	agent_kind_in_use on geekofio.agent	definition	CREATE TRIGGER agent_kind_in_use BEFORE INSERT ON geekofio.agent FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_in_use()
+trigger	agent_kind_in_use on geekofio.agent	state	always
+trigger	agent_kind_in_use on geekofio.agent_activation	definition	CREATE TRIGGER agent_kind_in_use BEFORE INSERT ON geekofio.agent_activation FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_in_use()
+trigger	agent_kind_in_use on geekofio.agent_activation	state	always
+trigger	agent_kind_is_final on geekofio.agent_kind	definition	CREATE TRIGGER agent_kind_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_kind FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	agent_kind_is_final on geekofio.agent_kind	state	always
+trigger	agent_kind_is_final on geekofio.agent_kind_action	definition	CREATE TRIGGER agent_kind_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_kind_action FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	agent_kind_is_final on geekofio.agent_kind_action	state	always
+trigger	agent_kind_is_final on geekofio.agent_kind_approval	definition	CREATE TRIGGER agent_kind_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_kind_approval FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	agent_kind_is_final on geekofio.agent_kind_approval	state	always
+trigger	agent_kind_is_final on geekofio.agent_kind_retirement	definition	CREATE TRIGGER agent_kind_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_kind_retirement FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	agent_kind_is_final on geekofio.agent_kind_retirement	state	always
+trigger	agent_kind_listed on geekofio.agent_kind	definition	CREATE CONSTRAINT TRIGGER agent_kind_listed AFTER INSERT ON geekofio.agent_kind DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_listed()
+trigger	agent_kind_listed on geekofio.agent_kind	state	always
+trigger	agent_kind_made on geekofio.agent_kind	definition	CREATE TRIGGER agent_kind_made BEFORE INSERT ON geekofio.agent_kind FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_made()
+trigger	agent_kind_made on geekofio.agent_kind	state	always
+trigger	agent_kind_retirement_allowed on geekofio.agent_kind_retirement	definition	CREATE TRIGGER agent_kind_retirement_allowed BEFORE INSERT ON geekofio.agent_kind_retirement FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_retirement_allowed()
+trigger	agent_kind_retirement_allowed on geekofio.agent_kind_retirement	state	always
+trigger	agent_kind_still_approved on geekofio.agent_activation	definition	CREATE CONSTRAINT TRIGGER agent_kind_still_approved AFTER INSERT ON geekofio.agent_activation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_approved()
+trigger	agent_kind_still_approved on geekofio.agent_activation	state	always
+trigger	agent_kind_within_parent on geekofio.agent	definition	CREATE TRIGGER agent_kind_within_parent BEFORE INSERT ON geekofio.agent FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_within_parent()
+trigger	agent_kind_within_parent on geekofio.agent	state	always
 trigger	agent_ledger_account on geekofio.ledger_account	definition	CREATE TRIGGER agent_ledger_account AFTER INSERT ON geekofio.ledger_account FOR EACH ROW EXECUTE FUNCTION geekofio.agent_ledger_account()
 trigger	agent_ledger_account on geekofio.ledger_account	state	always
 trigger	agent_ledger_account_is_final on geekofio.ledger_account	definition	CREATE TRIGGER agent_ledger_account_is_final BEFORE DELETE OR UPDATE OF id, kind, agent_uid, parent_id OR TRUNCATE ON geekofio.ledger_account FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
@@ -1264,8 +1472,12 @@ trigger	agent_serialise on geekofio.agent	definition	CREATE TRIGGER agent_serial
 trigger	agent_serialise on geekofio.agent	state	always
 trigger	agent_serialise on geekofio.agent_activation	definition	CREATE TRIGGER agent_serialise BEFORE INSERT ON geekofio.agent_activation FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_serialise()
 trigger	agent_serialise on geekofio.agent_activation	state	always
+trigger	agent_serialise on geekofio.agent_kind_retirement	definition	CREATE TRIGGER agent_serialise BEFORE INSERT ON geekofio.agent_kind_retirement FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_serialise()
+trigger	agent_serialise on geekofio.agent_kind_retirement	state	always
 trigger	agent_serialise on geekofio.agent_retirement	definition	CREATE TRIGGER agent_serialise BEFORE INSERT ON geekofio.agent_retirement FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_serialise()
 trigger	agent_serialise on geekofio.agent_retirement	state	always
+trigger	approval_decision_approves_kind on geekofio.approval_decision	definition	CREATE TRIGGER approval_decision_approves_kind AFTER INSERT ON geekofio.approval_decision FOR EACH ROW WHEN (new.approved) EXECUTE FUNCTION geekofio.approval_decision_approves_kind()
+trigger	approval_decision_approves_kind on geekofio.approval_decision	state	always
 trigger	approval_decision_awaits_stop on geekofio.approval_decision	definition	CREATE TRIGGER approval_decision_awaits_stop BEFORE INSERT ON geekofio.approval_decision FOR EACH ROW EXECUTE FUNCTION geekofio.approval_awaits_stop()
 trigger	approval_decision_awaits_stop on geekofio.approval_decision	state	always
 trigger	approval_decision_before_stop on geekofio.approval_decision	definition	CREATE TRIGGER approval_decision_before_stop BEFORE INSERT ON geekofio.approval_decision FOR EACH ROW EXECUTE FUNCTION geekofio.approval_before_stop()
