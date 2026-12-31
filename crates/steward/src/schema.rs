@@ -135,6 +135,22 @@ fn sentence(difference: &Difference) -> String {
         ("database", Change::Unexpected) => {
             Some("this database is now owned by one of the three roles".to_owned())
         }
+        ("outside view" | "outside materialized view" | "outside rule", Change::Unexpected) => kind
+            .strip_prefix("outside ")
+            .map(|what| format!("{what} {} reaches this release's tables", named(object))),
+        ("outside function", Change::Unexpected) => Some(format!(
+            "function {} runs as its owner, within reach of the application's roles",
+            quoted(object)
+        )),
+        ("outside schema", Change::Unexpected) => {
+            object.split_once(" owned by ").map(|(schema, role)| {
+                format!(
+                    "schema {} is owned by role {}",
+                    quoted(schema),
+                    quoted(role)
+                )
+            })
+        }
         ("look-alike", Change::Unexpected) => object
             .split_once(' ')
             .map(|(what, name)| format!("an unexpected {what} {} exists", quoted(name))),
@@ -333,6 +349,36 @@ mod tests {
                 "function public.lease_allowed()",
                 Change::Unexpected,
                 "an unexpected function `public.lease_allowed()` exists",
+            ),
+            (
+                "outside view",
+                "public.v",
+                Change::Unexpected,
+                "view `public.v` reaches this release's tables",
+            ),
+            (
+                "outside materialized view",
+                "public.m",
+                Change::Unexpected,
+                "materialized view `public.m` reaches this release's tables",
+            ),
+            (
+                "outside rule",
+                "r on public.t",
+                Change::Unexpected,
+                "rule `r` on `public.t` reaches this release's tables",
+            ),
+            (
+                "outside function",
+                "public.f()",
+                Change::Unexpected,
+                "function `public.f()` runs as its owner, within reach of the application's roles",
+            ),
+            (
+                "outside schema",
+                "x owned by geekofio_gateway",
+                Change::Unexpected,
+                "schema `x` is owned by role `geekofio_gateway`",
             ),
         ] {
             assert_eq!(of(kind, object, change), words);

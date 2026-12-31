@@ -1,4 +1,5 @@
 //! What the steward does to a running instance, as the database role `geekofio_steward`.
+//! `schema` reads it as `geekofio_auditor`.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

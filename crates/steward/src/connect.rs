@@ -1,4 +1,4 @@
-//! A connection that is the steward's role, or none.
+//! A connection that is the role a command asks for, or none.
 
 use std::ffi::OsString;
 use std::fs::File;
