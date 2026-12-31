@@ -81,3 +81,53 @@ impl Drop for Place<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pool_holds_keys_from_eight_connections_up() {
+        assert_eq!((MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS), (2, 8));
+        assert_eq!(Admission::new(7).err(), Some(TooFewKeyConnections(7)));
+        assert!(Admission::new(8).is_ok());
+    }
+
+    fn admission() -> Admission {
+        Admission::new(MIN_KEY_CONNECTIONS).unwrap()
+    }
+
+    #[test]
+    fn a_call_that_ends_frees_one_place_and_no_more() {
+        let admission = admission();
+        let first = admission.place("a").unwrap();
+        let _second = admission.place("a").unwrap();
+        assert!(admission.place("a").is_none());
+
+        drop(first);
+        let _third = admission.place("a").unwrap();
+        assert!(admission.place("a").is_none());
+    }
+
+    #[test]
+    fn a_call_that_ends_frees_no_other_agents_place() {
+        let admission = admission();
+        let _a = [admission.place("a"), admission.place("a")].map(Option::unwrap);
+        let b = admission.place("b").unwrap();
+
+        drop(b);
+        assert!(admission.place("a").is_none());
+    }
+
+    #[test]
+    fn nothing_is_counted_once_every_call_has_ended() {
+        let admission = admission();
+        let places = ["a", "a", "b"].map(|agent| admission.place(agent).unwrap());
+
+        drop(places);
+
+        assert!(admission.running.lock().unwrap().is_empty());
+        let _again = [admission.place("a"), admission.place("a")].map(Option::unwrap);
+        assert!(admission.place("a").is_none());
+    }
+}
