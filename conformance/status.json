@@ -168,7 +168,8 @@
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else.",
-        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries."
+        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries.",
+        "An auditor can check whether the database's protections are still the ones the release ships."
       ],
       "cases": [
         {
@@ -198,6 +199,10 @@
         {
           "says": "The steward stops the system with a written note. The log holds a fingerprint of the note and no part of it.",
           "test": "crates/store/tests/stop_text.rs::the_log_holds_a_fingerprint_and_no_part_of_the_text"
+        },
+        {
+          "says": "The database owner switches off a protection of the log and widens a grant. The auditor's check names both.",
+          "test": "crates/steward/tests/schema.rs::each_difference_is_said_under_its_kind"
         }
       ],
       "missing": [
@@ -208,7 +213,8 @@
         "Only the steward's notes on stops and reasons for resuming are kept where they can be deleted, no command deletes them, and there is still no way to delete personal data on request.",
         "The software does not yet handle records the law requires, requests not to be contacted or bars on applying again.",
         "There is no public record yet.",
-        "A person cannot yet see what is held about them."
+        "A person cannot yet see what is held about them.",
+        "Nothing runs the check of the database's protections on a schedule or publishes its result, and the database's owner can restore them before a check."
       ]
     },
     {
