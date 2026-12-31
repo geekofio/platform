@@ -225,8 +225,8 @@ pub(crate) enum CharterCommand {
     /// Record that a release of the charter is in force.
     ///
     /// The checkout must be at the release's tag, with its policy files unchanged. The record is
-    /// kept for good, and a later one takes its place. Nothing compares it with the policies the
-    /// gateway loads yet.
+    /// kept for good, and a later one takes its place. While it is the latest, a gateway with
+    /// other policy files refuses every call.
     Adopt {
         /// The release's tag, such as v1.2.3.
         #[arg(long, value_parser = parse::release_tag)]

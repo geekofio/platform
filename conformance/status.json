@@ -107,7 +107,8 @@
         "An approval works once, for the agent and the request it was given for.",
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
         "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
-        "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry."
+        "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry.",
+        "The gateway refuses every call unless the latest record names the policy files it decides by, and refuses when none is recorded or the record cannot be read."
       ],
       "cases": [
         {
@@ -141,6 +142,10 @@
         {
           "says": "The gateway's own database role tries to record which release of the charter is in force. Refused.",
           "test": "crates/store/tests/charter.rs::only_the_steward_can_record"
+        },
+        {
+          "says": "The gateway's policy files are not those of the recorded release, or none is recorded. Every call is refused.",
+          "test": "crates/service/tests/charter.rs::with_no_record_every_call_path_refuses_what_cedar_would_allow"
         }
       ],
       "missing": [
@@ -151,8 +156,7 @@
         "Model calls are never held for a human, whatever they cost.",
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
-        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
-        "The gateway does not yet compare the policies it loads with the recorded release, or refuse when they differ."
+        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer."
       ]
     },
     {
