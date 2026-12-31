@@ -156,73 +156,113 @@ jobs:
             select: --package geekofio-gateway --package geekofio-audit
             shard: 0/1
             advisory: false
-          - name: service
+          - name: service-0
             select: --package geekofio-service
-            shard: 0/1
+            shard: 0/3
+            advisory: true
+          - name: service-1
+            select: --package geekofio-service
+            shard: 1/3
+            advisory: true
+          - name: service-2
+            select: --package geekofio-service
+            shard: 2/3
             advisory: true
           - name: store-0
             select: --package geekofio-store
-            shard: 0/16
+            shard: 0/24
             advisory: true
           - name: store-1
             select: --package geekofio-store
-            shard: 1/16
+            shard: 1/24
             advisory: true
           - name: store-2
             select: --package geekofio-store
-            shard: 2/16
+            shard: 2/24
             advisory: true
           - name: store-3
             select: --package geekofio-store
-            shard: 3/16
+            shard: 3/24
             advisory: true
           - name: store-4
             select: --package geekofio-store
-            shard: 4/16
+            shard: 4/24
             advisory: true
           - name: store-5
             select: --package geekofio-store
-            shard: 5/16
+            shard: 5/24
             advisory: true
           - name: store-6
             select: --package geekofio-store
-            shard: 6/16
+            shard: 6/24
             advisory: true
           - name: store-7
             select: --package geekofio-store
-            shard: 7/16
+            shard: 7/24
             advisory: true
           - name: store-8
             select: --package geekofio-store
-            shard: 8/16
+            shard: 8/24
             advisory: true
           - name: store-9
             select: --package geekofio-store
-            shard: 9/16
+            shard: 9/24
             advisory: true
           - name: store-10
             select: --package geekofio-store
-            shard: 10/16
+            shard: 10/24
             advisory: true
           - name: store-11
             select: --package geekofio-store
-            shard: 11/16
+            shard: 11/24
             advisory: true
           - name: store-12
             select: --package geekofio-store
-            shard: 12/16
+            shard: 12/24
             advisory: true
           - name: store-13
             select: --package geekofio-store
-            shard: 13/16
+            shard: 13/24
             advisory: true
           - name: store-14
             select: --package geekofio-store
-            shard: 14/16
+            shard: 14/24
             advisory: true
           - name: store-15
             select: --package geekofio-store
-            shard: 15/16
+            shard: 15/24
+            advisory: true
+          - name: store-16
+            select: --package geekofio-store
+            shard: 16/24
+            advisory: true
+          - name: store-17
+            select: --package geekofio-store
+            shard: 17/24
+            advisory: true
+          - name: store-18
+            select: --package geekofio-store
+            shard: 18/24
+            advisory: true
+          - name: store-19
+            select: --package geekofio-store
+            shard: 19/24
+            advisory: true
+          - name: store-20
+            select: --package geekofio-store
+            shard: 20/24
+            advisory: true
+          - name: store-21
+            select: --package geekofio-store
+            shard: 21/24
+            advisory: true
+          - name: store-22
+            select: --package geekofio-store
+            shard: 22/24
+            advisory: true
+          - name: store-23
+            select: --package geekofio-store
+            shard: 23/24
             advisory: true
           - name: steward-0
             select: --package geekofio-steward
