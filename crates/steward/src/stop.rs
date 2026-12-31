@@ -5,9 +5,15 @@ use geekofio_store::stop::{self, NoteError, Stop, StopId, Written};
 use geekofio_store::text;
 use sqlx::PgPool;
 
+use crate::connect::ROLE_HOLDER;
 use crate::failure::{Failure, confirmed, failed_resume, failed_stop};
 use crate::report::Report;
 use crate::text::{escape, say, utc};
+
+const CURRENT_ROLE: &str = "select current_user::pg_catalog.text";
+
+const STOPPED_UNTIL: &str = "The engine refuses every decision on a lease read from now on, \
+     until a `resume` and a check-in. What was already allowed or approved is not called back.";
 
 /// A stop that was written, with the system not read back since.
 pub(crate) fn unconfirmed(out: &mut Report<'_>, why: &str) -> Failure {
@@ -38,6 +44,17 @@ pub(crate) async fn stop(
         say!(out, "{line}");
         say!(out.notes, "{line}");
     }
+    // A role holder reads the stop record, and neither the lease nor what was written.
+    let holder = match sqlx::query_scalar::<_, String>(CURRENT_ROLE)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(role) => role == ROLE_HOLDER.name,
+        Err(error) => return Err(unconfirmed(out, &escape(&error.to_string()))),
+    };
+    if holder {
+        return confirm_from_record(pool, out).await;
+    }
     match lease::read(pool).await.state() {
         LeaseState::Stopped => {
             say!(out, "stopped.");
@@ -45,24 +62,45 @@ pub(crate) async fn stop(
             if let Ok(Some(latest)) = stop::latest(pool).await {
                 let _ = describe(pool, out, &latest).await;
             }
-            say!(
-                out,
-                "The engine refuses every decision on a lease read from now on, until a \
-                 `resume` and a check-in. What was already allowed or approved is not called back."
-            );
+            say!(out, "{STOPPED_UNTIL}");
             Ok(())
         }
         LeaseState::Unreadable(error) => {
             let why = format!("the lease cannot be read: {}", escape(&error.to_string()));
             Err(unconfirmed(out, &why))
         }
-        LeaseState::Current | LeaseState::Lapsed | LeaseState::NeverCheckedIn => {
-            Err(Failure::Unconfirmed(
-                "THE SYSTEM IS NOT STOPPED. No stop reads as in force.\nRun `stop` again."
-                    .to_owned(),
-            ))
+        LeaseState::Current | LeaseState::Lapsed | LeaseState::NeverCheckedIn => Err(not_stopped()),
+    }
+}
+
+async fn confirm_from_record(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
+    match stop::latest(pool).await {
+        Ok(Some(latest)) if latest.resumed.is_none() => {
+            say!(out, "stopped.");
+            say!(
+                out,
+                "stop {}: in force since {}",
+                latest.id.0,
+                utc(latest.stopped_at)
+            );
+            say!(out, "{STOPPED_UNTIL}");
+            Ok(())
+        }
+        Ok(_) => Err(not_stopped()),
+        Err(error) => {
+            let why = format!(
+                "the stop record cannot be read: {}",
+                escape(&error.to_string())
+            );
+            Err(unconfirmed(out, &why))
         }
     }
+}
+
+fn not_stopped() -> Failure {
+    Failure::Unconfirmed(
+        "THE SYSTEM IS NOT STOPPED. No stop reads as in force.\nRun `stop` again.".to_owned(),
+    )
 }
 
 fn lost_note(lost: NoteError) -> String {

@@ -30,6 +30,10 @@ pub(crate) const STEWARD: Role = Role {
     name: "geekofio_steward",
     assume: "set role geekofio_steward",
 };
+pub(crate) const ROLE_HOLDER: Role = Role {
+    name: "geekofio_role_holder",
+    assume: "set role geekofio_role_holder",
+};
 pub(crate) const AUDITOR: Role = Role {
     name: "geekofio_auditor",
     assume: "set role geekofio_auditor",
@@ -70,14 +74,15 @@ fn private(path: &Path) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// A pool of at most `connections`, on each of which `current_user` is `role`. Its `assume`
-/// runs on each ahead of the check.
+/// A pool of at most `connections`, on each of which `current_user` is `role`, or `fallback`
+/// where the login cannot become `role`. The `assume` runs on each ahead of the check.
 pub(crate) async fn open(
     url: &str,
     roots: Option<&Path>,
     setup: Setup,
     connections: u32,
     role: Role,
+    fallback: Option<Role>,
 ) -> Result<PgPool, Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
@@ -101,7 +106,7 @@ pub(crate) async fn open(
         .after_connect(move |connection, _| {
             let refused = refused.clone();
             Box::pin(async move {
-                adopt(connection, role).await.map_err(|failure| {
+                adopt(connection, role, fallback).await.map_err(|failure| {
                     // Only the first reason is read.
                     let _ = refused.send(failure);
                     sqlx::Error::Protocol("not the role".to_owned())
@@ -151,9 +156,35 @@ fn role_refused(error: &sqlx::Error) -> bool {
     matches!(code.as_deref(), Some("42501" | "22023"))
 }
 
-async fn adopt(connection: &mut PgConnection, role: Role) -> Result<(), Failure> {
-    let Role { name, assume } = role;
-    let refused = |error: sqlx::Error| {
+/// Runs `assume` and says who the session then is.
+async fn assumed(
+    connection: &mut PgConnection,
+    assume: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    // One message, so that the role and the check of it take one round trip.
+    let both = format!("{assume}; select current_user::pg_catalog.text");
+    let rows = sqlx::raw_sql(AssertSqlSafe(both))
+        .fetch_all(connection)
+        .await?;
+    rows.last().map(|row| row.try_get(0)).transpose()
+}
+
+async fn adopt(
+    connection: &mut PgConnection,
+    role: Role,
+    fallback: Option<Role>,
+) -> Result<(), Failure> {
+    let mut name = role.name.to_owned();
+    let mut wanted = role.name;
+    let mut current = assumed(connection, role.assume).await;
+    if let (Err(error), Some(other)) = (&current, fallback)
+        && role_refused(error)
+    {
+        name = format!("{name} or {}", other.name);
+        wanted = other.name;
+        current = assumed(connection, other.assume).await;
+    }
+    let current = current.map_err(|error| {
         if role_refused(&error) {
             Failure::Database(format!(
                 "this login cannot become {name}: grant it that role, or check the database is \
@@ -162,23 +193,12 @@ async fn adopt(connection: &mut PgConnection, role: Role) -> Result<(), Failure>
         } else {
             unreachable_because(&error)
         }
-    };
-    // One message, so that the role and the check of it take one round trip.
-    let both = format!("{assume}; select current_user::pg_catalog.text");
-    let rows = sqlx::raw_sql(AssertSqlSafe(both))
-        .fetch_all(connection)
-        .await
-        .map_err(refused)?;
-    let current: Option<String> = rows
-        .last()
-        .map(|row| row.try_get(0))
-        .transpose()
-        .map_err(refused)?;
-    if current.as_deref() == Some(name) {
+    })?;
+    if current.as_deref() == Some(wanted) {
         Ok(())
     } else {
         Err(Failure::Database(format!(
-            "the session is not {name}, so nothing is done"
+            "the session is not {wanted}, so nothing is done"
         )))
     }
 }

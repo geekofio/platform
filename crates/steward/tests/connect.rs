@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::store::any::agents;
 use common::store::approval::{file, publish, roles};
 use common::*;
-use geekofio_steward::{DONE, Output, Setup, UNTRUSTED, USAGE, run, run_with};
+use geekofio_steward::{DONE, Output, Setup, UNCONFIRMED, UNTRUSTED, USAGE, run, run_with};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
 
 /// A login role for this test, a member of `member_of`. Roles outlive the test's database,
@@ -328,4 +328,117 @@ async fn only_a_refused_role_is_blamed_on_the_login(pool: PgPool) {
         let blamed = output.err.contains("grant it that role");
         assert_eq!(blamed, why.starts_with("cannot"), "{assume}: {output:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_holder_stops_and_does_nothing_else(pool: PgPool) {
+    let lines = busy(&pool).await;
+    let holder = Login::new(&pool, Some("geekofio_role_holder")).await;
+    let before = rows(&pool).await;
+    for line in &lines {
+        let line: Vec<&str> = line.iter().map(String::as_str).collect();
+        if line[0] != "stop" {
+            let output = tool_with(ASSUME, &holder.url, &line).await;
+            assert_eq!(output.code, UNTRUSTED, "{line:?}: {output:?}");
+            assert_eq!(output.out, "", "{line:?}");
+        }
+    }
+    assert_eq!(rows(&pool).await, before);
+
+    let stop = ["stop", "--note", "odd spending", "--yes"];
+    let output = tool_with(ASSUME, &holder.url, &stop).await;
+    assert_eq!((output.code, output.err.as_str()), (DONE, ""), "{output:?}");
+    assert!(output.out.contains("stopped.\nstop "), "{output:?}");
+    assert!(output.out.contains(": in force since "), "{output:?}");
+    assert!(output.out.contains("until a `resume`"), "{output:?}");
+    // The note it wrote is not its to read, and is not called deleted.
+    assert!(!output.out.contains("deleted"), "{output:?}");
+    let roles: Vec<String> =
+        sqlx::query_scalar("select by_role from geekofio.steward_stop order by id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(roles.last().unwrap(), "geekofio_role_holder");
+
+    let output = tool(&pool, &["status"]).await;
+    assert!(output.out.contains("odd spending"), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_member_of_both_roles_stops_as_the_steward(pool: PgPool) {
+    migrate(&pool).await;
+    let both = Login::new(&pool, Some("geekofio_steward, geekofio_role_holder")).await;
+    let output = tool_with(ASSUME, &both.url, &["stop", "--yes"]).await;
+    assert_eq!(output.code, DONE, "{output:?}");
+    let role: String = sqlx::query_scalar("select by_role from geekofio.steward_stop")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "geekofio_steward");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_login_with_neither_role_is_told_of_both(pool: PgPool) {
+    migrate(&pool).await;
+    let gateway = Login::new(&pool, Some("geekofio_gateway")).await;
+    let output = tool_with(ASSUME, &gateway.url, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    let why = "cannot become geekofio_steward or geekofio_role_holder";
+    assert!(output.err.contains(why), "{output:?}");
+    assert!(
+        output.err.contains("THIS DID NOT STOP THE SYSTEM."),
+        "{output:?}"
+    );
+
+    // A session that did not take the second role is not it.
+    let superuser = url(&pool);
+    let output = tool_with("select 1", &superuser, &["stop", "--yes"]).await;
+    assert!(
+        output.err.contains("the session is not geekofio_steward"),
+        "{output:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_holders_stop_that_is_over_at_once_is_not_confirmed(pool: PgPool) {
+    migrate(&pool).await;
+    common::run(
+        &pool,
+        "create function public.undo() returns trigger language plpgsql security definer as
+           $$ declare words bigint;
+              begin
+                  insert into geekofio.kept_text (body, by_steward) values ('x', true)
+                      returning id into words;
+                  insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+                      values (new.id, words, decode(repeat('00', 32), 'hex'));
+                  return null;
+              end $$;
+         create trigger undo after insert on geekofio.steward_stop
+             for each row execute function public.undo()",
+    )
+    .await;
+    let holder = Login::new(&pool, Some("geekofio_role_holder")).await;
+    let output = tool_with(ASSUME, &holder.url, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(
+        output.err.contains("THE SYSTEM IS NOT STOPPED"),
+        "{output:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_holders_stop_that_cannot_be_read_back_is_not_confirmed(pool: PgPool) {
+    migrate(&pool).await;
+    common::run(
+        &pool,
+        "revoke select on geekofio.steward_resume from geekofio_role_holder",
+    )
+    .await;
+    let holder = Login::new(&pool, Some("geekofio_role_holder")).await;
+    let output = tool_with(ASSUME, &holder.url, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNCONFIRMED, "{output:?}");
+    assert!(
+        output.err.contains("the stop record cannot be read"),
+        "{output:?}"
+    );
 }

@@ -1,5 +1,5 @@
 //! What the steward does to a running instance, as the database role `geekofio_steward`.
-//! `schema` reads it as `geekofio_auditor`.
+//! `schema` reads it as `geekofio_auditor`, and `stop` also runs as `geekofio_role_holder`.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -175,7 +175,9 @@ pub async fn run_into(
                 ..connect::STEWARD
             },
         };
-        let pool = connect::open(&url, roots, setup, connections, role).await?;
+        // Whoever holds a role must be able to stop.
+        let fallback = stopping.then_some(connect::ROLE_HOLDER);
+        let pool = connect::open(&url, roots, setup, connections, role, fallback).await?;
         let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,
