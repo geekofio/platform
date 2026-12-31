@@ -11,6 +11,7 @@ use sqlx::postgres::{PgArguments, PgQueryResult};
 use sqlx::query::Query;
 use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 
+use crate::kinds::{self, Kind};
 use crate::time::{from_micros, interval};
 use crate::{StoreError, Transaction, durable};
 
@@ -23,6 +24,7 @@ const AGENT_TYPE: &str = "Geekofio::Agent";
 pub struct Agent {
     pub uid: EntityUid,
     pub orchestrator: bool,
+    pub kind: Kind,
 }
 
 /// An agent and all above it, read at one moment. A chain is read for one decision, and must
@@ -89,6 +91,11 @@ impl Proposal {
         self.0.uids()
     }
 
+    /// The proposed subordinate's own kind, which nobody need have approved yet.
+    pub fn kind(&self) -> Option<&Kind> {
+        self.0.agents.last().map(|agent| &agent.kind)
+    }
+
     pub fn read_at(&self) -> SystemTime {
         self.0.read_at()
     }
@@ -101,16 +108,27 @@ impl Proposal {
 // Every function, operator and type is schema-qualified, so nothing planted on the search path
 // stands in for one.
 const CREATE_ROOT: &str = "
-    insert into geekofio.agent (uid, orchestrator, expires_at)
-    values ($1, $2, '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3)
+    insert into geekofio.agent (uid, orchestrator, expires_at, kind_id)
+    select $1, $2,
+           '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $3, k.id
+      from geekofio.agent_kind k
+     where k.name operator(pg_catalog.=) $4
+";
+
+// Making a top-level agent of a kind is the steward's approval of it.
+const APPROVE_ROOT_KIND: &str = "
+    insert into geekofio.agent_kind_approval (kind_id)
+    select k.id from geekofio.agent_kind k
+     where k.name operator(pg_catalog.=) $1
+    on conflict (kind_id, after_stop_id) do nothing
 ";
 
 const PROPOSE: &str = "
-    insert into geekofio.agent (uid, parent_id, expires_at)
+    insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
     select $1, p.id,
-           '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $2
-      from geekofio.agent p
-     where p.uid operator(pg_catalog.=) $3
+           '1970-01-01 00:00:00+00'::pg_catalog.timestamptz operator(pg_catalog.+) $2, k.id
+      from geekofio.agent p, geekofio.agent_kind k
+     where p.uid operator(pg_catalog.=) $3 and k.name operator(pg_catalog.=) $4
 ";
 
 const ACTIVATE: &str = "
@@ -127,11 +145,11 @@ const RETIRE: &str = "
 const LINE: &str = "
     with recursive clock as materialized (select pg_catalog.clock_timestamp() as now),
     line as (
-        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, 1 as steps
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, a.kind_id, 1 as steps
           from geekofio.agent a
          where a.uid operator(pg_catalog.=) $1
         union all
-        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at,
+        select a.id, a.parent_id, a.uid, a.orchestrator, a.expires_at, a.kind_id,
                l.steps operator(pg_catalog.+) 1
           from line l
           join geekofio.agent a on a.id operator(pg_catalog.=) l.parent_id
@@ -150,8 +168,20 @@ const LINE: &str = "
            (pg_catalog.extract('epoch', l.expires_at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as expires,
            (pg_catalog.extract('epoch', c.now)
-               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as read
-      from line l, clock c
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as read,
+           k.name as kind,
+           (select pg_catalog.array_agg(x.action)
+              from geekofio.agent_kind_action x
+             where x.kind_id operator(pg_catalog.=) k.id) as kind_actions,
+           exists (
+               select from geekofio.agent_kind_approval p
+                where p.kind_id operator(pg_catalog.=) l.kind_id) as kind_approved,
+           exists (
+               select from geekofio.agent_kind_retirement t
+                where t.kind_id operator(pg_catalog.=) l.kind_id) as kind_retired
+      from line l
+     cross join clock c
+      left join geekofio.agent_kind k on k.id operator(pg_catalog.=) l.kind_id
      order by l.steps desc
 ";
 
@@ -165,35 +195,57 @@ struct Row {
     unexpired: bool,
     expires: i64,
     read: i64,
+    kind: Option<String>,
+    kind_actions: Option<Vec<String>>,
+    kind_approved: bool,
+    kind_retired: bool,
 }
 
 /// Registers an agent with no parent, and opens its ledger account. The pool must hold the
-/// steward's role.
+/// steward's role, and doing this approves `kind`.
 pub async fn create_root(
     pool: &PgPool,
     agent: &EntityUid,
     orchestrator: bool,
     expires_at: SystemTime,
+    kind: &Kind,
 ) -> Result<(), StoreError> {
     let insert = sqlx::query(CREATE_ROOT)
         .bind(name(agent)?)
         .bind(orchestrator)
-        .bind(since_epoch(expires_at)?);
-    written(write(pool, insert).await, agent, agent)
+        .bind(since_epoch(expires_at)?)
+        .bind(kind.name().to_owned());
+    // Any role can take the registry's lock, so the wait for it is bounded.
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    kinds::propose(&mut transaction, kind).await?;
+    written(run(&mut transaction, insert).await, agent, agent)?;
+    sqlx::query(APPROVE_ROOT_KIND)
+        .bind(kind.name())
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
-/// Registers a subordinate, which cannot act until `activate`.
+/// Registers a subordinate of `kind`, which cannot act until `activate` and a person has
+/// approved the kind. A kind registered with another list is refused, and nothing is written.
 pub async fn propose_subordinate(
     pool: &PgPool,
     parent: &EntityUid,
     agent: &EntityUid,
     expires_at: SystemTime,
+    kind: &Kind,
 ) -> Result<(), StoreError> {
     let insert = sqlx::query(PROPOSE)
         .bind(name(agent)?)
         .bind(since_epoch(expires_at)?)
-        .bind(name(parent)?);
-    written(write(pool, insert).await, agent, parent)
+        .bind(name(parent)?)
+        .bind(kind.name().to_owned());
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    kinds::propose(&mut transaction, kind).await?;
+    written(run(&mut transaction, insert).await, agent, parent)?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 pub async fn activate(pool: &PgPool, agent: &EntityUid) -> Result<(), StoreError> {
@@ -303,12 +355,21 @@ async fn read(
         if !awaited && !row.activated {
             return Err(StoreError::AgentProposed(row.uid));
         }
+        let kind = Kind::stored(row.kind, row.kind_actions, &row.uid)?;
+        if row.kind_retired {
+            return Err(StoreError::KindRetired(row.uid));
+        }
+        // An agent that acts has been created, so any approval of its kind stands.
+        if !awaited && !row.kind_approved {
+            return Err(StoreError::KindUnapproved(row.uid));
+        }
         let expires = from_micros(row.expires).ok_or(StoreError::Time)?;
         valid_until = Some(valid_until.map_or(expires, |earliest| earliest.min(expires)));
         read_at = from_micros(row.read);
         agents.push(Agent {
             uid: parse(row.uid)?,
             orchestrator: row.orchestrator,
+            kind,
         });
     }
     let (Some(read_at), Some(valid_until)) = (read_at, valid_until) else {
@@ -397,6 +458,9 @@ fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreEr
             StoreError::AgentNotProposed(agent)
         }
         Some("agent_retirement_once") => StoreError::AgentRetired(agent),
+        Some("agent_kind_within_parent") => StoreError::KindWider(agent),
+        Some("agent_activation_of_an_approved_kind") => StoreError::KindUnapproved(agent),
+        Some("agent_kind_not_retired") => StoreError::KindRetired(agent),
         _ => StoreError::Database(error),
     }
 }

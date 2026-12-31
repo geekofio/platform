@@ -305,7 +305,8 @@ async fn nothing_real_can_be_recorded(pool: PgPool) {
     }
     unopened(
         &books.owner,
-        "insert into geekofio.agent (uid, expires_at) values ('real', now() + interval '1 day')",
+        "insert into geekofio.agent (uid, expires_at, kind_id)
+         select 'real', now() + interval '1 day', k.id from geekofio.agent_kind k",
     )
     .await;
     for (sql, constraint) in [
@@ -326,8 +327,8 @@ async fn accounts_form_a_tree_of_agents(pool: PgPool) {
     let books = tree(pool).await;
     unopened(
         &books.owner,
-        "insert into geekofio.agent (uid, parent_id, expires_at)
-         select 'x', id, expires_at from geekofio.agent where uid = 'c'",
+        "insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
+         select 'x', id, expires_at, kind_id from geekofio.agent where uid = 'c'",
     )
     .await;
     let under = |uid: &str, parent: &str| {

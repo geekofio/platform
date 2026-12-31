@@ -6,9 +6,9 @@ mod agent;
 mod books;
 mod common;
 
-use agent::{activation, child, root, text};
+use agent::{activation, text};
 use books::*;
-use common::{code, migrate, session};
+use common::{code, session};
 use geekofio_store::StoreError;
 use geekofio_store::ledger::{self, LedgerError};
 use sqlx::PgPool;
@@ -31,12 +31,39 @@ const TOTALS: &str = "
      union all select 'spent', total_cents from geekofio.spending_total
 ";
 
-/// A database that stopped at 0011, with its record where `migrate` keeps it.
-async fn before(pool: &PgPool) {
-    ok(pool, "create schema geekofio_migrations").await;
+/// Migrates as far as `version`, with the record where `migrate` keeps it.
+async fn run_to(version: i64, pool: &PgPool) {
     let mut migrator = sqlx::migrate!();
     migrator.dangerous_set_table_name("geekofio_migrations._sqlx_migrations");
-    migrator.run_to(11, pool).await.unwrap();
+    migrator.run_to(version, pool).await.unwrap();
+}
+
+/// A database that stopped at 0011.
+async fn before(pool: &PgPool) {
+    ok(pool, "create schema geekofio_migrations").await;
+    run_to(11, pool).await;
+}
+
+/// Every migration that takes a database with agents, which 0027 does not.
+async fn upgrade(pool: &PgPool) {
+    run_to(26, pool).await;
+}
+
+fn old_root(name: &str) -> String {
+    format!(
+        "insert into geekofio.agent (uid, expires_at)
+         values ('{}', now() + interval '1 day')",
+        text(name)
+    )
+}
+
+fn old_child(name: &str, parent: &str) -> String {
+    format!(
+        "insert into geekofio.agent (uid, parent_id, expires_at)
+         select '{}', p.id, p.expires_at from geekofio.agent p where p.uid = '{}'",
+        text(name),
+        text(parent)
+    )
 }
 
 fn account(name: &str, parent: Option<&str>) -> String {
@@ -56,7 +83,7 @@ fn old(kind: &str, from: &str, to: &str, amount: i64) -> String {
 async fn in_cents(pool: &PgPool) {
     before(pool).await;
     for name in ["boss", "second"] {
-        ok(pool, root(name, false, "now() + interval '1 day'")).await;
+        ok(pool, old_root(name)).await;
     }
     for (name, parent) in [
         ("lead", "boss"),
@@ -64,7 +91,7 @@ async fn in_cents(pool: &PgPool) {
         ("finger", "hand"),
         ("aide", "lead"),
     ] {
-        ok(pool, child(name, parent)).await;
+        ok(pool, old_child(name, parent)).await;
         ok(pool, activation(name)).await;
     }
     ok(pool, account("boss", None)).await;
@@ -127,7 +154,7 @@ async fn every_stored_amount_is_ten_thousand_times_what_it_was(pool: PgPool) {
     let was = everything(&pool).await;
     assert_eq!(was.iter().map(Vec::len).collect::<Vec<_>>(), [6, 5, 3, 2]);
 
-    migrate(&pool).await;
+    upgrade(&pool).await;
 
     let mut now = everything_now(&pool).await;
     // The accounts that 0012 opened follow those that were there, all empty.
@@ -161,7 +188,7 @@ async fn every_stored_amount_is_ten_thousand_times_what_it_was(pool: PgPool) {
 async fn the_month_total_and_the_cap_keep_their_real_amounts(pool: PgPool) {
     in_cents(&pool).await;
 
-    migrate(&pool).await;
+    upgrade(&pool).await;
 
     let gateway = session(&pool, AS_GATEWAY).await;
     let month: i64 = sqlx::query_scalar(
@@ -190,7 +217,7 @@ async fn the_month_total_and_the_cap_keep_their_real_amounts(pool: PgPool) {
 async fn the_constraints_hold_and_a_statement_in_cents_is_refused(pool: PgPool) {
     in_cents(&pool).await;
 
-    migrate(&pool).await;
+    upgrade(&pool).await;
 
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
@@ -299,7 +326,7 @@ async fn the_largest_amounts_that_fit_are_converted(pool: PgPool) {
     .await;
     let was = everything(&pool).await;
 
-    migrate(&pool).await;
+    upgrade(&pool).await;
 
     let mut now = everything_now(&pool).await;
     now[1].truncate(was[1].len());

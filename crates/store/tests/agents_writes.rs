@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use agent::*;
 use books::*;
+use common::any::agents;
 use common::session;
 use geekofio_store::StoreError;
-use geekofio_store::agents;
 use sqlx::PgPool;
 
 /// Makes all four writes, on a root and a subordinate named after `tag`.

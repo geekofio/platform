@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use agent::*;
 use books::*;
+use common::any::agents;
 use common::session;
-use geekofio_store::agents;
 use geekofio_store::ledger::{self, LedgerError};
 use geekofio_store::{StoreError, ledger::Micros};
 use sqlx::{AssertSqlSafe, PgPool};

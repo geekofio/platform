@@ -4,10 +4,11 @@ mod common;
 
 use std::time::Duration;
 
+use common::any::agents;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::Outcome;
-use geekofio_store::{agents, lease};
+use geekofio_store::lease;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]

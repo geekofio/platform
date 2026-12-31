@@ -8,9 +8,9 @@ mod common;
 
 use agent::*;
 use books::*;
+use common::any::agents;
 use common::code;
 use geekofio_store::StoreError;
-use geekofio_store::agents;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// Runs `second` while `first` is written and not yet committed, and returns how it ended.

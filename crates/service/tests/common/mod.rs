@@ -1,14 +1,18 @@
 #![allow(dead_code)]
 
 pub mod act;
+#[path = "../../../store/tests/common/any.rs"]
+pub mod any;
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
 pub mod held;
+pub mod kinds;
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+use any::agents;
 use charter::charter_engine;
 use geekofio_audit::{Anchor, Head};
 use geekofio_gateway::cedar_policy::EntityUid;
@@ -16,7 +20,7 @@ use geekofio_gateway::{DenyReason, Engine};
 use geekofio_service::{ApprovalRefusal, Call, Config, Gateway, Outcome, Permit, Refusal};
 use geekofio_store::approval::{self, Filed, Pending, RequestId};
 use geekofio_store::ledger::{self, Account, Micros};
-use geekofio_store::{agents, audit, lease};
+use geekofio_store::{audit, lease};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 
@@ -401,6 +405,7 @@ pub fn create(agent: &str, budget_micros: i64) -> Call {
         agent: agent.to_owned(),
         expires_at: soon(),
         budget_micros,
+        kind: any::kind(),
     }
 }
 

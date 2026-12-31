@@ -4,6 +4,7 @@ use geekofio_store::ledger::{self, Account, LedgerError, Micros};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 
+use crate::common::any::{self, ID as ANY};
 use crate::common::{code, migrate, session};
 
 pub const AS_GATEWAY: &str = "set role geekofio_gateway";
@@ -45,6 +46,7 @@ pub async fn tree(pool: PgPool) -> Books {
 /// `tree` with no cap set.
 pub async fn uncapped(pool: PgPool) -> Books {
     migrate(&pool).await;
+    any::seed(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
     for (agent, parent) in [
@@ -67,14 +69,16 @@ pub async fn uncapped(pool: PgPool) -> Books {
 pub async fn register(owner: &PgPool, agent: &str, parent: Option<&str>) {
     let expires = "now() + interval '1 day'";
     let Some(parent) = parent else {
-        let root =
-            format!("insert into geekofio.agent (uid, expires_at) values ('{agent}', {expires})");
+        let root = format!(
+            "insert into geekofio.agent (uid, expires_at, kind_id)
+                 values ('{agent}', {expires}, {ANY})"
+        );
         return ok(owner, root).await;
     };
     // A child of the same transaction time cannot outlive its parent.
     let child = format!(
-        "insert into geekofio.agent (uid, parent_id, expires_at)
-         select '{agent}', id, expires_at from geekofio.agent where uid = '{parent}';
+        "insert into geekofio.agent (uid, parent_id, expires_at, kind_id)
+         select '{agent}', id, expires_at, kind_id from geekofio.agent where uid = '{parent}';
          insert into geekofio.agent_activation (agent_id)
          select id from geekofio.agent where uid = '{agent}'"
     );

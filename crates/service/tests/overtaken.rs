@@ -5,11 +5,12 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use common::any::agents;
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{Call, Outcome, ServiceError};
-use geekofio_store::{agents, lease};
+use geekofio_store::lease;
 use sqlx::PgPool;
 
 /// Holds the log while `call` is decided, so that `change` lands before its entry does.

@@ -282,8 +282,10 @@ async fn two_values_cut_are_still_something_cut(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn an_agents_name_is_escaped_wherever_it_is_listed(pool: PgPool) {
     migrate(&pool).await;
+    common::store::any::seed(&pool).await;
     sqlx::query(
-        "insert into geekofio.agent (uid, expires_at) values ($1, now() + interval '1 day')",
+        "insert into geekofio.agent (uid, expires_at, kind_id)
+         select $1, now() + interval '1 day', k.id from geekofio.agent_kind k",
     )
     .bind("a\u{1b}[2J\r\nactive\u{202e}")
     .execute(&pool)
