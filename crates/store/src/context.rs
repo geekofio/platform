@@ -175,6 +175,20 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_of_another_type_says_what_was_expected() {
+        for payload in ["null", "1.0", "[1]", r#"{"a":1}"#] {
+            let json = format!(r#"[null,"long",{payload}]"#);
+            let error = serde_json::from_str::<Node>(&json).err().unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("a boolean, an integer or a string"),
+                "{payload}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn the_ends_of_a_long_read_back() {
         let context: BTreeMap<_, _> = [i64::MIN, -1, i64::MAX]
             .map(|long| (long.to_string(), ContextValue::Long(long)))

@@ -3,7 +3,10 @@
 
 use geekofio_gateway::DenyReason;
 use geekofio_store::StoreError;
+use geekofio_store::action::ActionError;
 use geekofio_store::ledger::LedgerError;
+
+use crate::EffectError;
 
 /// Why a call has no outcome. Treat it as a refusal. It may be retried.
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +21,20 @@ pub enum ServiceError {
     /// Nothing was logged.
     #[error("a name of the gateway's own does not parse: {0:?}")]
     Name(Box<DenyReason>),
+    /// Nothing was logged.
+    #[error("the request could not be encoded: {0}")]
+    Request(#[source] StoreError),
+    /// Among these is a key that already names a different request.
+    #[error("the action could not be recorded or read: {0}")]
+    Action(#[source] ActionError),
+    /// The action has not ended, and nothing of it was written by this try.
+    #[error("the effect could not be made: {0}")]
+    Effect(#[source] EffectError),
+    #[error("another call under this key, or too many of this agent's, are still running")]
+    InFlight,
+    /// Nothing was recorded or logged.
+    #[error("the connections that hold keys could not take one: {0}")]
+    Keys(#[source] ActionError),
 }
 
 /// Why the registry's answer about an agent refuses.

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod act;
 #[path = "../../../gateway/tests/common/charter.rs"]
 pub mod charter;
 pub mod held;
@@ -75,7 +76,7 @@ pub fn gateway_forbidding(pool: PgPool, action: &str) -> Gateway {
         &set("autonomous.cedar"),
     )
     .unwrap();
-    Gateway::new(engine, pool, config())
+    Gateway::new(engine, pool, config()).unwrap()
 }
 
 pub struct World {
@@ -102,15 +103,16 @@ pub async fn session(pool: &PgPool, role: &'static str, connections: u32) -> PgP
         .unwrap()
 }
 
-fn config() -> Config {
+pub fn config() -> Config {
     Config {
         approval_threshold_micros: THRESHOLD,
         approval_wait: DAY,
+        key_connections: 8,
     }
 }
 
 pub fn gateway_over(pool: PgPool) -> Gateway {
-    Gateway::new(charter_engine(), pool, config())
+    Gateway::new(charter_engine(), pool, config()).unwrap()
 }
 
 impl World {

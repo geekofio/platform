@@ -1,4 +1,5 @@
-//! The last look before a permit, after the last write and with a fresh clock reading.
+//! The last look before a permit or an effect, after the last write and with a fresh clock
+//! reading.
 
 use std::time::SystemTime;
 
@@ -9,9 +10,30 @@ use geekofio_store::approval::RequestId;
 use geekofio_store::lease::LeaseState;
 use geekofio_store::stop::StopId;
 use geekofio_store::{StoreError, agents, lease};
+use sqlx::PgConnection;
 
 use crate::logged::Logged;
 use crate::{Call, Gateway, ServiceError};
+
+/// How the subordinate a call is about has to stand, besides the acting agent's chain.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Subordinate<'a> {
+    Proposed(&'a EntityUid),
+    Active(&'a EntityUid),
+    /// The call is about none, or has just retired it.
+    None,
+}
+
+impl<'a> Subordinate<'a> {
+    /// As the call finds it, before anything is carried out.
+    pub(crate) fn of(call: &Call, resource: &'a EntityUid) -> Self {
+        match call {
+            Call::CreateSubordinate { .. } => Self::Proposed(resource),
+            Call::FundSubordinate { .. } | Call::RetireSubordinate { .. } => Self::Active(resource),
+            _ => Self::None,
+        }
+    }
+}
 
 impl Gateway {
     /// Until when a permit for `call` holds, and the latest stop it was decided under. If it holds no longer, that is logged, naming
@@ -26,7 +48,13 @@ impl Gateway {
         allowed: Option<&Entry>,
         doomed: Option<&EntityUid>,
     ) -> Result<Result<(SystemTime, Option<StopId>), DenyReason>, ServiceError> {
-        let message = match self.current(agent, call, logged).await {
+        let subordinate = Subordinate::of(call, &logged.resource);
+        let current = match self.pool.acquire().await {
+            // One connection for every read, so that no wait for the pool comes between them.
+            Ok(mut connection) => current(&mut connection, agent, subordinate, logged.stop()).await,
+            Err(error) => Err(StoreError::from(error).to_string()),
+        };
+        let message = match current {
             Ok(holds) => return Ok(Ok(holds)),
             Err(message) => message,
         };
@@ -40,57 +68,55 @@ impl Gateway {
         self.withdraw(doomed).await?;
         Ok(Err(reason))
     }
+}
 
-    /// The earliest of the lease's expiry and those of the acting agent's chain and the
-    /// subordinate's, or why one of them is not current.
-    async fn current(
-        &self,
-        agent: &EntityUid,
-        call: &Call,
-        logged: &Logged,
-    ) -> Result<(SystemTime, Option<StopId>), String> {
-        let resource = &logged.resource;
-        let why = |error: StoreError| error.to_string();
-        // One connection for every read, so that no wait for the pool comes between them.
-        let mut connection = self.pool.acquire().await.map_err(|e| why(e.into()))?;
-        let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
-        let mut until = chain.valid_until();
-        let subordinate = match call {
-            Call::CreateSubordinate { .. } => {
-                let proposal = agents::proposal(&mut *connection, resource)
-                    .await
-                    .map_err(why)?;
-                Some(proposal.valid_until())
-            }
-            Call::FundSubordinate { .. } | Call::RetireSubordinate { .. } => {
-                let chain = agents::chain(&mut *connection, resource)
-                    .await
-                    .map_err(why)?;
-                Some(chain.valid_until())
-            }
-            _ => None,
-        };
-        if let Some(subordinate) = subordinate {
-            until = until.min(subordinate);
+/// The earliest of the lease's expiry and those of the acting agent's chain and the
+/// subordinate's, or why one of them is not current. `stop` is the latest stop when the call
+/// was decided.
+pub(crate) async fn current(
+    connection: &mut PgConnection,
+    agent: &EntityUid,
+    subordinate: Subordinate<'_>,
+    stop: Option<StopId>,
+) -> Result<(SystemTime, Option<StopId>), String> {
+    let why = |error: StoreError| error.to_string();
+    let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
+    let mut until = chain.valid_until();
+    let subordinate = match subordinate {
+        Subordinate::Proposed(resource) => {
+            let proposal = agents::proposal(&mut *connection, resource)
+                .await
+                .map_err(why)?;
+            Some(proposal.valid_until())
         }
-        // The lease is read last, so that its clock also judges the expiries read above.
-        let lease = lease::read(&mut *connection).await;
-        match lease.state() {
-            LeaseState::Current => {}
-            LeaseState::Lapsed => return Err("the lease has lapsed".to_owned()),
-            LeaseState::Stopped => return Err("the steward has stopped the system".to_owned()),
-            LeaseState::NeverCheckedIn => return Err("the steward has never checked in".to_owned()),
-            LeaseState::Unreadable(error) => {
-                return Err(format!("the lease could not be read: {error}"));
-            }
+        Subordinate::Active(resource) => {
+            let chain = agents::chain(&mut *connection, resource)
+                .await
+                .map_err(why)?;
+            Some(chain.valid_until())
         }
-        // A stop that has been resumed since the decision.
-        if lease.stop != logged.stop() {
-            return Err("the steward has stopped the system".to_owned());
-        }
-        if lease.now >= until {
-            return Err("an agent the call depends on has expired".to_owned());
-        }
-        Ok((until.min(lease.expires_at), lease.stop))
+        Subordinate::None => None,
+    };
+    if let Some(subordinate) = subordinate {
+        until = until.min(subordinate);
     }
+    // The lease is read last, so that its clock also judges the expiries read above.
+    let lease = lease::read(&mut *connection).await;
+    match lease.state() {
+        LeaseState::Current => {}
+        LeaseState::Lapsed => return Err("the lease has lapsed".to_owned()),
+        LeaseState::Stopped => return Err("the steward has stopped the system".to_owned()),
+        LeaseState::NeverCheckedIn => return Err("the steward has never checked in".to_owned()),
+        LeaseState::Unreadable(error) => {
+            return Err(format!("the lease could not be read: {error}"));
+        }
+    }
+    // A stop that has been resumed since the decision.
+    if lease.stop != stop {
+        return Err("the steward has stopped the system".to_owned());
+    }
+    if lease.now >= until {
+        return Err("an agent the call depends on has expired".to_owned());
+    }
+    Ok((until.min(lease.expires_at), lease.stop))
 }

@@ -2,15 +2,17 @@
 //!
 //! Reading the log: an `allow` entry is the most that can have been permitted. If a later
 //! `overtaken` entry names its sequence and hash, in `cancelsSequence` and `cancelsHash`, it
-//! gave no permit. Without one it may still have given none.
+//! gave no permit. Without one it may still have given none. A `done` entry that names it, in
+//! `completesSequence` and `completesHash`, says the gateway carried it out, and the two were
+//! committed with the effect.
 
-use geekofio_audit::Entry;
+use geekofio_audit::{Entry, Outcome};
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid, RestrictedExpression};
 use geekofio_gateway::{ActionRequest, Decision};
 use geekofio_store::approval::{Proposal, RequestId};
 use geekofio_store::lease::LeaseReading;
 use geekofio_store::stop::StopId;
-use geekofio_store::{StoreError, audit};
+use geekofio_store::{StoreError, Transaction, audit};
 use sqlx::PgPool;
 
 use crate::request::to_context;
@@ -54,6 +56,42 @@ impl Subject {
         audit::append(pool, &self.request(&context, &none), decision)
             .await
             .map_err(ServiceError::Log)
+    }
+
+    /// [`Subject::append`] inside `transaction`, for any outcome.
+    pub(crate) async fn append_in(
+        &self,
+        transaction: &mut Transaction,
+        record: &Pairs,
+        outcome: &Outcome,
+    ) -> Result<Entry, ServiceError> {
+        let context = to_context(record.clone()).map_err(ServiceError::Name)?;
+        let none = Entities::empty();
+        audit::append_in(transaction, &self.request(&context, &none), outcome)
+            .await
+            .map_err(ServiceError::Log)
+    }
+}
+
+/// A decision that is not yet in the log.
+pub(crate) struct Judged {
+    pub(crate) subject: Subject,
+    /// The call's parameters and what the gateway worked out.
+    pub(crate) record: Pairs,
+    /// The proposed subordinate this call registered, to be retired if it is refused.
+    pub(crate) registered: Option<EntityUid>,
+    pub(crate) decision: Decision,
+}
+
+impl Judged {
+    /// What the approval queue files and matches a claim against. `context` is the record's.
+    pub(crate) fn proposal<'a>(&'a self, context: &'a Context) -> Proposal<'a> {
+        Proposal {
+            chain: &self.subject.chain,
+            action: &self.subject.action,
+            resource: &self.subject.resource,
+            context,
+        }
     }
 }
 
@@ -113,6 +151,15 @@ pub(crate) fn approval_named(id: RequestId) -> (String, RestrictedExpression) {
 
 /// The context keys that say which entry an `overtaken` one cancels.
 fn cancelled(entry: &Entry) -> Result<Pairs, ServiceError> {
+    named(["cancelsSequence", "cancelsHash"], entry)
+}
+
+/// The context keys that say which `allow` entry a `done` one completes.
+pub(crate) fn completed(entry: &Entry) -> Result<Pairs, ServiceError> {
+    named(["completesSequence", "completesHash"], entry)
+}
+
+fn named([number_key, hash_key]: [&str; 2], entry: &Entry) -> Result<Pairs, ServiceError> {
     let sequence = entry.sequence;
     let number = i64::try_from(sequence)
         .map_err(|_| ServiceError::Log(StoreError::Unstorable { sequence }))?;
@@ -123,13 +170,10 @@ fn cancelled(entry: &Entry) -> Result<Pairs, ServiceError> {
         .collect();
     Ok(vec![
         (
-            "cancelsSequence".to_owned(),
+            number_key.to_owned(),
             RestrictedExpression::new_long(number),
         ),
-        (
-            "cancelsHash".to_owned(),
-            RestrictedExpression::new_string(hash),
-        ),
+        (hash_key.to_owned(), RestrictedExpression::new_string(hash)),
     ])
 }
 
