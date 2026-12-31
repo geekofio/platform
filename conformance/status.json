@@ -101,7 +101,8 @@
         "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
-        "A person can record that the pilot has ended, and nothing is gated on the record yet."
+        "A person can record that the pilot has ended, and nothing is gated on the record yet.",
+        "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry."
       ],
       "cases": [
         {
@@ -127,6 +128,10 @@
         {
           "says": "The gateway's own database role tries to record that the pilot has ended. Refused.",
           "test": "crates/store/tests/pilot.rs::the_gateway_cannot_end_the_pilot"
+        },
+        {
+          "says": "The gateway's own database role tries to record which release of the charter is in force. Refused.",
+          "test": "crates/store/tests/charter.rs::only_the_steward_can_record"
         }
       ],
       "missing": [
@@ -137,7 +142,8 @@
         "Model calls are never held for a human, whatever they cost.",
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
-        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer."
+        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
+        "The gateway does not yet compare the policies it loads with the recorded release, or refuse when they differ."
       ]
     },
     {

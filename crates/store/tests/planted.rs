@@ -22,6 +22,7 @@ use geekofio_store::action::{self, ActionError, Begun, Caller, Key, State};
 use geekofio_store::agents;
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::audit;
+use geekofio_store::charter::{self, InForce, Release};
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account, Written};
 use geekofio_store::pilot::{self, Confirmations, Pilot};
@@ -175,6 +176,7 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_actions(&gateway, &steward).await;
     use_text(&gateway, &steward).await;
     use_pilot(&gateway, &steward, &auditor).await;
+    use_charter(&gateway, &steward, &auditor).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -351,6 +353,24 @@ async fn use_pilot(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     let before = assert_sound(auditor).await.count;
     append(gateway).await;
     assert_eq!(assert_sound(auditor).await.count, before + 2);
+}
+
+/// Recorded, read every way, and logged by the gateway's next entry.
+async fn use_charter(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    assert_eq!(charter::in_force(gateway).await.unwrap(), InForce::None);
+    let release = Release {
+        version: "v1.2.3".to_owned(),
+        commit: [1; 20],
+        policies: [2; 32],
+    };
+    charter::adopt(steward, &release).await.unwrap();
+    let read = charter::in_force(gateway).await.unwrap();
+    assert!(matches!(read, InForce::Recorded { .. }), "{read:?}");
+    charter::recorded_by(steward).await.unwrap();
+    let before = assert_sound(auditor).await.count;
+    append(gateway).await;
+    append(gateway).await;
+    assert_eq!(assert_sound(auditor).await.count, before + 3);
 }
 
 async fn use_lease(gateway: &PgPool, steward: &PgPool) {

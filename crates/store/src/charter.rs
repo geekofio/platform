@@ -1,0 +1,146 @@
+//! The record of which release of the charter is in force. A person adds to it, nothing changes
+//! or removes what is there, and the latest row is the one in force.
+//!
+//! An error never means that none is recorded.
+
+use sqlx::PgPool;
+
+use crate::{StoreError, durable};
+
+/// A release of the charter: its tag, the commit the tag names and the hash of its policy
+/// files, as `PolicyFiles::sha256` in `geekofio-gateway` works it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub commit: [u8; 20],
+    pub policies: [u8; 32],
+}
+
+/// What the record says.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InForce {
+    /// No person has recorded one.
+    None,
+    Recorded {
+        version: String,
+        commit: [u8; 20],
+        policies: [u8; 32],
+    },
+}
+
+/// Why a release was not recorded. Only `Unknown` can have recorded it all the same.
+#[derive(Debug, thiserror::Error)]
+pub enum AdoptError {
+    #[error("the version is not a release tag such as v1.2.3")]
+    Version,
+    #[error("only the steward records which charter is in force")]
+    NotSteward,
+    #[error("another writer held the record for too long")]
+    Busy,
+    #[error("the database refused or could not be reached: {0}")]
+    Database(#[source] sqlx::Error),
+    #[error("the charter may or may not have been recorded: {0}")]
+    Unknown(#[source] sqlx::Error),
+}
+
+const ADOPT: &str = "
+    insert into geekofio.charter_in_force (charter_version, charter_commit, policies_sha256)
+    values ($1, $2, $3)
+";
+
+const LATEST: &str = "
+    select charter_version, charter_commit, policies_sha256
+      from geekofio.charter_in_force
+     order by id desc
+     limit 1
+";
+
+const RECORDED_BY: &str = "
+    select recorded_by from geekofio.charter_in_force order by id desc limit 1
+";
+
+/// Whether `version` is a release tag, `vMAJOR.MINOR.PATCH`.
+#[must_use]
+pub fn is_release_tag(version: &str) -> bool {
+    let Some(numbers) = version.strip_prefix('v') else {
+        return false;
+    };
+    let number = |part: &str| {
+        (1..=9).contains(&part.len())
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    numbers.split('.').count() == 3 && numbers.split('.').all(number)
+}
+
+/// Records that `release` is in force from now on. The pool's sessions must be the steward's.
+pub async fn adopt(pool: &PgPool, release: &Release) -> Result<(), AdoptError> {
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE)
+        .await
+        .map_err(AdoptError::Database)?;
+    sqlx::query(ADOPT)
+        .bind(&release.version)
+        .bind(release.commit.as_slice())
+        .bind(release.policies.as_slice())
+        .execute(&mut *transaction)
+        .await
+        .map_err(refusal)?;
+    transaction.commit().await.map_err(AdoptError::Unknown)
+}
+
+/// The release the latest record names.
+pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
+    let row = sqlx::query_as::<_, (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>)>(LATEST)
+        .fetch_optional(pool)
+        .await?;
+    let Some((version, commit, policies)) = row else {
+        return Ok(InForce::None);
+    };
+    let Release {
+        version,
+        commit,
+        policies,
+    } = read(version, commit, policies)?;
+    Ok(InForce::Recorded {
+        version,
+        commit,
+        policies,
+    })
+}
+
+/// The database user whose session made the latest record. The steward and the auditor may
+/// read it, and it is an error when there is no record.
+pub async fn recorded_by(pool: &PgPool) -> Result<String, StoreError> {
+    Ok(sqlx::query_scalar(RECORDED_BY).fetch_one(pool).await?)
+}
+
+/// A row's columns as a release, or nothing if any of them is not what the schema holds it to.
+pub(crate) fn read(
+    version: Option<String>,
+    commit: Option<Vec<u8>>,
+    policies: Option<Vec<u8>>,
+) -> Result<Release, StoreError> {
+    let release = || {
+        Some(Release {
+            version: version.filter(|version| is_release_tag(version))?,
+            commit: commit?.try_into().ok()?,
+            policies: policies?.try_into().ok()?,
+        })
+    };
+    release().ok_or(StoreError::CharterRecord)
+}
+
+fn refusal(error: sqlx::Error) -> AdoptError {
+    if durable::timed_out(&error) {
+        return AdoptError::Busy;
+    }
+    let constraint = error
+        .as_database_error()
+        .and_then(|error| error.constraint());
+    match constraint {
+        Some("charter_in_force_version") => AdoptError::Version,
+        Some("charter_in_force_by_the_steward") => AdoptError::NotSteward,
+        _ => AdoptError::Database(error),
+    }
+}
