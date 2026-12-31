@@ -35,14 +35,27 @@ create table geekofio.agent_kind_action (
 );
 
 -- With no request, a person approved the kind by making a top-level agent of it.
+--
+-- A kind is created once a top-level agent is of it, or an activated one. Until then a stop
+-- after the approval ends it (charter 3.6), and a person may approve the kind again.
 create table geekofio.agent_kind_approval (
-    kind_id pg_catalog.int8
-        constraint agent_kind_approval_once primary key
+    kind_id pg_catalog.int8 not null
         constraint agent_kind_approval_of_a_kind references geekofio.agent_kind (id),
     request_id pg_catalog.int8
         constraint agent_kind_approval_of_a_request
             references geekofio.approval_request (id),
-    approved_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp()
+    -- The latest stop there had been at the approval, or 0.
+    after_stop_id pg_catalog.int8 not null,
+    approved_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp(),
+    constraint agent_kind_approval_once primary key (kind_id, after_stop_id)
+);
+
+-- A person's retirement of a kind. Nothing is created under it again.
+create table geekofio.agent_kind_retirement (
+    kind_id pg_catalog.int8
+        constraint agent_kind_retirement_once primary key
+        constraint agent_kind_retirement_of_a_kind references geekofio.agent_kind (id),
+    retired_at pg_catalog.timestamptz not null default pg_catalog.clock_timestamp()
 );
 
 alter table geekofio.agent
@@ -111,6 +124,19 @@ declare
     named pg_catalog.text;
     listed pg_catalog.text;
 begin
+    select coalesce(pg_catalog.max(s.id), 0) into new.after_stop_id from geekofio.steward_stop s;
+
+    -- Nothing can come of approving a retired kind, so it is not approved.
+    if exists (
+        select from geekofio.agent_kind_retirement t
+         where t.kind_id operator(pg_catalog.=) new.kind_id)
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'agent_kind_not_retired',
+            message = 'the kind is retired';
+    end if;
+
     if new.request_id is null then
         if not pg_catalog.pg_has_role('geekofio_steward'::pg_catalog.name, 'usage')
             or not exists (
@@ -200,7 +226,7 @@ begin
      where r.id operator(pg_catalog.=) new.request_id
        and r.action operator(pg_catalog.=) 'Geekofio::Action::"createSubordinate"'
        and (n.node operator(pg_catalog.->>) 0) operator(pg_catalog.=) 'kindName'
-    on conflict (kind_id) do nothing;
+    on conflict (kind_id, after_stop_id) do nothing;
     return null;
 end
 $$;
@@ -234,6 +260,9 @@ begin
 end
 $$;
 
+-- The kind's approval stands at this activation: no stop has come since it, or another agent
+-- has already been created under the kind. Runs before the insert and again at commit, where
+-- this agent's own activation must not count.
 create function geekofio.agent_kind_approved() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -241,21 +270,122 @@ begin
     if not exists (
         select from geekofio.agent a
           join geekofio.agent_kind_approval p on p.kind_id operator(pg_catalog.=) a.kind_id
-         where a.id operator(pg_catalog.=) new.agent_id)
+         where a.id operator(pg_catalog.=) new.agent_id
+           and (not exists (
+                    select from geekofio.steward_stop s
+                     where s.id operator(pg_catalog.>) p.after_stop_id)
+                or exists (
+                    select from geekofio.agent o
+                     where o.kind_id operator(pg_catalog.=) a.kind_id
+                       and o.id operator(pg_catalog.<>) a.id
+                       and (o.parent_id is null or exists (
+                           select from geekofio.agent_activation v
+                            where v.agent_id operator(pg_catalog.=) o.id)))))
     then
         raise exception using
             errcode = 'check_violation',
             constraint = 'agent_activation_of_an_approved_kind',
-            message = 'nobody has approved the agent''s kind';
+            message = 'nobody''s approval of the agent''s kind stands';
     end if;
+    return new;
+end
+$$;
+
+-- Nothing is registered or started under a retired kind.
+create function geekofio.agent_kind_in_use() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+declare
+    retired pg_catalog.bool;
+begin
+    if tg_table_name operator(pg_catalog.=) 'agent' then
+        select exists (
+            select from geekofio.agent_kind_retirement r
+             where r.kind_id operator(pg_catalog.=) new.kind_id) into retired;
+    else
+        select exists (
+            select from geekofio.agent a
+              join geekofio.agent_kind_retirement r
+                on r.kind_id operator(pg_catalog.=) a.kind_id
+             where a.id operator(pg_catalog.=) new.agent_id) into retired;
+    end if;
+    if retired then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'agent_kind_not_retired',
+            message = 'the kind is retired';
+    end if;
+    return new;
+end
+$$;
+
+-- An agent is active when it has been activated, or is top-level, and neither it nor any
+-- above it is retired or expired. The registry's lock is held, so none is being created.
+create function geekofio.agent_kind_retirement_allowed() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if (current_user operator(pg_catalog.=) 'geekofio_steward') is not true then
+        raise exception using
+            errcode = 'insufficient_privilege',
+            constraint = 'agent_kind_retirement_by_the_steward',
+            message = 'only the steward retires a kind';
+    end if;
+    if exists (
+        with recursive line as (
+            select a.id as of_kind, a.id, a.parent_id, a.expires_at
+              from geekofio.agent a
+             where a.kind_id operator(pg_catalog.=) new.kind_id
+               and (a.parent_id is null or exists (
+                   select from geekofio.agent_activation v
+                    where v.agent_id operator(pg_catalog.=) a.id))
+            union all
+            select l.of_kind, a.id, a.parent_id, a.expires_at
+              from line l
+              join geekofio.agent a
+                on a.id operator(pg_catalog.=) l.parent_id and a.id operator(pg_catalog.<) l.id
+        )
+        select from line l
+         group by l.of_kind
+        having pg_catalog.bool_and(
+            l.expires_at operator(pg_catalog.>) pg_catalog.clock_timestamp()
+            and not exists (
+                select from geekofio.agent_retirement r
+                 where r.agent_id operator(pg_catalog.=) l.id)))
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'agent_kind_retirement_of_an_unused_kind',
+            message = 'an active agent has the kind';
+    end if;
+    new.retired_at := pg_catalog.clock_timestamp();
     return new;
 end
 $$;
 
 create trigger agent_kind_within_parent before insert on geekofio.agent
     for each row execute function geekofio.agent_kind_within_parent();
+create trigger agent_kind_in_use before insert on geekofio.agent
+    for each row execute function geekofio.agent_kind_in_use();
+create trigger agent_kind_in_use before insert on geekofio.agent_activation
+    for each row execute function geekofio.agent_kind_in_use();
+-- An activation waits for a stop in flight, as an approval does, so that it sees it. Triggers
+-- of one kind fire in the order of their names, so each wait comes before its check.
+create trigger agent_kind_approval_awaits_stop before insert on geekofio.agent_activation
+    for each row execute function geekofio.approval_awaits_stop();
 create trigger agent_kind_approved before insert on geekofio.agent_activation
     for each row execute function geekofio.agent_kind_approved();
+create constraint trigger agent_kind_commit_awaits_stop after insert
+    on geekofio.agent_activation deferrable initially deferred
+    for each row execute function geekofio.approval_awaits_stop();
+create constraint trigger agent_kind_still_approved after insert
+    on geekofio.agent_activation deferrable initially deferred
+    for each row execute function geekofio.agent_kind_approved();
+-- The registry's lock puts a retirement before or after each creation, never during one.
+create trigger agent_serialise before insert on geekofio.agent_kind_retirement
+    for each statement execute function geekofio.agent_serialise();
+create trigger agent_kind_retirement_allowed before insert on geekofio.agent_kind_retirement
+    for each row execute function geekofio.agent_kind_retirement_allowed();
 create trigger agent_kind_made before insert on geekofio.agent_kind
     for each row execute function geekofio.agent_kind_made();
 create constraint trigger agent_kind_listed after insert on geekofio.agent_kind
@@ -276,10 +406,28 @@ create trigger agent_kind_is_final
 create trigger agent_kind_is_final
     before update or delete or truncate on geekofio.agent_kind_approval
     for each statement execute function geekofio.agent_is_final();
+create trigger agent_kind_is_final
+    before update or delete or truncate on geekofio.agent_kind_retirement
+    for each statement execute function geekofio.agent_is_final();
+
+-- The log holds one entry for each retirement. Only a person's act has an empty chain and is
+-- allowed, so a request refused under the same name takes its place in neither.
+create unique index audit_entry_one_kind_retirement on geekofio.audit_entry (resource)
+    where action operator(pg_catalog.=) 'Geekofio::Action::"retireKind"'
+      and outcome operator(pg_catalog.=) 'allow'
+      and pg_catalog.cardinality(chain) operator(pg_catalog.=) 0;
 
 -- `always` keeps them firing under `session_replication_role = replica`.
 alter table geekofio.agent enable always trigger agent_kind_within_parent;
+alter table geekofio.agent enable always trigger agent_kind_in_use;
+alter table geekofio.agent_activation enable always trigger agent_kind_in_use;
+alter table geekofio.agent_activation enable always trigger agent_kind_approval_awaits_stop;
 alter table geekofio.agent_activation enable always trigger agent_kind_approved;
+alter table geekofio.agent_activation enable always trigger agent_kind_commit_awaits_stop;
+alter table geekofio.agent_activation enable always trigger agent_kind_still_approved;
+alter table geekofio.agent_kind_retirement enable always trigger agent_serialise;
+alter table geekofio.agent_kind_retirement enable always trigger agent_kind_retirement_allowed;
+alter table geekofio.agent_kind_retirement enable always trigger agent_kind_is_final;
 alter table geekofio.agent_kind enable always trigger agent_kind_made;
 alter table geekofio.agent_kind enable always trigger agent_kind_listed;
 alter table geekofio.agent_kind_action enable always trigger agent_kind_action_allowed;
@@ -291,6 +439,8 @@ alter table geekofio.agent_kind_approval enable always trigger agent_kind_is_fin
 
 revoke all on function geekofio.agent_kind_within_parent() from public;
 revoke all on function geekofio.agent_kind_approved() from public;
+revoke all on function geekofio.agent_kind_in_use() from public;
+revoke all on function geekofio.agent_kind_retirement_allowed() from public;
 revoke all on function geekofio.agent_kind_made() from public;
 revoke all on function geekofio.agent_kind_action_allowed() from public;
 revoke all on function geekofio.agent_kind_listed() from public;
@@ -315,7 +465,8 @@ begin
                          'geekofio.agent_kind'::pg_catalog.regclass,
                          'geekofio.agent_kind_id_seq'::pg_catalog.regclass,
                          'geekofio.agent_kind_action'::pg_catalog.regclass,
-                         'geekofio.agent_kind_approval'::pg_catalog.regclass
+                         'geekofio.agent_kind_approval'::pg_catalog.regclass,
+                         'geekofio.agent_kind_retirement'::pg_catalog.regclass
                      ]::pg_catalog.oid[])
               union all
               select 'function ' operator(pg_catalog.||)
@@ -325,6 +476,8 @@ begin
                where p.oid operator(pg_catalog.=) any (array[
                          'geekofio.agent_kind_within_parent()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_approved()'::pg_catalog.regprocedure,
+                         'geekofio.agent_kind_in_use()'::pg_catalog.regprocedure,
+                         'geekofio.agent_kind_retirement_allowed()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_made()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_action_allowed()'::pg_catalog.regprocedure,
                          'geekofio.agent_kind_listed()'::pg_catalog.regprocedure,
@@ -341,8 +494,10 @@ begin
 end
 $$;
 
-grant select on geekofio.agent_kind, geekofio.agent_kind_action, geekofio.agent_kind_approval
+grant select on geekofio.agent_kind, geekofio.agent_kind_action, geekofio.agent_kind_approval,
+        geekofio.agent_kind_retirement
     to geekofio_gateway, geekofio_steward;
+grant insert (kind_id) on geekofio.agent_kind_retirement to geekofio_steward;
 grant insert (name) on geekofio.agent_kind to geekofio_gateway, geekofio_steward;
 grant insert (kind_id, action) on geekofio.agent_kind_action
     to geekofio_gateway, geekofio_steward;

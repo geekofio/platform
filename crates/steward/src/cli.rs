@@ -158,8 +158,19 @@ pub(crate) enum AgentsCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KindsCommand {
-    /// Each approved kind with its actions, which is the public list (charter 2.11).
+    /// Each approved and each retired kind with its actions, which is the public list
+    /// (charter 2.11).
     List,
+    /// Retire a kind that no active agent has. Nothing is created under it again, and its name
+    /// is never used again. This cannot be undone.
+    Retire {
+        /// The kind's name.
+        #[arg(value_parser = parse::name)]
+        name: String,
+        /// Write it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Args)]

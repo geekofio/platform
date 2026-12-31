@@ -76,7 +76,10 @@ async fn tamper(pool: &PgPool, table: &'static str, sql: &str) {
 #[sqlx::test(migrations = false)]
 async fn the_list_holds_each_approved_kind_and_nothing_else(pool: PgPool) {
     migrate(&pool).await;
-    assert_eq!(done(&pool, &["kinds", "list"]).await, "0 approved\n");
+    assert_eq!(
+        done(&pool, &["kinds", "list"]).await,
+        "0 approved, 0 retired\n"
+    );
     let gateway = setup(&pool, "readTask,createSubordinate").await;
     done(&pool, &root_line("two", "alpha", "readTask")).await;
     // Asked for and not yet decided.
@@ -84,8 +87,66 @@ async fn the_list_holds_each_approved_kind_and_nothing_else(pool: PgPool) {
 
     assert_eq!(
         done(&pool, &["kinds", "list"]).await,
-        "2 approved\n\n  kind      | alpha\n  may       | readTask\n\n  kind      | lead\n  \
+        "2 approved, 0 retired\n\n  kind      | alpha\n  may       | readTask\n\n  kind      | lead\n  \
          may       | createSubordinate, readTask\n"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_kind_no_agent_has_is_retired_and_stays_listed(pool: PgPool) {
+    let gateway = setup(&pool, "createSubordinate,readTask").await;
+    let reader = kind("reader", "readTask");
+    let id = asked(&gateway, "one", reader, 1).await;
+    let shown = done(&pool, &["show", &id]).await;
+    let digest = value(&shown, "  digest    ");
+
+    let line = ["kinds", "retire", "reader"];
+    let before = rows(&pool).await;
+    let output = refused(&pool, &line, "add --yes").await;
+    assert_eq!(
+        output.out,
+        "retire this kind:\n  kind      | reader\n  may       | readTask\nnothing is created \
+         under it again, and its name is never used again\n"
+    );
+    assert_eq!(rows(&pool).await, before);
+    let in_use = ["kinds", "retire", "lead", "--yes"];
+    refused(&pool, &in_use, "an active agent has the kind lead").await;
+    let unknown = ["kinds", "retire", "ghost", "--yes"];
+    refused(&pool, &unknown, "no kind is registered as ghost").await;
+    assert_eq!(rows(&pool).await, before);
+
+    let out = done(&pool, &[&line[..], &["--yes"]].concat()).await;
+    assert!(out.ends_with("retired reader\n"), "{out}");
+
+    let again = [&line[..], &["--yes"]].concat();
+    refused(&pool, &again, "already retired").await;
+    let root = root_line("two", "reader", "readTask");
+    refused(&pool, &root, "is retired").await;
+    // Nobody approved it, so it was never on the list, and now it is not.
+    let listed = done(&pool, &["kinds", "list"]).await;
+    assert!(listed.starts_with("1 approved, 0 retired\n"), "{listed}");
+    let out = done(&pool, &["show", &id]).await;
+    assert!(out.contains("the kind is retired"), "{out}");
+    let approve = ["approve", &id, "--digest", digest, "--yes"];
+    refused(&pool, &approve, "cannot be shown: nothing was written").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retired_kind_a_person_approved_is_listed_as_retired(pool: PgPool) {
+    let gateway = setup(&pool, "createSubordinate,readTask").await;
+    let id = asked(&gateway, "one", kind("reader", "readTask"), 1).await;
+    let shown = done(&pool, &["show", &id]).await;
+    let digest = value(&shown, "  digest    ");
+    done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
+
+    done(&pool, &["kinds", "retire", "reader", "--yes"]).await;
+
+    let listed = done(&pool, &["kinds", "list"]).await;
+    assert_eq!(
+        listed,
+        "1 approved, 1 retired\n\n  kind      | lead\n  may       | createSubordinate, \
+         readTask\n\n  kind      | reader\n  may       | readTask\n  RETIRED: nothing is \
+         created under it.\n"
     );
 }
 
@@ -145,7 +206,7 @@ async fn a_held_request_shows_its_kind_and_list_and_approving_it_approves_them(p
     assert!(
         fields.contains(
             "  kind      | reader\n  may       | readTask, writeTask\n  NEW KIND: approving \
-             this request approves it for good.\n"
+             this request approves it.\n"
         ),
         "{out}"
     );
@@ -288,7 +349,7 @@ async fn a_nested_kind_cannot_be_approved(pool: PgPool) {
     let digest = value(&out, "  digest    ");
     done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
     let listed = done(&pool, &["kinds", "list"]).await;
-    assert!(listed.starts_with("1 approved\n"), "{listed}");
+    assert!(listed.starts_with("1 approved, 0 retired\n"), "{listed}");
     assert!(listed.contains("  kind      | shown\n"), "{listed}");
 }
 

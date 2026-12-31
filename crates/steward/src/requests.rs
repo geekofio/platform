@@ -73,6 +73,9 @@ async fn listed(pool: &PgPool, name: &str, hash: Option<&String>) -> Result<Name
         let why = "the registered list is not the one the request was filed with";
         return Ok(Named::Unshown(why.to_owned()));
     }
+    if kinds::retired(pool, name).await? {
+        return Ok(Named::Unshown("the kind is retired".to_owned()));
+    }
     let approved = kinds::approved(pool, name).await?;
     Ok(Named::Listed { kind, approved })
 }
@@ -87,10 +90,7 @@ fn kind_of(out: &mut Report<'_>, named: &Named, limit: Option<usize>) -> bool {
             if *approved {
                 say!(out, "  This kind is approved already.");
             } else {
-                say!(
-                    out,
-                    "  NEW KIND: approving this request approves it for good."
-                );
+                say!(out, "  NEW KIND: approving this request approves it.");
             }
             cut
         }

@@ -120,7 +120,7 @@ const APPROVE_ROOT_KIND: &str = "
     insert into geekofio.agent_kind_approval (kind_id)
     select k.id from geekofio.agent_kind k
      where k.name operator(pg_catalog.=) $1
-    on conflict (kind_id) do nothing
+    on conflict (kind_id, after_stop_id) do nothing
 ";
 
 const PROPOSE: &str = "
@@ -175,7 +175,10 @@ const LINE: &str = "
              where x.kind_id operator(pg_catalog.=) k.id) as kind_actions,
            exists (
                select from geekofio.agent_kind_approval p
-                where p.kind_id operator(pg_catalog.=) l.kind_id) as kind_approved
+                where p.kind_id operator(pg_catalog.=) l.kind_id) as kind_approved,
+           exists (
+               select from geekofio.agent_kind_retirement t
+                where t.kind_id operator(pg_catalog.=) l.kind_id) as kind_retired
       from line l
      cross join clock c
       left join geekofio.agent_kind k on k.id operator(pg_catalog.=) l.kind_id
@@ -195,6 +198,7 @@ struct Row {
     kind: Option<String>,
     kind_actions: Option<Vec<String>>,
     kind_approved: bool,
+    kind_retired: bool,
 }
 
 /// Registers an agent with no parent, and opens its ledger account. The pool must hold the
@@ -352,6 +356,10 @@ async fn read(
             return Err(StoreError::AgentProposed(row.uid));
         }
         let kind = Kind::stored(row.kind, row.kind_actions, &row.uid)?;
+        if row.kind_retired {
+            return Err(StoreError::KindRetired(row.uid));
+        }
+        // An agent that acts has been created, so any approval of its kind stands.
         if !awaited && !row.kind_approved {
             return Err(StoreError::KindUnapproved(row.uid));
         }
@@ -452,6 +460,7 @@ fn refusal(error: sqlx::Error, agent: &EntityUid, sought: &EntityUid) -> StoreEr
         Some("agent_retirement_once") => StoreError::AgentRetired(agent),
         Some("agent_kind_within_parent") => StoreError::KindWider(agent),
         Some("agent_activation_of_an_approved_kind") => StoreError::KindUnapproved(agent),
+        Some("agent_kind_not_retired") => StoreError::KindRetired(agent),
         _ => StoreError::Database(error),
     }
 }

@@ -37,6 +37,8 @@ impl EffectError {
                     | StoreError::AgentNotProposed(_)
                     | StoreError::AgentRetired(_)
                     | StoreError::AgentExpired(_)
+                    | StoreError::KindUnapproved(_)
+                    | StoreError::KindRetired(_)
             ) | Self::Ledger(
                 LedgerError::WouldOverdraw | LedgerError::Inactive | LedgerError::UnknownAccount
             )

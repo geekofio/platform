@@ -1,6 +1,7 @@
 //! Kinds of agent, charter 2.11: a name and the list of actions an agent of that kind may take.
 //!
-//! A kind's list never changes, and a person approves it once.
+//! A kind's list never changes, and a person approves it once, or again after a stop that came
+//! before any agent was created under it.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::agents::Chain;
-use crate::{StoreError, Transaction};
+use crate::{StoreError, Transaction, durable};
 
 /// The context attributes of a create that say which kind it is. The service writes them, the
 /// database approves the kind they name, and the steward is shown its list.
@@ -144,24 +145,73 @@ const FIND: &str = "
      where k.name operator(pg_catalog.=) $1
 ";
 
+// An approval stands when no stop has come since it, or an agent has been created under the
+// kind: a top-level one, or one that was activated.
 const APPROVED: &str = "
     select exists (
         select from geekofio.agent_kind_approval p
           join geekofio.agent_kind k on k.id operator(pg_catalog.=) p.kind_id
+         where k.name operator(pg_catalog.=) $1
+           and (not exists (
+                    select from geekofio.steward_stop s
+                     where s.id operator(pg_catalog.>) p.after_stop_id)
+                or exists (
+                    select from geekofio.agent a
+                     where a.kind_id operator(pg_catalog.=) k.id
+                       and (a.parent_id is null or exists (
+                           select from geekofio.agent_activation v
+                            where v.agent_id operator(pg_catalog.=) a.id)))))
+";
+
+const RETIRED: &str = "
+    select exists (
+        select from geekofio.agent_kind_retirement r
+          join geekofio.agent_kind k on k.id operator(pg_catalog.=) r.kind_id
          where k.name operator(pg_catalog.=) $1)
 ";
 
+// Each kind whose approval stands, and each a person approved and later retired.
 const PUBLIC: &str = "
     select k.name,
            (select pg_catalog.array_agg(a.action)
               from geekofio.agent_kind_action a
-             where a.kind_id operator(pg_catalog.=) k.id)
-      from geekofio.agent_kind_approval p
-      join geekofio.agent_kind k on k.id operator(pg_catalog.=) p.kind_id
+             where a.kind_id operator(pg_catalog.=) k.id),
+           exists (
+               select from geekofio.agent_kind_retirement r
+                where r.kind_id operator(pg_catalog.=) k.id) as retired
+      from geekofio.agent_kind k
+     where exists (
+               select from geekofio.agent_kind_approval p
+                where p.kind_id operator(pg_catalog.=) k.id
+                  and (exists (
+                           select from geekofio.agent_kind_retirement r
+                            where r.kind_id operator(pg_catalog.=) k.id)
+                       or not exists (
+                           select from geekofio.steward_stop s
+                            where s.id operator(pg_catalog.>) p.after_stop_id)
+                       or exists (
+                           select from geekofio.agent a
+                            where a.kind_id operator(pg_catalog.=) k.id
+                              and (a.parent_id is null or exists (
+                                  select from geekofio.agent_activation v
+                                   where v.agent_id operator(pg_catalog.=) a.id)))))
      order by k.name collate pg_catalog.\"C\"
 ";
 
+const RETIRE: &str = "
+    insert into geekofio.agent_kind_retirement (kind_id)
+    select k.id from geekofio.agent_kind k where k.name operator(pg_catalog.=) $1
+";
+
 type Row = (Option<String>, Option<Vec<String>>);
+
+/// A kind on the public list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub kind: Kind,
+    /// Nothing is created under a retired kind.
+    pub retired: bool,
+}
 
 /// Registers `kind`, approved by nobody. A name that is registered with the same list is left as
 /// it is, and with another list is refused. So is an action that is not one of [`ACTIONS`].
@@ -202,7 +252,8 @@ pub async fn find(executor: impl PgExecutor<'_>, name: &str) -> Result<Option<Ki
         .transpose()
 }
 
-/// Whether a person has approved the kind `name`.
+/// Whether a person's approval of the kind `name` stands. A stop ends one that no agent has
+/// been created under. It says nothing of whether the kind is retired.
 pub async fn approved(executor: impl PgExecutor<'_>, name: &str) -> Result<bool, StoreError> {
     Ok(sqlx::query_scalar(APPROVED)
         .bind(name)
@@ -210,13 +261,51 @@ pub async fn approved(executor: impl PgExecutor<'_>, name: &str) -> Result<bool,
         .await?)
 }
 
-/// The approved kinds by name, which is the public list of charter 2.11.
-pub async fn public(pool: &PgPool) -> Result<Vec<Kind>, StoreError> {
-    let rows: Vec<Row> = sqlx::query_as(PUBLIC).fetch_all(pool).await?;
+/// Whether a person has retired the kind `name`.
+pub async fn retired(executor: impl PgExecutor<'_>, name: &str) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(RETIRED)
+        .bind(name)
+        .fetch_one(executor)
+        .await?)
+}
+
+/// Retires the kind `name` for good, which no active agent may have. The pool must hold the
+/// steward's role.
+pub async fn retire(pool: &PgPool, name: &str) -> Result<(), StoreError> {
+    // Any role can take the registry's lock, so the wait for it is bounded.
+    let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
+    let done = sqlx::query(RETIRE)
+        .bind(name)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| {
+            if durable::timed_out(&error) {
+                return StoreError::AgentBusy;
+            }
+            match error.as_database_error().and_then(|e| e.constraint()) {
+                Some("agent_kind_retirement_once") => StoreError::KindAlreadyRetired(name.into()),
+                Some("agent_kind_retirement_of_an_unused_kind") => {
+                    StoreError::KindInUse(name.into())
+                }
+                _ => StoreError::Database(error),
+            }
+        })?;
+    if done.rows_affected() != 1 {
+        return Err(StoreError::KindUnknown(name.into()));
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// The public list of charter 2.11: the approved kinds and the retired ones, by name.
+pub async fn public(pool: &PgPool) -> Result<Vec<Listed>, StoreError> {
+    let rows: Vec<(Option<String>, Option<Vec<String>>, bool)> =
+        sqlx::query_as(PUBLIC).fetch_all(pool).await?;
     rows.into_iter()
-        .map(|(name, actions)| {
+        .map(|(name, actions, retired)| {
             let whose = name.clone().unwrap_or_default();
-            Kind::stored(name, actions, &whose)
+            let kind = Kind::stored(name, actions, &whose)?;
+            Ok(Listed { kind, retired })
         })
         .collect()
 }

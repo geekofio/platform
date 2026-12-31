@@ -59,6 +59,8 @@ const WATCH: &str = "
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_kind_approval
       for each row execute function public.note();
+    create trigger note after insert on geekofio.agent_kind_retirement
+      for each row execute function public.note();
     create trigger note after insert on geekofio.agent_activation
       for each row execute function public.note();
     create trigger note after insert on geekofio.agent_retirement
@@ -89,7 +91,7 @@ const WATCH: &str = "
 
 /// Every write the store makes, and the table each changes. The ledger's agents, `root` and `a`,
 /// are registered already.
-async fn write_everything(pool: &PgPool) -> [&'static str; 43] {
+async fn write_everything(pool: &PgPool) -> [&'static str; 46] {
     let (kept, _) = text::keep(pool, "x").await.unwrap();
     assert!(text::delete(pool, kept).await.unwrap());
     action::begin(pool, Caller::Agent("a"), &Key::new("k").unwrap(), &[0; 32])
@@ -148,7 +150,12 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 43] {
     };
     charter::adopt(pool, &release).await.unwrap();
     run(pool, "reset role").await;
-    // Logs the stop, the resume, the pilot's end and the adoption ahead of its own entry.
+    agents::retire(pool, &uid("lone")).await.unwrap();
+    run(pool, "set role geekofio_steward").await;
+    kinds::retire(pool, "lone").await.unwrap();
+    run(pool, "reset role").await;
+    // Logs the stop, the resume, the pilot's end, the adoption and the retirement ahead of
+    // its own entry.
     append(pool).await;
     let held = reservation::reserve(pool, "a", Token([7; 16]), micros(2))
         .await
@@ -200,6 +207,9 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 43] {
         "steward_resume",
         "pilot_end",
         "charter_in_force",
+        "agent_retirement",
+        "agent_kind_retirement",
+        "audit_entry",
         "audit_entry",
         "audit_entry",
         "audit_entry",

@@ -26,7 +26,8 @@ async fn join(world: &World, parent: &str, name: &str, kind: &Kind) {
     let set = |state: &str| {
         format!(
             "alter table geekofio.agent {state} trigger agent_kind_within_parent;
-             alter table geekofio.agent_activation {state} trigger agent_kind_approved"
+             alter table geekofio.agent_activation {state} trigger agent_kind_approved;
+             alter table geekofio.agent_activation {state} trigger agent_kind_still_approved"
         )
     };
     world.sql(set("disable")).await;

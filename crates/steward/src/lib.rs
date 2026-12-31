@@ -268,6 +268,9 @@ async fn dispatch(
         Command::Kinds {
             command: KindsCommand::List,
         } => kinds::list(pool, out).await,
+        Command::Kinds {
+            command: KindsCommand::Retire { name, yes },
+        } => kinds::retire(pool, &name, yes, out).await,
         Command::Fund(funding) => agents::fund(pool, &funding, out).await,
         Command::Cap {
             command: CapCommand::Show,

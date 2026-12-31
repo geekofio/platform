@@ -84,8 +84,10 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_kind_action_allowed",
         "agent_kind_approval_allowed",
         "agent_kind_approved",
+        "agent_kind_in_use",
         "agent_kind_listed",
         "agent_kind_made",
+        "agent_kind_retirement_allowed",
         "agent_kind_within_parent",
         "agent_ledger_account",
         "agent_open_account",
@@ -125,6 +127,9 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         ("agent_kind_action", "agent_kind_is_final"),
         ("agent_kind_approval", "agent_kind_approval_allowed"),
         ("agent_kind_approval", "agent_kind_is_final"),
+        ("agent_kind_retirement", "agent_kind_is_final"),
+        ("agent_kind_retirement", "agent_kind_retirement_allowed"),
+        ("agent_kind_retirement", "agent_serialise"),
     ]);
     expected.sort_unstable();
     let expected: Vec<_> = expected

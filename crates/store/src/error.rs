@@ -54,6 +54,14 @@ pub enum StoreError {
     KindUnreadable(String),
     #[error("nobody has approved the kind of {0}")]
     KindUnapproved(String),
+    #[error("the kind of {0} is retired")]
+    KindRetired(String),
+    #[error("the kind {0} is already retired")]
+    KindAlreadyRetired(String),
+    #[error("an active agent has the kind {0}")]
+    KindInUse(String),
+    #[error("no kind is registered as {0}")]
+    KindUnknown(String),
     #[error("the steward has never checked in")]
     NoCheckIn,
     #[error("the system is stopped by the steward")]

@@ -15,13 +15,15 @@ use sqlx::PgPool;
 async fn approve_reader_while_filing(world: &World) {
     world
         .sql(
-            "alter table geekofio.agent_kind_approval disable trigger agent_kind_approval_allowed;
-             create function public.meanwhile() returns trigger language plpgsql
+            "create function public.meanwhile() returns trigger language plpgsql
                  security definer as $$
              begin
+                 -- A person makes a top-level agent of the kind, which approves it.
+                 insert into geekofio.agent (uid, expires_at, kind_id)
+                 select 'Geekofio::Agent::\"meanwhile\"', now() + interval '1 day', id
+                   from geekofio.agent_kind where name = 'reader';
                  insert into geekofio.agent_kind_approval (kind_id)
-                 select id from geekofio.agent_kind where name = 'reader'
-                 on conflict (kind_id) do nothing;
+                 select id from geekofio.agent_kind where name = 'reader';
                  return new;
              end $$;
              create trigger meanwhile before insert on geekofio.approval_request

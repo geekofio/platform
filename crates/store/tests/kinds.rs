@@ -228,9 +228,13 @@ async fn making_a_root_approves_its_kind_once(pool: PgPool) {
     assert!(!approved(&books, "nobody").await);
     assert_eq!(count(&books.owner, "agent_kind_approval").await, 3);
     let public = kinds::public(&books.steward).await.unwrap();
+    let listed = |kind| kinds::Listed {
+        kind,
+        retired: false,
+    };
     assert_eq!(
         public,
-        [kind("Zed", &["readTask", "writeTask"]), alpha, reader]
+        [kind("Zed", &["readTask", "writeTask"]), alpha, reader].map(listed)
     );
 }
 
@@ -283,6 +287,7 @@ async fn only_a_proposal_may_be_of_a_kind_nobody_approved(pool: PgPool) {
     );
     // Were it activated all the same, it may not act, nor may anything below it.
     unguard(&books, "agent_activation", "agent_kind_approved").await;
+    unguard(&books, "agent_activation", "agent_kind_still_approved").await;
     agents::activate(&books.gateway, &uid("lead"))
         .await
         .unwrap();

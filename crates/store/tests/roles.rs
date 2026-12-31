@@ -267,6 +267,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "agent_kind.*"),
             grant("geekofio_gateway", "SELECT", "agent_kind_action.*"),
             grant("geekofio_gateway", "SELECT", "agent_kind_approval.*"),
+            grant("geekofio_gateway", "SELECT", "agent_kind_retirement.*"),
             grant("geekofio_gateway", "SELECT", "agent_retirement.*"),
             grant("geekofio_gateway", "SELECT", "approval_decision.*"),
             grant("geekofio_gateway", "SELECT", "approval_request.*"),
@@ -326,6 +327,11 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "INSERT", "agent_kind_action.action"),
             grant("geekofio_steward", "INSERT", "agent_kind_action.kind_id"),
             grant("geekofio_steward", "INSERT", "agent_kind_approval.kind_id"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "agent_kind_retirement.kind_id"
+            ),
             grant("geekofio_steward", "INSERT", "approval_decision.approved"),
             grant("geekofio_steward", "INSERT", "approval_decision.digest"),
             grant("geekofio_steward", "INSERT", "approval_decision.request_id"),
@@ -393,6 +399,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "agent_kind.*"),
             grant("geekofio_steward", "SELECT", "agent_kind_action.*"),
             grant("geekofio_steward", "SELECT", "agent_kind_approval.*"),
+            grant("geekofio_steward", "SELECT", "agent_kind_retirement.*"),
             grant("geekofio_steward", "SELECT", "agent_retirement.*"),
             grant("geekofio_steward", "SELECT", "approval_decision.*"),
             grant("geekofio_steward", "SELECT", "approval_request.*"),

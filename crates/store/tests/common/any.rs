@@ -22,7 +22,7 @@ pub async fn seed(owner: &PgPool) {
          insert into geekofio.agent_kind (name) values ('any');
          insert into geekofio.agent_kind_action (kind_id, action)
          select {ID}, a from pg_catalog.unnest(array['{actions}']) as listed (a);
-         insert into geekofio.agent_kind_approval (kind_id) values ({ID});
+         insert into geekofio.agent_kind_approval (kind_id, after_stop_id) values ({ID}, 0);
          alter table geekofio.agent_kind_approval
              enable always trigger agent_kind_approval_allowed"
     );
