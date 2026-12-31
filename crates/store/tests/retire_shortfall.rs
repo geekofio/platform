@@ -16,7 +16,7 @@ use books::*;
 use common::any::agents;
 use common::backdate;
 use geekofio_store::ledger::{self, LedgerError};
-use geekofio_store::reservation::{self, MIN_CLOSE_AGE, ReservationId};
+use geekofio_store::reservation::{self, Added, MIN_CLOSE_AGE, ReservationId, Settled};
 use money::{reserve, settle};
 use sqlx::PgPool;
 use tree::*;
@@ -75,6 +75,14 @@ async fn retired_over_a_reservation(pool: PgPool) -> (Books, ReservationId) {
     (books, id)
 }
 
+/// Closes a reservation, made old enough first.
+async fn close(books: &Books, id: ReservationId) {
+    backdate(&books.owner, id.0, MIN_CLOSE_AGE * 2).await;
+    reservation::close(&books.steward, id, "the process died")
+        .await
+        .unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_charge_above_its_reservation_is_taken_from_the_survivor(pool: PgPool) {
     let (books, id) = retired_over_a_reservation(pool).await;
@@ -97,10 +105,7 @@ async fn a_charge_above_its_reservation_is_taken_from_the_survivor(pool: PgPool)
 #[sqlx::test(migrations = false)]
 async fn a_late_charge_on_a_closed_reservation_is_taken_from_the_survivor(pool: PgPool) {
     let (books, id) = retired_over_a_reservation(pool).await;
-    backdate(&books.owner, id.0, MIN_CLOSE_AGE * 2).await;
-    reservation::close(&books.steward, id, "the process died")
-        .await
-        .unwrap();
+    close(&books, id).await;
     assert_eq!(balances(&books).await, ([9_000, 0, 0, 0], -10_500));
 
     reservation::record(&books.gateway, id, &money::charge(70))
@@ -118,10 +123,19 @@ async fn a_retired_top_level_agents_charge_is_taken_from_the_funding_source(pool
     agents::retire(&books.steward, &uid("boss")).await.unwrap();
     assert_eq!(balances(&books).await, ([0, 0, 100, 0], -600));
 
-    settle(&books.gateway, id, 150).await.unwrap();
+    let settled = settle(&books.gateway, id, 150).await.unwrap();
 
     assert_eq!(balances(&books).await, ([0, 0, 0, 0], -650));
     assert_eq!(spent(&books).await, 150);
+    // Nobody above is short, and the funding source is not counted.
+    assert_eq!(settled, over_reservation(false));
+    let overrun: i64 = sqlx::query_scalar(
+        "select overrun_micros from geekofio.ledger_account where kind = 'funding'",
+    )
+    .fetch_one(&books.owner)
+    .await
+    .unwrap();
+    assert_eq!(overrun, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -210,4 +224,79 @@ async fn no_role_writes_a_cover_or_names_a_retirement(pool: PgPool) {
         refused(&books.owner, wrong, CHECK_VIOLATION, Some(ROUTE)).await;
     }
     ok(&books.owner, cover).await;
+}
+
+fn over_reservation(over_balance: bool) -> Settled {
+    Settled {
+        over_reservation: true,
+        over_cap: false,
+        over_balance,
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_settlement_of_a_retired_agent_says_whether_the_survivor_is_short(pool: PgPool) {
+    let (books, id) = retired_over_a_reservation(pool).await;
+    let again = reserve(&books.gateway, &text("peer"), 100).await.unwrap();
+    agents::retire(&books.gateway, &uid("peer")).await.unwrap();
+
+    let covered = settle(&books.gateway, id, 150).await.unwrap();
+    assert_eq!(covered, over_reservation(false));
+
+    let short = settle(&books.gateway, again, 20_000).await.unwrap();
+    assert_eq!(short, over_reservation(true));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_late_charge_that_leaves_the_survivor_short_says_so(pool: PgPool) {
+    let (books, id) = retired_over_a_reservation(pool).await;
+    close(&books, id).await;
+    let boss = text("boss");
+    ledger::record_cost(&books.gateway, &boss, micros(8_990), "")
+        .await
+        .unwrap();
+    assert_eq!(free(&books, ["boss"]).await, [10]);
+
+    let (settled, added) = reservation::record(&books.gateway, id, &money::charge(70))
+        .await
+        .unwrap();
+
+    assert_eq!(added, Added::Excess);
+    assert!(settled.over_balance, "{settled:?}");
+    assert_eq!(free(&books, ["boss", "leaf"]).await, [-60, 0]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_survivor_left_short_by_a_cover_is_covered_when_it_is_retired(pool: PgPool) {
+    let books = deep(pool).await;
+    let id = reserve(&books.gateway, &text("leaf"), 100).await.unwrap();
+    agents::retire(&books.gateway, &uid("worker"))
+        .await
+        .unwrap();
+    settle(&books.gateway, id, 7_000).await.unwrap();
+    assert_eq!(balances(&books).await, ([3_000, -1_000, 0, 0], -10_500));
+    let before = movements(&books).await.len();
+
+    agents::retire(&books.gateway, &uid("lead")).await.unwrap();
+
+    assert_eq!(balances(&books).await, ([2_000, 0, 0, 0], -10_500));
+    assert_eq!(
+        movements(&books).await.split_off(before),
+        [made("cover", "boss", "lead", 1_000, "lead")]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_survivor_with_a_reservation_of_its_own_still_covers(pool: PgPool) {
+    let (books, id) = retired_over_a_reservation(pool).await;
+    let own = reserve(&books.gateway, &text("boss"), 8_880).await.unwrap();
+
+    let settled = settle(&books.gateway, id, 150).await.unwrap();
+
+    assert!(settled.over_balance, "{settled:?}");
+    assert_eq!(balances(&books).await.0, [8_850, 0, 0, 0]);
+    assert_eq!(free(&books, ["boss"]).await, [-30]);
+    settle(&books.gateway, own, 8_880).await.unwrap();
+    assert_eq!(balances(&books).await, ([-30, 0, 0, 0], -10_500));
+    assert_eq!(spent(&books).await, 9_030);
 }
