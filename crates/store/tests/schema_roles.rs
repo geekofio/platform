@@ -66,6 +66,35 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
             "create role schema_one nologin; grant geekofio_steward to schema_one".to_owned(),
             Vec::new(),
         ),
+        // A superuser holds every role, and is trusted.
+        (
+            "create role schema_boss nologin superuser".to_owned(),
+            Vec::new(),
+        ),
+        (
+            "create role schema_other nologin;
+             alter role schema_other in database template1 set session_replication_role = replica;
+             alter role schema_other set work_mem = '8MB'"
+                .to_owned(),
+            Vec::new(),
+        ),
+        (
+            "create role schema_other nologin;
+             alter role schema_other set session_replication_role = replica"
+                .to_owned(),
+            vec![
+                "setting | session_replication_role for schema_other in every database | \
+                 unexpected"
+                    .to_owned(),
+            ],
+        ),
+        (
+            "grant set on parameter session_replication_role to public".to_owned(),
+            vec![
+                "grant | SET on parameter session_replication_role to PUBLIC | unexpected"
+                    .to_owned(),
+            ],
+        ),
         (
             "alter role geekofio_gateway set work_mem = '8MB'".to_owned(),
             vec![
@@ -84,4 +113,35 @@ async fn a_role_that_can_do_more_is_found(pool: PgPool) {
     for (change, expected) in cases {
         assert_eq!(found_after(&pool, &change).await, expected, "{change}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_migrator_that_is_not_a_superuser_may_hold_both_roles(pool: PgPool) {
+    migrate(&pool).await;
+    let found = found_after(
+        &pool,
+        "create role schema_migrator nologin;
+         grant geekofio_gateway, geekofio_steward to schema_migrator;
+         alter table geekofio_migrations._sqlx_migrations owner to schema_migrator",
+    )
+    .await;
+    assert!(
+        found.iter().all(|line| !line.starts_with("shared login")),
+        "{found:?}"
+    );
+    assert!(found.contains(&"schema | geekofio | owner (migrator) -> postgres".to_owned()));
+}
+
+/// Handing the record to one of the three does not make it the migrator.
+#[sqlx::test(migrations = false)]
+async fn the_record_handed_to_the_gateway_is_named(pool: PgPool) {
+    migrate(&pool).await;
+    let found = found_after(
+        &pool,
+        "alter table geekofio_migrations._sqlx_migrations owner to geekofio_gateway",
+    )
+    .await;
+    let named = "table | geekofio_migrations._sqlx_migrations | owner (migrator) -> \
+                 geekofio_gateway";
+    assert!(found.contains(&named.to_owned()), "{found:?}");
 }

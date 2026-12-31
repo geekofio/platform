@@ -412,6 +412,28 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_cannot_run_says_why() {
+        let lost = Failure::from(SchemaError::Database(sqlx::Error::PoolTimedOut)).report();
+        assert_eq!(lost.0, crate::UNTRUSTED);
+        assert!(
+            lost.1.starts_with("the database could not be reached"),
+            "{}",
+            lost.1
+        );
+        let other = Failure::from(SchemaError::Version {
+            expected: 19,
+            live: 18,
+        })
+        .report();
+        assert_eq!(other.0, crate::UNTRUSTED);
+        assert!(
+            other.1.contains("the server is PostgreSQL 18"),
+            "{}",
+            other.1
+        );
+    }
+
+    #[test]
     fn a_name_from_the_database_cannot_draw_on_the_screen() {
         let words = of("table", "geekofio.\u{1b}[2J\n", Change::Unexpected);
         assert_eq!(

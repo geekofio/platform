@@ -1,6 +1,10 @@
 //! Each query returns `kind, object, property, value`. `$1` is the role that ran the migrations,
 //! written `(migrator)` so that its name, which each deployment picks, is not compared.
 
+mod look_alikes;
+
+use look_alikes::LOOK_ALIKES;
+
 /// The owner of the migration record, unless that is one of the three roles.
 pub(super) const MIGRATOR: &str = "
     select c.relowner
@@ -310,13 +314,14 @@ const GRANTS: &str = "
           from this t
           join pg_catalog.pg_database d on d.oid operator(pg_catalog.=) t.oid
          union all
-        select pg_catalog.concat('parameter ', p.parname), p.paracl, 0::pg_catalog.oid, true
+        -- A parameter has no owner, and OID 0 is PUBLIC.
+        select pg_catalog.concat('parameter ', p.parname), p.paracl, null::pg_catalog.oid, true
           from pg_catalog.pg_parameter_acl p
     ), granted (target, privilege, grantee, grantable) as (
         select h.target, x.privilege_type, x.grantee, x.is_grantable
           from held h
          cross join lateral pg_catalog.aclexplode(h.acl) x
-         where x.grantee operator(pg_catalog.<>) h.owner
+         where (h.owner is null or x.grantee operator(pg_catalog.<>) h.owner)
            and (not h.only_ours
                 or x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
                    and h.target operator(pg_catalog.<>) 'this database'
@@ -443,77 +448,6 @@ const EVENT_TRIGGERS: &str = "
               'on ', e.evtevent, ' runs ', e.evtfoid::pg_catalog.regprocedure,
               ' for ', pg_catalog.array_to_string(e.evttags, ', ')))
      ) v (property, value)
-";
-
-// Casts belong to no schema, and only a superuser can add to `pg_catalog`. OIDs from 16384 up
-// are made after the cluster was.
-const LOOK_ALIKES: &str = "
-    , outsiders (kind, object) as (
-        select 'function', pg_catalog.concat(
-                   e.name, '.', pg_catalog.quote_ident(p.proname::pg_catalog.text),
-                   '(', pg_catalog.pg_get_function_identity_arguments(p.oid), ')')
-          from elsewhere e
-          join pg_catalog.pg_proc p on p.pronamespace operator(pg_catalog.=) e.oid
-         where exists (
-                   select from functions f
-                     join pg_catalog.pg_proc q on q.oid operator(pg_catalog.=) f.oid
-                    where q.proname operator(pg_catalog.=) p.proname)
-         union all
-        select 'relation', pg_catalog.concat(
-                   e.name, '.', pg_catalog.quote_ident(c.relname::pg_catalog.text))
-          from elsewhere e
-          join pg_catalog.pg_class c on c.relnamespace operator(pg_catalog.=) e.oid
-         where c.relkind operator(pg_catalog.<>) all (array['i', 'I']::pg_catalog.\"char\"[])
-           and exists (
-                   select from relations r
-                     join pg_catalog.pg_class d on d.oid operator(pg_catalog.=) r.oid
-                    where d.relname operator(pg_catalog.=) c.relname)
-         union all
-        select 'type', pg_catalog.concat(
-                   e.name, '.', pg_catalog.quote_ident(y.typname::pg_catalog.text))
-          from elsewhere e
-          join pg_catalog.pg_type y on y.typnamespace operator(pg_catalog.=) e.oid
-         where y.typrelid operator(pg_catalog.=) 0::pg_catalog.oid
-           and y.typelem operator(pg_catalog.=) 0::pg_catalog.oid
-           and exists (
-                   select from relations r
-                     join pg_catalog.pg_class d on d.oid operator(pg_catalog.=) r.oid
-                    where d.relname operator(pg_catalog.=) y.typname)
-         union all
-        select 'operator', x.identity
-          from elsewhere e
-          join pg_catalog.pg_operator p on p.oprnamespace operator(pg_catalog.=) e.oid
-         cross join lateral pg_catalog.pg_identify_object(
-                   'pg_catalog.pg_operator'::pg_catalog.regclass, p.oid, 0) x
-         union all
-        select 'cast', x.identity
-          from pg_catalog.pg_cast c
-         cross join lateral pg_catalog.pg_identify_object(
-                   'pg_catalog.pg_cast'::pg_catalog.regclass, c.oid, 0) x
-         where c.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-         union all
-        select x.type, x.identity
-          from (
-              select 'pg_catalog.pg_proc'::pg_catalog.regclass as class, oid,
-                     pronamespace as space
-                from pg_catalog.pg_proc
-               union all
-              select 'pg_catalog.pg_operator'::pg_catalog.regclass, oid, oprnamespace
-                from pg_catalog.pg_operator
-               union all
-              select 'pg_catalog.pg_class'::pg_catalog.regclass, oid, relnamespace
-                from pg_catalog.pg_class
-               union all
-              select 'pg_catalog.pg_type'::pg_catalog.regclass, oid, typnamespace
-                from pg_catalog.pg_type
-          ) made
-         cross join lateral pg_catalog.pg_identify_object(made.class, made.oid, 0) x
-         where made.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-           and made.space operator(pg_catalog.=)
-                   'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
-    )
-    select 'look-alike', pg_catalog.concat(o.kind, ' ', o.object), 'exists', 'yes'
-      from outsiders o
 ";
 
 pub(super) const ALL: [&str; 21] = [
