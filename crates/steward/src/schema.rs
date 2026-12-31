@@ -147,7 +147,7 @@ fn sentence(difference: &Difference) -> String {
             named(object)
         )),
         ("outside aggregate", Change::Unexpected) => Some(format!(
-            "aggregate {} runs one of this release's security definer functions",
+            "aggregate {} runs one of this release's functions",
             quoted(object)
         )),
         ("outside schema", Change::Unexpected) => {
@@ -392,7 +392,7 @@ mod tests {
                 "outside aggregate",
                 "public.r(text)",
                 Change::Unexpected,
-                "aggregate `public.r(text)` runs one of this release's security definer functions",
+                "aggregate `public.r(text)` runs one of this release's functions",
             ),
             (
                 "outside schema",

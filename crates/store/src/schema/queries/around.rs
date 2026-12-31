@@ -1,8 +1,8 @@
 //! What reaches this release's tables from outside its schemas, with its owner's rights.
 
 // A view or a rule records what it reads and writes. A function body records nothing, so every
-// security definer function the three roles can run is listed. Firing a trigger and running an
-// aggregate check EXECUTE on neither's function.
+// security definer function the three roles can run is listed. A trigger, an aggregate and a
+// range's `subtype_diff` run their function without checking EXECUTE.
 pub(super) const WAYS_AROUND: &str = "
     , reaching (oid) as (
         select d.objid
@@ -52,7 +52,10 @@ pub(super) const WAYS_AROUND: &str = "
                 select from pg_catalog.pg_trigger g
                  where g.tgfoid operator(pg_catalog.=) p.oid)
             or exists (
-                select from aggregated a where a.part operator(pg_catalog.=) p.oid))
+                select from aggregated a where a.part operator(pg_catalog.=) p.oid)
+            or exists (
+                select from pg_catalog.pg_range g
+                 where g.rngsubdiff::pg_catalog.oid operator(pg_catalog.=) p.oid))
      union all
     -- A trigger anywhere else that runs one of ours writes where ours would, unchecked.
     select 'outside trigger',
@@ -77,8 +80,7 @@ pub(super) const WAYS_AROUND: &str = "
      where exists (
                select from aggregated a
                  join functions f on f.oid operator(pg_catalog.=) a.part
-                 join pg_catalog.pg_proc q on q.oid operator(pg_catalog.=) f.oid
-                where a.aggregate operator(pg_catalog.=) p.oid and q.prosecdef)
+                where a.aggregate operator(pg_catalog.=) p.oid)
      union all
     select 'outside schema', pg_catalog.concat(e.name, ' owned by ', t.name), 'exists', 'yes'
       from elsewhere e

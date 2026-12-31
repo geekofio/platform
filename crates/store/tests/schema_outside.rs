@@ -135,6 +135,27 @@ case!(
        (sfunc = public.keep, stype = text, finalfunc = geekofio.ledger_hold_return)",
     ["outside aggregate | public.r(text) | unexpected"]
 );
+// The release ships no invoker function an aggregate can call, so one is made so.
+case!(
+    an_aggregate_over_one_of_our_invoker_functions,
+    "alter function geekofio.ledger_hold_return(text) security invoker;
+     create function public.keep(text, text) returns text language sql as 'select $2';
+     create aggregate public.r(text)
+       (sfunc = public.keep, stype = text, finalfunc = geekofio.ledger_hold_return)",
+    [
+        "function | geekofio.ledger_hold_return(child text) | security definer -> invoker",
+        "outside aggregate | public.r(text) | unexpected",
+    ]
+);
+// Building an index over ranges runs this without asking who may.
+case!(
+    a_function_elsewhere_that_a_range_measures_with,
+    "create function public.w(int, int) returns float8 language sql immutable security definer
+       as 'select 0::float8';
+     create type public.r as range (subtype = int, subtype_diff = public.w);
+     revoke all on function public.w(int, int) from public",
+    ["outside function | public.w(integer, integer) | unexpected"]
+);
 case!(
     a_schema_that_one_of_the_three_owns,
     "create schema x authorization geekofio_gateway",
