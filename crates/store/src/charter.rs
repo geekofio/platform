@@ -29,6 +29,13 @@ pub enum InForce {
     },
 }
 
+/// The latest record and the database user whose session made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub release: Release,
+    pub by: String,
+}
+
 /// Why a release was not recorded. Only `Unknown` can have recorded it all the same.
 #[derive(Debug, thiserror::Error)]
 pub enum AdoptError {
@@ -56,8 +63,12 @@ const LATEST: &str = "
      limit 1
 ";
 
-const RECORDED_BY: &str = "
-    select recorded_by from geekofio.charter_in_force order by id desc limit 1
+// One statement, so that the recorder is the one of the release beside it.
+const RECORD: &str = "
+    select charter_version, charter_commit, policies_sha256, recorded_by
+      from geekofio.charter_in_force
+     order by id desc
+     limit 1
 ";
 
 /// Whether `version` is a release tag, `vMAJOR.MINOR.PATCH`.
@@ -109,10 +120,24 @@ pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
     })
 }
 
-/// The database user whose session made the latest record. The steward and the auditor may
-/// read it, and it is an error when there is no record.
-pub async fn recorded_by(pool: &PgPool) -> Result<String, StoreError> {
-    Ok(sqlx::query_scalar(RECORDED_BY).fetch_one(pool).await?)
+/// The latest record with its recorder, which only the steward and the auditor may read.
+pub async fn record(pool: &PgPool) -> Result<Option<Record>, StoreError> {
+    type Row = (
+        Option<String>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<String>,
+    );
+    let row = sqlx::query_as::<_, Row>(RECORD)
+        .fetch_optional(pool)
+        .await?;
+    row.map(|(version, commit, policies, by)| {
+        Ok(Record {
+            release: read(version, commit, policies)?,
+            by: by.ok_or(StoreError::CharterRecord)?,
+        })
+    })
+    .transpose()
 }
 
 /// A row's columns as a release, or nothing if any of them is not what the schema holds it to.

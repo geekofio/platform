@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use geekofio_gateway::PolicyFiles;
-use geekofio_store::charter::{self, InForce};
+use geekofio_store::charter::{self, Record};
 use geekofio_store::text::hex;
 use sqlx::PgPool;
 
@@ -30,20 +30,14 @@ fn compared(out: &mut Report<'_>, policies: &[u8; 32]) {
 }
 
 pub(crate) async fn status(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
-    let InForce::Recorded {
-        version,
-        commit,
-        policies,
-    } = charter::in_force(pool).await?
-    else {
+    let Some(Record { release: found, by }) = charter::record(pool).await? else {
         say!(out, "no charter version is recorded as in force");
         return Ok(());
     };
-    let by = charter::recorded_by(pool).await?;
-    say!(out, "charter in force: {version}");
-    release(out, &commit, &policies);
+    say!(out, "charter in force: {}", found.version);
+    release(out, &found.commit, &found.policies);
     say!(out, "  recorded by {}", escape(&by));
-    compared(out, &policies);
+    compared(out, &found.policies);
     Ok(())
 }
 

@@ -366,7 +366,7 @@ async fn use_charter(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     charter::adopt(steward, &release).await.unwrap();
     let read = charter::in_force(gateway).await.unwrap();
     assert!(matches!(read, InForce::Recorded { .. }), "{read:?}");
-    charter::recorded_by(steward).await.unwrap();
+    assert!(charter::record(steward).await.unwrap().is_some());
     let before = assert_sound(auditor).await.count;
     append(gateway).await;
     append(gateway).await;

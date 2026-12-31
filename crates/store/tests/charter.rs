@@ -11,7 +11,7 @@ use std::time::Duration;
 use adoption::{BROKEN, BY_HAND, COMMIT, POLICIES, broken_row, by_hand, release};
 use common::{code, run, session};
 use geekofio_store::StoreError;
-use geekofio_store::charter::{self, AdoptError, InForce};
+use geekofio_store::charter::{self, AdoptError, InForce, Record};
 use record::{PERMISSION_DENIED, constraint, raw, roles};
 use sqlx::PgPool;
 
@@ -49,11 +49,13 @@ async fn with_no_record_none_is_in_force(pool: PgPool) {
     for session in [&roles.owner, &roles.gateway, &roles.steward, &auditor] {
         assert_eq!(charter::in_force(session).await.unwrap(), InForce::None);
     }
-    let by = charter::recorded_by(&roles.steward).await;
-    assert!(
-        matches!(by, Err(StoreError::Database(sqlx::Error::RowNotFound))),
-        "{by:?}"
-    );
+    for session in [&roles.steward, &auditor] {
+        assert_eq!(charter::record(session).await.unwrap(), None);
+    }
+}
+
+async fn recorder(pool: &PgPool) -> String {
+    charter::record(pool).await.unwrap().unwrap().by
 }
 
 #[sqlx::test(migrations = false)]
@@ -72,15 +74,20 @@ async fn the_record_reads_back_and_says_who_made_it(pool: PgPool) {
         .await
         .unwrap();
     let expected = InForce::Recorded {
-        version: given.version,
+        version: given.version.clone(),
         commit: given.commit,
         policies: given.policies,
     };
     for session in [&roles.gateway, &roles.steward, &auditor] {
         assert_eq!(charter::in_force(session).await.unwrap(), expected);
     }
+    let expected = Record {
+        release: given,
+        by: login,
+    };
     for session in [&roles.steward, &auditor] {
-        assert_eq!(charter::recorded_by(session).await.unwrap(), login);
+        let read = charter::record(session).await.unwrap();
+        assert_eq!(read.as_ref(), Some(&expected));
     }
 }
 
@@ -95,7 +102,7 @@ async fn a_second_adoption_is_added_and_is_the_one_in_force(pool: PgPool) {
              enable always trigger charter_in_force_allowed",
     )
     .await;
-    assert_eq!(charter::recorded_by(&roles.steward).await.unwrap(), "x");
+    assert_eq!(recorder(&roles.steward).await, "x");
 
     // An older release is in force once it is the latest recorded.
     charter::adopt(&roles.steward, &release("v1.0.0"))
@@ -106,7 +113,9 @@ async fn a_second_adoption_is_added_and_is_the_one_in_force(pool: PgPool) {
         charter::in_force(&roles.gateway).await.unwrap(),
         recorded("v1.0.0")
     );
-    assert_ne!(charter::recorded_by(&roles.steward).await.unwrap(), "x");
+    let latest = charter::record(&roles.steward).await.unwrap().unwrap();
+    assert_eq!(latest.release, release("v1.0.0"));
+    assert_ne!(latest.by, "x");
     assert_eq!(rows(&roles.owner).await, 2);
 }
 
@@ -124,11 +133,11 @@ async fn the_gateway_reads_what_is_in_force_and_not_who_recorded_it(pool: PgPool
     )
     .await
     .unwrap();
-    let by = charter::recorded_by(&roles.gateway).await;
+    let read = charter::record(&roles.gateway).await;
     assert!(
-        matches!(&by, Err(StoreError::Database(e))
+        matches!(&read, Err(StoreError::Database(e))
             if code(e).as_deref() == Some(PERMISSION_DENIED)),
-        "{by:?}"
+        "{read:?}"
     );
     for column in ["recorded_by", "*"] {
         let sql = format!("select {column} from geekofio.charter_in_force");
@@ -421,6 +430,27 @@ async fn not_in_force(pool: PgPool, [breaking, version, commit, policies]: [&str
     broken_row(&pool, breaking, version, commit, policies).await;
 
     let read = charter::in_force(&pool).await;
+
+    assert!(matches!(read, Err(StoreError::CharterRecord)), "{read:?}");
+    let read = charter::record(&pool).await;
+    assert!(matches!(read, Err(StoreError::CharterRecord)), "{read:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_no_recorder_is_not_a_record(pool: PgPool) {
+    let roles = roles(pool).await;
+    run(
+        &roles.owner,
+        "alter table geekofio.charter_in_force alter column recorded_by drop not null;
+         alter table geekofio.charter_in_force disable trigger charter_in_force_allowed",
+    )
+    .await;
+    let sql = insert()
+        .replace("(charter_version", "(recorded_at, charter_version")
+        .replace("('v1.2.3'", "(now(), 'v1.2.3'");
+    raw(&roles.owner, &sql).await.unwrap();
+
+    let read = charter::record(&roles.steward).await;
 
     assert!(matches!(read, Err(StoreError::CharterRecord)), "{read:?}");
 }

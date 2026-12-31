@@ -85,7 +85,7 @@ async fn a_release_is_recorded_shown_and_logged(pool: PgPool) {
         (version.as_str(), hex(&stored), hash),
         (VERSION, commit, policies)
     );
-    let by = charter::recorded_by(&pool).await.unwrap();
+    let by = charter::record(&pool).await.unwrap().unwrap().by;
     assert_eq!(
         done(&pool, &["charter", "status"]).await,
         format!("charter in force: {VERSION}\n{shown}  recorded by {by}\n{SAME}")
