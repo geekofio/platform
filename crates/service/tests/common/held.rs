@@ -107,3 +107,28 @@ pub async fn claim_around(
     });
     outcome.unwrap()
 }
+
+/// Moves the agent's expiry close, which only the tables' owner can do.
+pub async fn expires_in(world: &World, name: &str, seconds: u32) {
+    world
+        .sql(format!(
+            "alter table geekofio.agent disable trigger agent_is_final;
+             update geekofio.agent
+                set expires_at = clock_timestamp() + interval '{seconds} seconds'
+              where uid = '{}';
+             alter table geekofio.agent enable always trigger agent_is_final",
+            text(name)
+        ))
+        .await;
+}
+
+/// Returns once the database's clock is past the agent's expiry.
+pub async fn until_expired(world: &World, name: &str) {
+    let past = format!(
+        "geekofio.agent where uid = '{}' and expires_at < clock_timestamp()",
+        text(name)
+    );
+    while world.count(&past).await == 0 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

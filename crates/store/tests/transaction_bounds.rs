@@ -45,6 +45,25 @@ async fn a_transaction_has_its_bounds(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_filing_waits_longer_for_a_lock_and_has_no_bound_on_the_whole(pool: PgPool) {
+    let books = funded(pool).await;
+    let mut open = approval::filing(&books.gateway).await.unwrap();
+
+    let bounds: (String, String, String, String) = sqlx::query_as(
+        "select current_setting('lock_timeout'),
+                current_setting('idle_in_transaction_session_timeout'),
+                current_setting('transaction_timeout'),
+                current_setting('transaction_isolation')",
+    )
+    .fetch_one(&mut *open)
+    .await
+    .unwrap();
+
+    let wanted = ["15s", "3s", "0", "read committed"].map(str::to_owned);
+    assert_eq!(bounds, wanted.into());
+}
+
+#[sqlx::test(migrations = false)]
 async fn an_append_behind_another_gives_up(pool: PgPool) {
     let books = funded(pool).await;
     let other = session(&books.owner, AS_GATEWAY).await;

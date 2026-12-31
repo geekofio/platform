@@ -90,31 +90,6 @@ async fn an_agent_retired_while_the_log_is_held_stops_the_permit(pool: PgPool) {
     world.finish().await;
 }
 
-/// Moves the agent's expiry close, which only the tables' owner can do.
-async fn expires_in(world: &World, name: &str, seconds: u32) {
-    world
-        .sql(format!(
-            "alter table geekofio.agent disable trigger agent_is_final;
-             update geekofio.agent
-                set expires_at = clock_timestamp() + interval '{seconds} seconds'
-              where uid = '{}';
-             alter table geekofio.agent enable always trigger agent_is_final",
-            text(name)
-        ))
-        .await;
-}
-
-/// Returns once the database's clock is past the agent's expiry.
-async fn until_expired(world: &World, name: &str) {
-    let past = format!(
-        "geekofio.agent where uid = '{}' and expires_at < clock_timestamp()",
-        text(name)
-    );
-    while world.count(&past).await == 0 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 #[sqlx::test(migrations = false)]
 async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: PgPool) {
     let world = World::new(pool).await;
@@ -267,12 +242,78 @@ async fn an_agent_retired_while_a_request_is_filed_files_nothing(pool: PgPool) {
     world.finish().await;
 }
 
+/// Holds the request's insert and then the charter read after it, so that `name` expires
+/// between the last look's reads of the agents and of the lease.
+async fn expires_between_the_reads(world: &World, agent: &str, call: Call, name: &str) -> Outcome {
+    let requests = world.hold_table("approval_request", "exclusive").await;
+    let agent = uid(agent);
+    let (outcome, ()) = tokio::join!(world.gateway.call(&agent, call), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        let record = world
+            .hold_table("charter_in_force", "access exclusive")
+            .await;
+        requests.commit().await.unwrap();
+        world.until_waiting(1, "geekofio.charter_in_force").await;
+        until_expired(world, name).await;
+        record.commit().await.unwrap();
+    });
+    outcome.unwrap()
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_request_that_waits_eight_seconds_for_a_lock_is_still_filed(pool: PgPool) {
+async fn an_agent_that_expires_while_a_request_is_filed_files_nothing(pool: PgPool) {
     let world = World::new(pool).await;
-    let wait = tokio::time::sleep(Duration::from_secs(8));
-    held(filing_around(&world, "lead", publish(), wait).await);
-    world.tally(1).await;
+    expires_in(&world, "worker", 4).await;
+    let outcome = expires_between_the_reads(&world, "worker", publish(), "worker").await;
+    let expired = overtaken("an agent the call depends on has expired");
+    assert_eq!(denied(outcome), expired);
+    assert_nothing_filed(&world).await;
+    world.finish().await;
+}
+
+/// Its own read found it unexpired, so only the bound it sets can refuse.
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_that_expires_while_its_request_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let brief = Call::CreateSubordinate {
+        agent: "new".to_owned(),
+        expires_at: SystemTime::now() + Duration::from_secs(4),
+        budget_micros: THRESHOLD + 1,
+    };
+    let outcome = expires_between_the_reads(&world, "lead", brief, "new").await;
+    let expired = overtaken("an agent the call depends on has expired");
+    assert_eq!(denied(outcome), expired);
+    assert_nothing_filed(&world).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_is_filed_with_the_approval_queues_patience(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql(
+            "create table public.seen (lock_wait text, idle text, whole text);
+             create function public.note() returns trigger language plpgsql
+                 security definer as $$
+                 begin
+                     insert into public.seen values (
+                         current_setting('lock_timeout'),
+                         current_setting('idle_in_transaction_session_timeout'),
+                         current_setting('transaction_timeout'));
+                     return new;
+                 end $$;
+             create trigger note before insert on geekofio.approval_request
+                 for each row execute function public.note()",
+        )
+        .await;
+
+    held(world.call("lead", publish()).await);
+
+    let seen: (String, String, String) = sqlx::query_as("select * from public.seen")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap();
+    assert_eq!(seen, ("15s".into(), "3s".into(), "0".into()));
     world.finish().await;
 }
 

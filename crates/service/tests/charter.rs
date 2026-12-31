@@ -550,12 +550,12 @@ async fn a_subordinate_that_expires_before_its_create_commits_is_not_made(pool: 
         .await;
     let brief = Call::CreateSubordinate {
         agent: "new".to_owned(),
-        expires_at: SystemTime::now() + Duration::from_secs(4),
+        expires_at: SystemTime::now() + Duration::from_secs(3),
         budget_micros: 1,
     };
     let (acted, ()) = tokio::join!(act(&world, "lead", "new", brief), async {
         world.until_waiting(1, "geekofio.action_end").await;
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        until_expired(&world, "new").await;
         pause.commit().await.unwrap();
     });
 
@@ -622,6 +622,32 @@ async fn a_permit_is_not_good_to_a_gateway_with_other_policy_files(pool: PgPool)
     assert!(!permit.good_at(&other).await, "not the recorded files");
     assert!(permit.good_at(&world.gateway).await);
     world.finish().await;
+}
+
+/// The new subordinate is one of the agents the look before a filing reads.
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_retired_before_its_create_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql(
+            "create function public.pause() returns trigger language plpgsql
+                 security definer as $$
+                 begin perform pg_advisory_xact_lock(42); return new; end $$;
+             create trigger pause before insert on geekofio.action_held
+                 for each row execute function public.pause()",
+        )
+        .await;
+    let pause = world
+        .hold("select pg_advisory_xact_lock(42)".to_owned())
+        .await;
+    let (acted, ()) = tokio::join!(act(&world, "lead", "new", create("new", BIG)), async {
+        world.until_waiting(1, "geekofio.action_held").await;
+        retire_now(&world, "new").await;
+        pause.commit().await.unwrap();
+    });
+
+    assert_eq!(refusal(acted), ReasonCode::Overtaken, "not held");
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
 }
 
 #[sqlx::test(migrations = false)]

@@ -18,6 +18,13 @@ async fn halt(world: &World) {
     stop::stop(&world.steward, None).await.unwrap();
 }
 
+/// A stop that is over, under a lease renewed since.
+async fn halt_and_resume(world: &World) {
+    halt(world).await;
+    resume(world).await;
+    lease::check_in(&world.steward, DAY).await.unwrap();
+}
+
 async fn resume(world: &World) {
     let stopped = stop::latest(&world.steward).await.unwrap().unwrap();
     stop::resume(&world.steward, stopped.id, "drill over")
@@ -337,7 +344,7 @@ async fn a_stop_while_a_held_call_is_logged_files_nothing(pool: PgPool) {
 
 /// Asks whether a fresh permit is good, with the charter read held back while `change` lands.
 async fn good_around(world: &World, change: impl Future<Output = ()>) -> bool {
-    let permit = permitted(world.call("lead", read_task()).await);
+    let permit = permitted(world.gateway.call(&uid("lead"), read_task()).await.unwrap());
     assert!(permit.good_at(&world.gateway).await);
     let table = world
         .hold_table("charter_in_force", "access exclusive")
@@ -355,10 +362,29 @@ async fn a_stop_while_a_permit_is_checked_voids_it(pool: PgPool) {
     let world = World::new(pool).await;
     assert!(good_around(&world, async {}).await);
     assert!(!good_around(&world, halt(&world)).await);
+    resume(&world).await;
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    // Over by the time the lease is read, and the permit is dead all the same.
+    assert!(!good_around(&world, halt_and_resume(&world)).await);
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_lapse_while_a_permit_is_checked_voids_it(pool: PgPool) {
     let world = World::new(pool).await;
     assert!(!good_around(&world, stop(&world)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_resumed_while_a_request_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let table = world.hold_table("approval_request", "exclusive").await;
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, publish()), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        halt_and_resume(&world).await;
+        table.commit().await.unwrap();
+    });
+
+    assert_eq!(denied(outcome.unwrap()), stopped_midway());
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
 }
