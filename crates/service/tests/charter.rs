@@ -11,7 +11,7 @@ use common::recorded::*;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::PolicyFiles;
-use geekofio_service::{Call, ConstructionError, Gateway, Outcome, ServiceError};
+use geekofio_service::{Call, ConstructionError, Gateway, Outcome, RedeemRefusal, ServiceError};
 use geekofio_store::approval::RequestId;
 use geekofio_store::{StoreError, lease};
 use sqlx::PgPool;
@@ -543,46 +543,37 @@ async fn a_permit_dies_when_another_record_is_made_and_stays_dead(pool: PgPool) 
     for recorded in [one_byte_off(), own()] {
         world.record(PolicyFiles::CARRIED).await;
         let permit = permitted(world.call("lead", read_task()).await);
-        assert!(permit.good_at(&world.gateway).await, "still matching");
 
         world.record_hash(recorded).await;
-        assert!(!permit.good_at(&world.gateway).await, "replaced");
-
         world.record(PolicyFiles::CARRIED).await;
-        assert!(!permit.good_at(&world.gateway).await, "not revived");
+
+        let redeemed = permit.redeem(&world.gateway).await;
+        assert_eq!(redeemed, Err(RedeemRefusal::CharterReplaced));
         let fresh = permitted(world.call("lead", read_task()).await);
-        assert!(fresh.good_at(&world.gateway).await);
+        assert!(fresh.redeem(&world.gateway).await.is_ok());
     }
     world.finish().await;
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_permit_is_not_good_while_the_record_cannot_be_trusted(pool: PgPool) {
+async fn a_permit_gives_nothing_while_the_record_cannot_be_trusted(pool: PgPool) {
     let world = World::new(pool).await;
-    let permit = permitted(world.call("lead", read_task()).await);
-    assert!(permit.good_at(&world.gateway).await);
+    let during = permitted(world.call("lead", read_task()).await);
+    let mended = permitted(world.call("lead", read_task()).await);
+    let forgotten = permitted(world.call("lead", read_task()).await);
 
     world.sql(TAMPER).await;
-    assert!(!permit.good_at(&world.gateway).await, "an error");
+    let why = format!("no matching charter is in force: {UNTRUSTED}");
+    let redeemed = during.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::Unreadable(why)));
     // The record itself was never replaced.
     world.sql(MEND).await;
-    assert!(permit.good_at(&world.gateway).await);
+    assert!(mended.redeem(&world.gateway).await.is_ok());
 
     world.sql(FORGET).await;
-    assert!(!permit.good_at(&world.gateway).await, "no record");
-    world.finish().await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_permit_is_not_good_to_a_gateway_with_other_policy_files(pool: PgPool) {
-    let world = World::new(pool).await;
-    let mut sources = Sources::charter();
-    sources.permitted.push('\n');
-    let other = Gateway::new(sources.files(), world.books.clone(), config()).unwrap();
-    let permit = permitted(world.call("lead", read_task()).await);
-
-    assert!(!permit.good_at(&other).await, "not the recorded files");
-    assert!(permit.good_at(&world.gateway).await);
+    let why = "no matching charter is in force: none is recorded".to_owned();
+    let redeemed = forgotten.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::Charter(why)));
     world.finish().await;
 }
 

@@ -4,8 +4,8 @@
 //! caller's key. It carries out the three subordinate actions.
 //!
 //! The caller vouches for who the acting agent is. [`Gateway::call`] and [`Gateway::claim`]
-//! permit and carry nothing out. Code of theirs that does must take a [`Permit`] by value,
-//! and only they make one.
+//! permit and carry nothing out. Code of theirs that does must get the call from
+//! [`Permit::redeem`], and only they make a [`Permit`].
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -45,4 +45,4 @@ pub use error::ServiceError;
 pub use gateway::{Config, Gateway};
 pub use geekofio_store::action::Key;
 pub use geekofio_store::kinds::Kind;
-pub use outcome::{ApprovalRefusal, Outcome, Permit, Refusal};
+pub use outcome::{ApprovalRefusal, Outcome, Permit, RedeemRefusal, Refusal};

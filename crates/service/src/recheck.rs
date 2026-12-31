@@ -15,7 +15,7 @@ use sqlx::PgConnection;
 
 use crate::charter::Policies;
 use crate::logged::Logged;
-use crate::{Call, Gateway, ServiceError};
+use crate::{Call, Gateway, RedeemRefusal, ServiceError};
 
 /// How the subordinate a call is about has to stand, besides the acting agent's chain.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +42,8 @@ pub(crate) struct Holds {
     pub(crate) until: SystemTime,
     pub(crate) stop: Option<StopId>,
     pub(crate) record: RecordId,
+    /// The database's clock at the lease's read.
+    pub(crate) now: SystemTime,
 }
 
 impl Gateway {
@@ -64,12 +66,12 @@ impl Gateway {
                 let stop = logged.stop();
                 current(&mut connection, &self.policies, agent, subordinate, stop).await
             }
-            Err(error) => Err(StoreError::from(error).to_string()),
+            Err(error) => Err(RedeemRefusal::unreadable(error.into())),
         };
         match current {
             Ok(holds) => Ok(Ok(holds)),
-            Err(message) => self
-                .overtaken(logged, claim, allowed, doomed, message)
+            Err(why) => self
+                .overtaken(logged, claim, allowed, doomed, why.to_string())
                 .await
                 .map(Err),
         }
@@ -89,10 +91,9 @@ impl Gateway {
         let id = approval::request_in(&mut transaction, &proposal, wait).await?;
         let subordinate = Subordinate::of(call, &logged.resource);
         let stop = logged.stop();
-        if let Err(message) =
-            current(&mut transaction, &self.policies, agent, subordinate, stop).await
+        if let Err(why) = current(&mut transaction, &self.policies, agent, subordinate, stop).await
         {
-            return Ok(Err(message));
+            return Ok(Err(why.to_string()));
         }
         transaction.commit().await?;
         Ok(Ok(id))
@@ -128,8 +129,11 @@ pub(crate) async fn current(
     agent: &EntityUid,
     subordinate: Subordinate<'_>,
     stop: Option<StopId>,
-) -> Result<Holds, String> {
-    let why = |error: StoreError| error.to_string();
+) -> Result<Holds, RedeemRefusal> {
+    let why = |error: StoreError| match error {
+        StoreError::Database(_) | StoreError::Time => RedeemRefusal::unreadable(error),
+        _ => RedeemRefusal::Agent(error.to_string()),
+    };
     let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
     let mut until = chain.valid_until();
     let subordinate = match subordinate {
@@ -152,40 +156,50 @@ pub(crate) async fn current(
     }
     let (record, lease) = charter_and_lease(connection, policies, stop).await?;
     if lease.now >= until {
-        return Err("an agent the call depends on has expired".to_owned());
+        let why = "an agent the call depends on has expired".to_owned();
+        return Err(RedeemRefusal::Agent(why));
     }
     Ok(Holds {
         until: until.min(lease.expires_at),
         stop: lease.stop,
         record,
+        now: lease.now,
     })
 }
 
 /// The record of the charter in force and then the lease, or why they no longer allow what was
 /// decided under `stop`. The lease is read last, so that nothing that ends it during the other
 /// read is missed, and so that its clock also judges any expiry read before this.
-pub(crate) async fn charter_and_lease(
+async fn charter_and_lease(
     connection: &mut PgConnection,
     policies: &Policies,
     stop: Option<StopId>,
-) -> Result<(RecordId, LeaseReading), String> {
+) -> Result<(RecordId, LeaseReading), RedeemRefusal> {
     let record = policies
-        .in_force(&mut *connection)
+        .matching(&mut *connection)
         .await
-        .map_err(|why| format!("no matching charter is in force: {why}"))?;
+        .map_err(|unmatched| {
+            let why = format!("no matching charter is in force: {}", unmatched.why);
+            if unmatched.unread {
+                RedeemRefusal::Unreadable(why)
+            } else {
+                RedeemRefusal::Charter(why)
+            }
+        })?;
     let lease = lease::read(&mut *connection).await;
     match lease.state() {
         LeaseState::Current => {}
-        LeaseState::Lapsed => return Err("the lease has lapsed".to_owned()),
-        LeaseState::Stopped => return Err("the steward has stopped the system".to_owned()),
-        LeaseState::NeverCheckedIn => return Err("the steward has never checked in".to_owned()),
+        LeaseState::Lapsed => return Err(RedeemRefusal::LeaseLapsed),
+        LeaseState::Stopped => return Err(RedeemRefusal::Stopped),
+        LeaseState::NeverCheckedIn => return Err(RedeemRefusal::NeverCheckedIn),
         LeaseState::Unreadable(error) => {
-            return Err(format!("the lease could not be read: {error}"));
+            let why = format!("the lease could not be read: {error}");
+            return Err(RedeemRefusal::Unreadable(why));
         }
     }
     // A stop that has been resumed since the decision.
     if lease.stop != stop {
-        return Err("the steward has stopped the system".to_owned());
+        return Err(RedeemRefusal::Stopped);
     }
     Ok((record, lease))
 }

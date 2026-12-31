@@ -92,6 +92,7 @@ impl Gateway {
                 Ok(holds) => Ok(Outcome::Permitted(Permit::new(
                     agent.clone(),
                     call,
+                    logged.resource.clone(),
                     &logged.entry,
                     holds,
                 ))),
@@ -241,7 +242,8 @@ impl Gateway {
             .await?
         {
             Ok(holds) => {
-                let permit = Permit::new(agent.clone(), call, &entry, holds);
+                let resource = logged.resource.clone();
+                let permit = Permit::new(agent.clone(), call, resource, &entry, holds);
                 Ok(Outcome::Permitted(permit))
             }
             Err(reason) => Ok(refused(reason)),

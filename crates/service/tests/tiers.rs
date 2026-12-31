@@ -98,7 +98,8 @@ async fn every_free_action_is_permitted_and_logged(pool: PgPool) {
             assert_eq!(permit.hash().to_vec(), row.hash);
             assert_eq!(permit.agent(), &uid(agent));
             assert_eq!(permit.call(), &call);
-            assert_eq!(permit.redeem(), (uid(agent), call));
+            let redeemed = permit.redeem(&world.gateway).await;
+            assert_eq!(redeemed, Ok((uid(agent), call)));
         }
     }
     assert_eq!(untouched(&world).await, before);

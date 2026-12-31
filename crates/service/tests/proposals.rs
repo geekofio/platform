@@ -101,7 +101,8 @@ async fn a_held_subordinate_starts_only_on_an_approval(pool: PgPool) {
 
     world.answer(claimed, true).await;
     let permit = permitted(world.claim("lead", create("yes", BIG), claimed).await);
-    assert_eq!(permit.redeem(), (uid("lead"), create("yes", BIG)));
+    let redeemed = permit.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Ok((uid("lead"), create("yes", BIG))));
     let again = world.claim("lead", create("yes", BIG), claimed).await;
     assert_eq!(unclaimed(again), ApprovalRefusal::AlreadyUsed);
     assert!(waits(&world, "yes").await);
