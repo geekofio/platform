@@ -4,11 +4,12 @@ mod common;
 
 use std::time::SystemTime;
 
-use common::store::approval::{AS_GATEWAY, uid};
+use common::store::approval::{AS_GATEWAY, Action, context, file, uid};
 use common::store::{DAY, charter_engine};
 use common::*;
 use geekofio_service::{Call, Config, Gateway, Kind, Outcome};
 use geekofio_steward::{DONE, USAGE};
+use serde_json::json;
 use sqlx::PgPool;
 
 fn root_line<'a>(name: &'a str, kind: &'a str, actions: &'a str) -> [&'a str; 10] {
@@ -235,6 +236,25 @@ async fn a_list_cut_short_withholds_the_digest(pool: PgPool) {
 
     let out = done(&pool, &["show", &id, "--full"]).await;
     assert_eq!(value(&out, "  digest    ").len(), 64);
+
+    // A second field cut beside the list withholds it just the same.
+    let books = session(&pool, AS_GATEWAY).await;
+    let noted = Action {
+        chain: vec![uid("Agent", "boss")],
+        action: uid("Action", "createSubordinate"),
+        resource: uid("Agent", "one"),
+        context: context(json!({
+            "kindName": "reader",
+            "kindActionsHash": kind("reader", &long).actions_hash(),
+            "note": "n".repeat(600),
+        })),
+    };
+    let id = file(&books, &noted).await.0.to_string();
+    let out = done(&pool, &["show", &id]).await;
+    assert!(
+        out.contains("digest    withheld until all of it is shown"),
+        "{out}"
+    );
 }
 
 #[sqlx::test(migrations = false)]
