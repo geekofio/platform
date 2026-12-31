@@ -5,8 +5,8 @@ mod common;
 
 use common::held::*;
 use common::*;
-use geekofio_gateway::{DenyReason, PolicyFiles};
-use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
+use geekofio_gateway::DenyReason;
+use geekofio_service::{ApprovalRefusal, Call, Outcome, RedeemRefusal, ServiceError};
 use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
 
@@ -233,21 +233,21 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     let world = World::new(pool).await;
-    let permit = permitted(world.call("lead", read_task()).await);
-    assert!(permit.good_at(&world.gateway).await);
+    let during = permitted(world.call("lead", read_task()).await);
+    let resumed = permitted(world.call("lead", read_task()).await);
+    let after = permitted(world.call("lead", read_task()).await);
 
     halt(&world).await;
-    assert!(!permit.good_at(&world.gateway).await);
-    resume(&world).await;
-    assert!(!permit.good_at(&world.gateway).await);
-    lease::check_in(&world.steward, DAY).await.unwrap();
+    let redeemed = during.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::Stopped));
 
-    assert!(lease::read(&world.books).await.now < permit.valid_until());
-    assert!(!permit.good_at(&world.gateway).await);
-    let fresh = permitted(ask(&world, read_task(), 3).await);
-    assert!(fresh.good_at(&world.gateway).await);
-    world.record(PolicyFiles::CARRIED).await;
-    assert!(!fresh.good_at(&world.gateway).await, "another record");
+    resume(&world).await;
+    // A resume renews nothing.
+    let redeemed = resumed.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::LeaseLapsed));
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    let redeemed = after.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::Stopped));
 }
 
 #[sqlx::test(migrations = false)]
@@ -342,36 +342,41 @@ async fn a_stop_while_a_held_call_is_logged_files_nothing(pool: PgPool) {
     world.finish().await;
 }
 
-/// Asks whether a fresh permit is good, with the charter read held back while `change` lands.
-async fn good_around(world: &World, change: impl Future<Output = ()>) -> bool {
+/// Redeems a fresh permit, with the charter read held back while `change` lands.
+async fn redeem_around(
+    world: &World,
+    change: impl Future<Output = ()>,
+) -> Result<(), RedeemRefusal> {
     let permit = permitted(world.gateway.call(&uid("lead"), read_task()).await.unwrap());
-    assert!(permit.good_at(&world.gateway).await);
     let table = world
         .hold_table("charter_in_force", "access exclusive")
         .await;
-    let (good, ()) = tokio::join!(permit.good_at(&world.gateway), async {
+    let (redeemed, ()) = tokio::join!(permit.redeem(&world.gateway), async {
         world.until_waiting(1, "geekofio.charter_in_force").await;
         change.await;
         table.commit().await.unwrap();
     });
-    good
+    redeemed.map(|_| ())
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_while_a_permit_is_checked_voids_it(pool: PgPool) {
+async fn a_stop_while_a_permit_is_redeemed_voids_it(pool: PgPool) {
     let world = World::new(pool).await;
-    assert!(good_around(&world, async {}).await);
-    assert!(!good_around(&world, halt(&world)).await);
+    assert_eq!(redeem_around(&world, async {}).await, Ok(()));
+    let stopped = redeem_around(&world, halt(&world)).await;
+    assert_eq!(stopped, Err(RedeemRefusal::Stopped));
     resume(&world).await;
     lease::check_in(&world.steward, DAY).await.unwrap();
     // Over by the time the lease is read, and the permit is dead all the same.
-    assert!(!good_around(&world, halt_and_resume(&world)).await);
+    let over = redeem_around(&world, halt_and_resume(&world)).await;
+    assert_eq!(over, Err(RedeemRefusal::Stopped));
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_lapse_while_a_permit_is_checked_voids_it(pool: PgPool) {
+async fn a_lapse_while_a_permit_is_redeemed_voids_it(pool: PgPool) {
     let world = World::new(pool).await;
-    assert!(!good_around(&world, stop(&world)).await);
+    let lapsed = redeem_around(&world, stop(&world)).await;
+    assert_eq!(lapsed, Err(RedeemRefusal::LeaseLapsed));
 }
 
 #[sqlx::test(migrations = false)]

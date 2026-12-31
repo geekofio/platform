@@ -311,8 +311,10 @@ impl Gateway {
         let subordinate = Subordinate::of(acting.call, &judged.subject.resource);
         let stop = judged.subject.reading.stop;
         let policies = &self.policies;
-        let current = current(&mut transaction, policies, acting.agent, subordinate, stop).await;
-        Ok(current.map(|_| (transaction, request)))
+        match current(&mut transaction, policies, acting.agent, subordinate, stop).await {
+            Ok(_) => Ok(Ok((transaction, request))),
+            Err(why) => Ok(Err(why.to_string())),
+        }
     }
 
     /// Makes the effect of an action that is permitted, or approved.
@@ -445,7 +447,7 @@ impl Gateway {
         let policies = &self.policies;
         match current(&mut transaction, policies, acting.agent, subordinate, stop).await {
             Ok(_) => Ok(Step::Ready(transaction, sequence)),
-            Err(message) => Ok(Step::Overtaken(message)),
+            Err(why) => Ok(Step::Overtaken(why.to_string())),
         }
     }
 }
