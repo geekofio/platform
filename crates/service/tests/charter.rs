@@ -3,13 +3,15 @@
 
 mod common;
 
+use std::time::{Duration, SystemTime};
+
 use common::act::*;
 use common::held::*;
 use common::recorded::Sources;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::{DenyReason, PolicyFiles};
-use geekofio_service::{ConstructionError, Gateway, Outcome, Permit, ServiceError};
+use geekofio_service::{Call, ConstructionError, Gateway, Outcome, ServiceError};
 use geekofio_store::approval::RequestId;
 use geekofio_store::{StoreError, lease};
 use sqlx::PgPool;
@@ -433,9 +435,9 @@ async fn a_log_the_gateway_may_not_write_permits_nothing(pool: PgPool) {
 }
 
 /// The record is matching and logged at the decision, and `change` lands before the last look.
-async fn spoiled_before_the_last_look(world: &World, change: &str, case: &str) {
+async fn spoiled_before_the_last_look(world: &World, call: Call, change: &str, case: &str) {
     allowed(world.call("lead", read_task()).await);
-    let outcome = call_around(world, "lead", read_task(), world.sql(change)).await;
+    let outcome = call_around(world, "lead", call, world.sql(change)).await;
     assert_eq!(denied(outcome.unwrap()), overtaken_by(case), "no permit");
     world.tally(2).await;
     let log = world.log().await;
@@ -449,7 +451,7 @@ async fn spoiled_before_the_last_look(world: &World, change: &str, case: &str) {
 #[sqlx::test(migrations = false)]
 async fn a_row_tampered_after_the_decision_cancels_the_allow(pool: PgPool) {
     let world = World::new(pool).await;
-    spoiled_before_the_last_look(&world, TAMPER, UNTRUSTED).await;
+    spoiled_before_the_last_look(&world, read_task(), TAMPER, UNTRUSTED).await;
 
     world.sql(MEND).await;
     allowed(world.call("lead", read_task()).await);
@@ -459,7 +461,8 @@ async fn a_row_tampered_after_the_decision_cancels_the_allow(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_record_removed_after_the_decision_cancels_the_allow(pool: PgPool) {
     let world = World::new(pool).await;
-    spoiled_before_the_last_look(&world, FORGET, NONE).await;
+    spoiled_before_the_last_look(&world, create("new", 1), FORGET, NONE).await;
+    assert!(common::act::retired(&world, "new").await);
 
     world.record(PolicyFiles::CARRIED).await;
     allowed(world.call("lead", read_task()).await);
@@ -529,6 +532,38 @@ async fn the_record_is_read_after_the_last_write_of_an_effect(pool: PgPool) {
     assert_eq!(movements(&world).await, 0);
 }
 
+/// The new subordinate is one of the agents the last look reads.
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_that_expires_before_its_create_commits_is_not_made(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql(
+            "create function public.pause() returns trigger language plpgsql
+                 security definer as $$
+                 begin perform pg_advisory_xact_lock(42); return new; end $$;
+             create trigger pause before insert on geekofio.action_end
+                 for each row execute function public.pause()",
+        )
+        .await;
+    let pause = world
+        .hold("select pg_advisory_xact_lock(42)".to_owned())
+        .await;
+    let brief = Call::CreateSubordinate {
+        agent: "new".to_owned(),
+        expires_at: SystemTime::now() + Duration::from_secs(4),
+        budget_micros: 1,
+    };
+    let (acted, ()) = tokio::join!(act(&world, "lead", "new", brief), async {
+        world.until_waiting(1, "geekofio.action_end").await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        pause.commit().await.unwrap();
+    });
+
+    assert_eq!(refusal(acted), ReasonCode::Overtaken, "not carried out");
+    assert!(!active(&world, "new").await);
+    assert_eq!(movements(&world).await, 0);
+}
+
 #[sqlx::test(migrations = false)]
 async fn the_record_is_read_after_the_last_write_of_a_filing(pool: PgPool) {
     let world = World::new(pool).await;
@@ -536,12 +571,7 @@ async fn the_record_is_read_after_the_last_write_of_a_filing(pool: PgPool) {
     let acted = act_held_at(&world, "action_held", BIG).await;
     assert_eq!(refusal(acted), ReasonCode::Overtaken, "not held");
     assert_eq!(world.count("geekofio.approval_request").await, 0);
-}
-
-async fn good(permit: &Permit, gateway: &Gateway, world: &World) -> bool {
-    permit
-        .good_at(&lease::read(&world.books).await, gateway)
-        .await
+    assert!(common::act::retired(&world, "new").await);
 }
 
 /// As after a stop and its resume, a permit from before stays dead.
@@ -551,18 +581,15 @@ async fn a_permit_dies_when_another_record_is_made_and_stays_dead(pool: PgPool) 
     for recorded in [one_byte_off(), own()] {
         world.record(PolicyFiles::CARRIED).await;
         let permit = permitted(world.call("lead", read_task()).await);
-        assert!(
-            good(&permit, &world.gateway, &world).await,
-            "still matching"
-        );
+        assert!(permit.good_at(&world.gateway).await, "still matching");
 
         world.record_hash(recorded).await;
-        assert!(!good(&permit, &world.gateway, &world).await, "replaced");
+        assert!(!permit.good_at(&world.gateway).await, "replaced");
 
         world.record(PolicyFiles::CARRIED).await;
-        assert!(!good(&permit, &world.gateway, &world).await, "not revived");
+        assert!(!permit.good_at(&world.gateway).await, "not revived");
         let fresh = permitted(world.call("lead", read_task()).await);
-        assert!(good(&fresh, &world.gateway, &world).await);
+        assert!(fresh.good_at(&world.gateway).await);
     }
     world.finish().await;
 }
@@ -571,16 +598,16 @@ async fn a_permit_dies_when_another_record_is_made_and_stays_dead(pool: PgPool) 
 async fn a_permit_is_not_good_while_the_record_cannot_be_trusted(pool: PgPool) {
     let world = World::new(pool).await;
     let permit = permitted(world.call("lead", read_task()).await);
-    assert!(good(&permit, &world.gateway, &world).await);
+    assert!(permit.good_at(&world.gateway).await);
 
     world.sql(TAMPER).await;
-    assert!(!good(&permit, &world.gateway, &world).await, "an error");
+    assert!(!permit.good_at(&world.gateway).await, "an error");
     // The record itself was never replaced.
     world.sql(MEND).await;
-    assert!(good(&permit, &world.gateway, &world).await);
+    assert!(permit.good_at(&world.gateway).await);
 
     world.sql(FORGET).await;
-    assert!(!good(&permit, &world.gateway, &world).await, "no record");
+    assert!(!permit.good_at(&world.gateway).await, "no record");
     world.finish().await;
 }
 
@@ -592,11 +619,8 @@ async fn a_permit_is_not_good_to_a_gateway_with_other_policy_files(pool: PgPool)
     let other = Gateway::new(sources.files(), world.books.clone(), config()).unwrap();
     let permit = permitted(world.call("lead", read_task()).await);
 
-    assert!(
-        !good(&permit, &other, &world).await,
-        "not the recorded files"
-    );
-    assert!(good(&permit, &world.gateway, &world).await);
+    assert!(!permit.good_at(&other).await, "not the recorded files");
+    assert!(permit.good_at(&world.gateway).await);
     world.finish().await;
 }
 

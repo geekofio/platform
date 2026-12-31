@@ -8,10 +8,9 @@ use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::approval::RequestId;
 use geekofio_store::charter::RecordId;
-use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::stop::StopId;
 
-use crate::recheck::Holds;
+use crate::recheck::{Holds, charter_and_lease};
 use crate::{Call, Gateway};
 
 /// What was decided and logged.
@@ -65,10 +64,9 @@ impl fmt::Display for ApprovalRefusal {
 
 /// Leave to carry out one call, once. It names the log's entry that permits it.
 ///
-/// It is an upper bound and no more. An executor must read the lease again before acting and
-/// act only if [`Permit::good_at`] that reading, which no stop since the permit's decision
-/// survives, nor another record of the charter in force. [`Permit::redeem`] checks neither. A
-/// retirement after it issues does not change it, so the agents are read again too. It
+/// It is an upper bound and no more. An executor must ask [`Permit::good_at`] before acting
+/// and act only on true, which no stop since the permit's decision survives, nor another
+/// record of the charter in force. [`Permit::redeem`] checks neither. A retirement after it issues does not change it, so the agents are read again too. It
 /// reserves no money: the balance is checked before it issues and can be spent before it is
 /// used.
 ///
@@ -162,16 +160,19 @@ impl Permit {
         self.valid_until
     }
 
-    /// Whether the lease read as `lease` is current, has seen no stop since the permit's
-    /// decision, and is from before [`Permit::valid_until`], and whether `gateway`, reading
-    /// the charter in force now, finds the record the permit was given under and its own
-    /// policy files in it. True does not say the agents are still current.
+    /// Whether, as `gateway` reads them now, the charter in force is still the record the
+    /// permit was given under and names the gateway's policy files, and then the lease is
+    /// current, has seen no stop since the permit's decision, and is from before
+    /// [`Permit::valid_until`]. True does not say the agents are still current.
     #[must_use]
-    pub async fn good_at(&self, lease: &LeaseReading, gateway: &Gateway) -> bool {
-        matches!(lease.state(), LeaseState::Current)
-            && lease.stop == self.stop
-            && lease.now < self.valid_until
-            && gateway.policies.in_force(&gateway.pool).await == Ok(self.record)
+    pub async fn good_at(&self, gateway: &Gateway) -> bool {
+        let Ok(mut connection) = gateway.pool.acquire().await else {
+            return false;
+        };
+        matches!(
+            charter_and_lease(&mut connection, &gateway.policies, self.stop).await,
+            Ok((record, lease)) if record == self.record && lease.now < self.valid_until
+        )
     }
 
     /// Uses the permit up, giving who may do what.

@@ -8,9 +8,9 @@ use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::approval::{self, RequestId};
 use geekofio_store::charter::RecordId;
-use geekofio_store::lease::LeaseState;
+use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::stop::StopId;
-use geekofio_store::{StoreError, agents, lease, transaction};
+use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgConnection;
 
 use crate::charter::Policies;
@@ -83,7 +83,7 @@ impl Gateway {
         call: &Call,
         logged: &Logged,
     ) -> Result<Result<RequestId, String>, StoreError> {
-        let mut transaction = transaction(&self.pool).await?;
+        let mut transaction = approval::filing(&self.pool).await?;
         let proposal = logged.proposal();
         let wait = self.config.approval_wait;
         let id = approval::request_in(&mut transaction, &proposal, wait).await?;
@@ -120,8 +120,8 @@ impl Gateway {
 }
 
 /// The earliest of the lease's expiry and those of the acting agent's chain and the
-/// subordinate's, or why one of them, or the charter in force, is not current. `stop` is the latest stop when the call
-/// was decided.
+/// subordinate's, or why one of them, or the charter in force, is not current. `stop` is the
+/// latest stop when the call was decided.
 pub(crate) async fn current(
     connection: &mut PgConnection,
     policies: &Policies,
@@ -150,11 +150,29 @@ pub(crate) async fn current(
     if let Some(subordinate) = subordinate {
         until = until.min(subordinate);
     }
+    let (record, lease) = charter_and_lease(connection, policies, stop).await?;
+    if lease.now >= until {
+        return Err("an agent the call depends on has expired".to_owned());
+    }
+    Ok(Holds {
+        until: until.min(lease.expires_at),
+        stop: lease.stop,
+        record,
+    })
+}
+
+/// The record of the charter in force and then the lease, or why they no longer allow what was
+/// decided under `stop`. The lease is read last, so that nothing that ends it during the other
+/// read is missed, and so that its clock also judges any expiry read before this.
+pub(crate) async fn charter_and_lease(
+    connection: &mut PgConnection,
+    policies: &Policies,
+    stop: Option<StopId>,
+) -> Result<(RecordId, LeaseReading), String> {
     let record = policies
         .in_force(&mut *connection)
         .await
         .map_err(|why| format!("no matching charter is in force: {why}"))?;
-    // The lease is read last, so that its clock also judges the expiries read above.
     let lease = lease::read(&mut *connection).await;
     match lease.state() {
         LeaseState::Current => {}
@@ -169,12 +187,5 @@ pub(crate) async fn current(
     if lease.stop != stop {
         return Err("the steward has stopped the system".to_owned());
     }
-    if lease.now >= until {
-        return Err("an agent the call depends on has expired".to_owned());
-    }
-    Ok(Holds {
-        until: until.min(lease.expires_at),
-        stop: lease.stop,
-        record,
-    })
+    Ok((record, lease))
 }

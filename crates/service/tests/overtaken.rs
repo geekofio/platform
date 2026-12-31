@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, ServiceError};
+use geekofio_service::{Call, Outcome, ServiceError};
 use geekofio_store::{agents, lease};
 use sqlx::PgPool;
 
@@ -90,6 +90,20 @@ async fn an_agent_retired_while_the_log_is_held_stops_the_permit(pool: PgPool) {
     world.finish().await;
 }
 
+/// Moves the agent's expiry close, which only the tables' owner can do.
+async fn expires_in(world: &World, name: &str, seconds: u32) {
+    world
+        .sql(format!(
+            "alter table geekofio.agent disable trigger agent_is_final;
+             update geekofio.agent
+                set expires_at = clock_timestamp() + interval '{seconds} seconds'
+              where uid = '{}';
+             alter table geekofio.agent enable always trigger agent_is_final",
+            text(name)
+        ))
+        .await;
+}
+
 /// Returns once the database's clock is past the agent's expiry.
 async fn until_expired(world: &World, name: &str) {
     let past = format!(
@@ -104,15 +118,7 @@ async fn until_expired(world: &World, name: &str) {
 #[sqlx::test(migrations = false)]
 async fn an_agent_that_expires_before_the_lease_is_read_stops_the_permit(pool: PgPool) {
     let world = World::new(pool).await;
-    world
-        .sql(format!(
-            "alter table geekofio.agent disable trigger agent_is_final;
-             update geekofio.agent set expires_at = clock_timestamp() + interval '8 seconds'
-              where uid = '{}';
-             alter table geekofio.agent enable always trigger agent_is_final",
-            text("worker")
-        ))
-        .await;
+    expires_in(&world, "worker", 8).await;
     let log = world.hold_log().await;
     let worker = uid("worker");
     let (outcome, ()) = tokio::join!(world.gateway.call(&worker, read_task()), async {
@@ -177,11 +183,7 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
     let lead = expiry_of(&world, &agent_row("lead")).await;
     let chain = expiry_of(&world, &agent_row("boss")).await.min(lead);
     assert_eq!(permit.valid_until(), chain);
-    let mut reading = lease::read(&world.books).await;
-    reading.now = chain - Duration::from_micros(1);
-    assert!(permit.good_at(&reading, &world.gateway).await);
-    reading.now = chain;
-    assert!(!permit.good_at(&reading, &world.gateway).await);
+    assert!(permit.good_at(&world.gateway).await);
 
     // A subordinate that expires first bounds a call about it.
     let early = soon() - DAY / 4;
@@ -201,6 +203,76 @@ async fn a_permit_is_good_until_the_first_expiry_it_rests_on(pool: PgPool) {
     lease::check_in(&world.steward, DAY / 24).await.unwrap();
     let permit = permitted(world.call("lead", read_task()).await);
     assert_eq!(permit.valid_until(), expiry_of(&world, lease_row).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_permit_is_not_good_past_an_expiry_it_rests_on(pool: PgPool) {
+    let world = World::new(pool).await;
+    expires_in(&world, "worker", 3).await;
+    let permit = permitted(world.call("worker", read_task()).await);
+    assert!(permit.good_at(&world.gateway).await);
+
+    until_expired(&world, "worker").await;
+    // The lease and the record still hold.
+    assert!(!permit.good_at(&world.gateway).await);
+    world.finish().await;
+}
+
+/// Holds the request's insert, past the look ahead of it, while `change` lands.
+async fn filing_around(
+    world: &World,
+    agent: &str,
+    call: Call,
+    change: impl Future<Output = ()>,
+) -> Outcome {
+    let table = world.hold_table("approval_request", "exclusive").await;
+    let agent = uid(agent);
+    let (outcome, ()) = tokio::join!(world.gateway.call(&agent, call), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        change.await;
+        table.commit().await.unwrap();
+    });
+    outcome.unwrap()
+}
+
+/// The call's `needs_approval` entry is cancelled and no request is filed.
+async fn assert_nothing_filed(world: &World) {
+    world.tally(2).await;
+    let log = world.log().await;
+    let [.., filed, last] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert_eq!(filed.outcome, "needs_approval");
+    assert!(cancels(last, filed), "{last:?}");
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_that_lapses_while_a_request_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let outcome = filing_around(&world, "lead", publish(), stop(&world)).await;
+    assert_eq!(denied(outcome), lapsed());
+    assert_nothing_filed(&world).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_agent_retired_while_a_request_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let change = retire_now(&world, "lead");
+    let outcome = filing_around(&world, "worker", publish(), change).await;
+    assert_eq!(denied(outcome), retired("lead"));
+    assert_nothing_filed(&world).await;
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_that_waits_eight_seconds_for_a_lock_is_still_filed(pool: PgPool) {
+    let world = World::new(pool).await;
+    let wait = tokio::time::sleep(Duration::from_secs(8));
+    held(filing_around(&world, "lead", publish(), wait).await);
+    world.tally(1).await;
     world.finish().await;
 }
 
