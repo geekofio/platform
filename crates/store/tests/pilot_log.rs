@@ -162,7 +162,10 @@ async fn a_row_with_no_time_stops_the_log(pool: PgPool) {
 
     let refused = try_append(&pool).await;
 
-    assert!(matches!(refused, Err(StoreError::Time)), "{refused:?}");
+    assert!(
+        matches!(refused, Err(StoreError::Database(_))),
+        "{refused:?}"
+    );
     assert_eq!(count(&pool).await, 0);
 }
 

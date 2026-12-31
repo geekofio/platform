@@ -155,7 +155,8 @@
         "Stops and resumes are logged when the gateway next writes an entry.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
-        "The steward can check the log and print its latest fingerprint to keep somewhere else."
+        "The steward can check the log and print its latest fingerprint to keep somewhere else.",
+        "A person's acts are logged at the gateway's next write, grouped by kind, and are dated by the time each entry carries."
       ],
       "cases": [
         {

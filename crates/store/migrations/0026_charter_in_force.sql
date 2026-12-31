@@ -135,8 +135,8 @@ begin
 end
 $$;
 
--- The gateway reads what is in force, and neither who recorded it nor when.
-grant select (id, charter_version, charter_commit, policies_sha256)
+-- The gateway reads what is in force and when it was recorded, and not who recorded it.
+grant select (id, recorded_at, charter_version, charter_commit, policies_sha256)
     on geekofio.charter_in_force to geekofio_gateway;
 grant select on geekofio.charter_in_force to geekofio_steward, geekofio_auditor;
 grant insert (charter_version, charter_commit, policies_sha256)

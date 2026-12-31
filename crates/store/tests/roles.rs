@@ -280,6 +280,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "SELECT",
                 "charter_in_force.policies_sha256"
             ),
+            grant("geekofio_gateway", "SELECT", "charter_in_force.recorded_at"),
             grant("geekofio_gateway", "SELECT", "kept_text.*"),
             grant("geekofio_gateway", "SELECT", "ledger_account.*"),
             grant("geekofio_gateway", "SELECT", "ledger_transaction.*"),

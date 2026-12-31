@@ -111,7 +111,7 @@ async fn a_second_adoption_is_added_and_is_the_one_in_force(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_gateway_reads_what_is_in_force_and_not_who_or_when(pool: PgPool) {
+async fn the_gateway_reads_what_is_in_force_and_not_who_recorded_it(pool: PgPool) {
     let roles = roles(pool).await;
     charter::adopt(&roles.steward, &release("v1.2.3"))
         .await
@@ -119,7 +119,7 @@ async fn the_gateway_reads_what_is_in_force_and_not_who_or_when(pool: PgPool) {
 
     raw(
         &roles.gateway,
-        "select id, charter_version, charter_commit, policies_sha256
+        "select id, recorded_at, charter_version, charter_commit, policies_sha256
            from geekofio.charter_in_force",
     )
     .await
@@ -130,7 +130,7 @@ async fn the_gateway_reads_what_is_in_force_and_not_who_or_when(pool: PgPool) {
             if code(e).as_deref() == Some(PERMISSION_DENIED)),
         "{by:?}"
     );
-    for column in ["recorded_by", "recorded_at", "*"] {
+    for column in ["recorded_by", "*"] {
         let sql = format!("select {column} from geekofio.charter_in_force");
         let error = raw(&roles.gateway, &sql).await.unwrap_err();
         assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{sql}");

@@ -8,7 +8,7 @@ mod record;
 
 use adoption::{BROKEN, BY_HAND, broken_row, release};
 use common::audit::{append, assert_sound, count, try_append};
-use common::{LAPSED, code, run};
+use common::{LAPSED, code, migrate, run};
 use geekofio_gateway::Decision;
 use geekofio_store::{StoreError, audit, charter, pilot, stop};
 use record::{ALL, PERMISSION_DENIED, constraint, raw, roles};
@@ -59,19 +59,26 @@ async fn each_record_is_logged_once_at_the_next_append(pool: PgPool) {
     let log_now = log(&roles.owner).await;
     assert_eq!(log_now[1..3], [adopted(1), adopted(2)]);
     assert_eq!(assert_sound(&roles.gateway).await.count, 5);
-    // The version, the commit and the hash, and neither a name nor a time.
-    let expected = |commit: &str, policies: &str, version: &str| {
+    // The time, the version, the commit and the hash, and no name.
+    let times: Vec<i64> = sqlx::query_scalar(
+        "select (extract(epoch from recorded_at) * 1000000)::int8
+           from geekofio.charter_in_force order by id",
+    )
+    .fetch_all(&roles.owner)
+    .await
+    .unwrap();
+    let expected = |at: i64, commit: &str, policies: &str, version: &str| {
         format!(
-            r#"[[null,"record",3],["commit","string","{commit}"],["policiesSha256","string","{policies}"],["version","string","{version}"]]"#
+            r#"[[null,"record",4],["atMicros","long",{at}],["commit","string","{commit}"],["policiesSha256","string","{policies}"],["version","string","{version}"]]"#
         )
     };
     assert_eq!(
         context(&roles.owner, 1).await,
-        expected(&"01".repeat(20), &"f0".repeat(32), "v1.2.3")
+        expected(times[0], &"01".repeat(20), &"f0".repeat(32), "v1.2.3")
     );
     assert_eq!(
         context(&roles.owner, 2).await,
-        expected(&"ab".repeat(20), &"cd".repeat(32), "v2.0.0")
+        expected(times[1], &"ab".repeat(20), &"cd".repeat(32), "v2.0.0")
     );
 
     charter::adopt(&roles.steward, &release("v2.0.0"))
@@ -226,6 +233,43 @@ async fn stops_the_log(pool: PgPool, [breaking, version, commit, policies]: [&st
         "{refused:?}"
     );
     assert_eq!(count(&pool).await, 0);
+}
+
+/// A sound release whose time is `at`, which only a broken schema or a hand can write.
+async fn timed_row(pool: &PgPool, breaking: &str, at: &str) -> Result<(), StoreError> {
+    migrate(pool).await;
+    run(pool, BY_HAND).await;
+    raw(pool, breaking).await.unwrap();
+    let sql = format!(
+        "insert into geekofio.charter_in_force
+            (recorded_at, recorded_by, charter_version, charter_commit, policies_sha256)
+         values ({at}, 'x', 'v1.2.3', {}, {})",
+        adoption::COMMIT,
+        adoption::POLICIES
+    );
+    raw(pool, &sql).await.unwrap();
+    let refused = try_append(pool).await.map(drop);
+    assert_eq!(count(pool).await, 0);
+    refused
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_no_time_stops_the_log(pool: PgPool) {
+    let breaking = "alter table geekofio.charter_in_force alter column recorded_at drop not null";
+
+    let refused = timed_row(&pool, breaking, "null").await;
+
+    assert!(
+        matches!(refused, Err(StoreError::Database(_))),
+        "{refused:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_row_with_a_time_that_cannot_be_held_stops_the_log(pool: PgPool) {
+    let refused = timed_row(&pool, "select 1", "'1960-01-01'").await;
+
+    assert!(matches!(refused, Err(StoreError::Time)), "{refused:?}");
 }
 
 #[sqlx::test(migrations = false)]

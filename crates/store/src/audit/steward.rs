@@ -15,8 +15,7 @@ use crate::{StoreError, charter};
 // Every act of the steward's the log has no entry for: the stops and resumes in the order they
 // happened, then the end of the pilot, then the adoptions in the order recorded. The uids are
 // the ones `entry` writes, and the indexes `audit_entry_one_per_steward_act`,
-// `audit_entry_one_pilot_end` and `audit_entry_one_charter_adoption` name the actions. The
-// gateway cannot read when an adoption was made.
+// `audit_entry_one_pilot_end` and `audit_entry_one_charter_adoption` name the actions.
 const UNLOGGED: &str = r#"
     select act.kind, act.stop_id, act.adoption_id,
            (pg_catalog.extract('epoch', act.at)
@@ -58,7 +57,7 @@ const UNLOGGED: &str = r#"
                         and e.outcome operator(pg_catalog.=) 'allow'
                         and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
            union all
-          select 'adoption'::pg_catalog.text, null, c.id, null, null,
+          select 'adoption'::pg_catalog.text, null, c.id, c.recorded_at, null,
                  c.charter_version, c.charter_commit, c.policies_sha256, true
             from geekofio.charter_in_force c
            where not exists (
@@ -80,7 +79,7 @@ pub(super) struct Act {
     kind: String,
     stop_id: Option<i64>,
     adoption_id: Option<i64>,
-    at_micros: Option<i64>,
+    at_micros: i64,
     fingerprint: Option<Vec<u8>>,
     charter_version: Option<String>,
     charter_commit: Option<Vec<u8>>,
@@ -119,8 +118,7 @@ impl Act {
             ),
             "pilotEnd" => {
                 // The reader rejects a time it cannot hold.
-                let time = self.at_micros.and_then(from_micros);
-                time.ok_or(StoreError::Time)?;
+                from_micros(self.at_micros).ok_or(StoreError::Time)?;
                 (
                     r#"Geekofio::Action::"endPilot""#,
                     r#"Geekofio::Pilot::"pilot""#.to_owned(),
@@ -135,17 +133,20 @@ impl Act {
                     self.charter_commit.take(),
                     self.policies_sha256.take(),
                 )?;
-                let text = |name: &str, value: String| {
-                    (name.to_owned(), RestrictedExpression::new_string(value))
-                };
+                from_micros(self.at_micros).ok_or(StoreError::Time)?;
+                let mut record = self.timed("")?;
+                for (name, value) in [
+                    ("version", release.version),
+                    ("commit", hex(&release.commit)),
+                    ("policiesSha256", hex(&release.policies)),
+                ] {
+                    let value = RestrictedExpression::new_string(value);
+                    record.push((name.to_owned(), value));
+                }
                 (
                     r#"Geekofio::Action::"adoptCharterVersion""#,
                     format!(r#"Geekofio::CharterAdoption::"{id}""#),
-                    vec![
-                        text("version", release.version),
-                        text("commit", hex(&release.commit)),
-                        text("policiesSha256", hex(&release.policies)),
-                    ],
+                    record,
                 )
             }
             _ => return Err(self.unreadable("action")),
@@ -174,8 +175,8 @@ impl Act {
 
     /// The time of the act, and the fingerprint under `name` where the act has one.
     fn timed(&self, name: &str) -> Result<Vec<(String, RestrictedExpression)>, StoreError> {
-        let at = self.at_micros.ok_or(StoreError::Time)?;
-        let mut record = vec![("atMicros".to_owned(), RestrictedExpression::new_long(at))];
+        let at = RestrictedExpression::new_long(self.at_micros);
+        let mut record = vec![("atMicros".to_owned(), at)];
         if let Some(bytes) = &self.fingerprint {
             let bytes = bytes.as_slice().try_into();
             let fingerprint = Fingerprint(bytes.map_err(|_| self.unreadable("fingerprint"))?);
