@@ -109,6 +109,8 @@
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
         "An approval is not used once the threshold setting has moved past the amount, and the action has to be asked for again.",
         "The steward can record which release of the charter is in force, and the gateway logs that record when it next writes an entry.",
+        "The gateway refuses every new decision unless the latest record names the policy files it decides by, and refuses when none is recorded or the record cannot be read.",
+        "Asking again under a key whose action has ended gives the recorded answer, and under a key held for a pending request gives the hold, without that comparison and with no effect.",
         "A subordinate of a kind nobody has approved is held until the steward decides, who is shown the kind's name and its list of actions, and approving it approves that kind.",
         "A stop voids the approval of a kind that no agent has been created under, and a person must then approve it again on a new request. Once an agent has been created under a kind, its approval stands.",
         "The steward can retire a kind that no active agent has. Nothing is then created under it, its name is never used again, and the gateway logs the retirement when it next writes an entry."
@@ -147,6 +149,18 @@
           "test": "crates/store/tests/charter.rs::only_the_steward_can_record"
         },
         {
+          "says": "The gateway's policy files are not those of the recorded release, or none is recorded. Every call is refused.",
+          "test": "crates/service/tests/charter.rs::with_no_record_every_call_path_refuses_what_cedar_would_allow"
+        },
+        {
+          "says": "The recorded release's policy files differ from the gateway's by one byte. Every call is refused.",
+          "test": "crates/service/tests/charter.rs::a_recorded_hash_one_byte_off_refuses_every_call_path"
+        },
+        {
+          "says": "A permit is checked after another record of the charter in force is made. It is no longer good.",
+          "test": "crates/service/tests/charter.rs::a_permit_dies_when_another_record_is_made_and_stays_dead"
+        },
+        {
           "says": "An agent asks for a subordinate of a new kind. It waits for the steward, and the next one of that kind does not.",
           "test": "crates/service/tests/kinds.rs::a_new_kind_waits_for_a_person_once"
         },
@@ -171,7 +185,6 @@
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
         "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
-        "The gateway does not yet compare the policies it loads with the recorded release, or refuse when they differ.",
         "Nothing publishes the list of kinds, which only the steward's tool prints.",
         "A free create under a kind with no agent yet can fail at commit when a stop lands at that moment: nothing is done, and the proposed subordinate stays registered."
       ]

@@ -12,8 +12,8 @@ use crate::failure::{Failure, confirmed, failed_adopt};
 use crate::report::Report;
 use crate::text::{escape, say};
 
-const WARNING: &str = "The record is kept for good. Nothing compares it with the policies the \
-                       gateway loads yet, so recording it changes no permission today.";
+const WARNING: &str = "The record is kept for good. While it is the latest, a gateway with other \
+                       policy files refuses every call.";
 
 fn release(out: &mut Report<'_>, commit: &[u8; 20], policies: &[u8; 32]) {
     say!(out, "  commit    {}", hex(commit));

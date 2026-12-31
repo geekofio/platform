@@ -5,7 +5,7 @@ mod common;
 
 use common::held::*;
 use common::*;
-use geekofio_gateway::DenyReason;
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::{ApprovalRefusal, Call, Outcome, ServiceError};
 use geekofio_store::{StoreError, agents, lease, stop};
 use sqlx::PgPool;
@@ -16,6 +16,13 @@ fn stopped_midway() -> DenyReason {
 
 async fn halt(world: &World) {
     stop::stop(&world.steward, None).await.unwrap();
+}
+
+/// A stop that is over, under a lease renewed since.
+async fn halt_and_resume(world: &World) {
+    halt(world).await;
+    resume(world).await;
+    lease::check_in(&world.steward, DAY).await.unwrap();
 }
 
 async fn resume(world: &World) {
@@ -213,13 +220,13 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
     world
         .sql("revoke select on geekofio.steward_stop from geekofio_gateway")
         .await;
-    let entries = world.count("geekofio.audit_entry").await;
+    let entries = world.entries().await;
 
     // The log cannot say what it holds of the stops, so it takes nothing.
     let refused = world.gateway.call(&uid("lead"), read_task()).await;
 
     assert!(refused.is_err(), "{refused:?}");
-    assert_eq!(world.count("geekofio.audit_entry").await, entries);
+    assert_eq!(world.entries().await, entries);
     agents::chain(&world.books, &uid("lead")).await.unwrap();
 }
 
@@ -227,19 +234,20 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
 async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     let world = World::new(pool).await;
     let permit = permitted(world.call("lead", read_task()).await);
-    assert!(permit.good_at(&lease::read(&world.books).await));
+    assert!(permit.good_at(&world.gateway).await);
 
     halt(&world).await;
-    assert!(!permit.good_at(&lease::read(&world.books).await));
+    assert!(!permit.good_at(&world.gateway).await);
     resume(&world).await;
-    assert!(!permit.good_at(&lease::read(&world.books).await));
+    assert!(!permit.good_at(&world.gateway).await);
     lease::check_in(&world.steward, DAY).await.unwrap();
 
-    let reading = lease::read(&world.books).await;
-    assert!(reading.now < permit.valid_until());
-    assert!(!permit.good_at(&reading));
+    assert!(lease::read(&world.books).await.now < permit.valid_until());
+    assert!(!permit.good_at(&world.gateway).await);
     let fresh = permitted(ask(&world, read_task(), 3).await);
-    assert!(fresh.good_at(&lease::read(&world.books).await));
+    assert!(fresh.good_at(&world.gateway).await);
+    world.record(PolicyFiles::CARRIED).await;
+    assert!(!fresh.good_at(&world.gateway).await, "another record");
 }
 
 #[sqlx::test(migrations = false)]
@@ -291,9 +299,9 @@ async fn a_stop_ends_a_held_call_whether_or_not_it_was_approved(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_after_the_last_look_is_refused_at_the_filing_and_logged(pool: PgPool) {
+async fn a_stop_while_the_filing_waits_is_refused_by_the_database_and_logged(pool: PgPool) {
     let world = World::new(pool).await;
-    // Holds the filing back, and nothing ahead of it.
+    // Holds the request's insert, which is ahead of the filing's own last look.
     let held = world.hold_table("approval_request", "exclusive").await;
 
     let lead = uid("lead");
@@ -332,4 +340,51 @@ async fn a_stop_while_a_held_call_is_logged_files_nothing(pool: PgPool) {
     );
     assert_eq!(world.count("geekofio.approval_request").await, 0);
     world.finish().await;
+}
+
+/// Asks whether a fresh permit is good, with the charter read held back while `change` lands.
+async fn good_around(world: &World, change: impl Future<Output = ()>) -> bool {
+    let permit = permitted(world.gateway.call(&uid("lead"), read_task()).await.unwrap());
+    assert!(permit.good_at(&world.gateway).await);
+    let table = world
+        .hold_table("charter_in_force", "access exclusive")
+        .await;
+    let (good, ()) = tokio::join!(permit.good_at(&world.gateway), async {
+        world.until_waiting(1, "geekofio.charter_in_force").await;
+        change.await;
+        table.commit().await.unwrap();
+    });
+    good
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_while_a_permit_is_checked_voids_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    assert!(good_around(&world, async {}).await);
+    assert!(!good_around(&world, halt(&world)).await);
+    resume(&world).await;
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    // Over by the time the lease is read, and the permit is dead all the same.
+    assert!(!good_around(&world, halt_and_resume(&world)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lapse_while_a_permit_is_checked_voids_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    assert!(!good_around(&world, stop(&world)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_resumed_while_a_request_is_filed_files_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let table = world.hold_table("approval_request", "exclusive").await;
+    let lead = uid("lead");
+    let (outcome, ()) = tokio::join!(world.gateway.call(&lead, publish()), async {
+        world.until_waiting(1, "geekofio.approval_request").await;
+        halt_and_resume(&world).await;
+        table.commit().await.unwrap();
+    });
+
+    assert_eq!(denied(outcome.unwrap()), stopped_midway());
+    assert_eq!(world.count("geekofio.approval_request").await, 0);
 }

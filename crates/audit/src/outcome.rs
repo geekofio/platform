@@ -63,6 +63,7 @@ pub enum ReasonCode {
     ForeignSubordinate,
     EffectFailed,
     EffectUnknown,
+    NoCharterInForce,
 }
 
 impl ReasonCode {
@@ -104,6 +105,7 @@ impl ReasonCode {
             Self::ForeignSubordinate => "foreign_subordinate",
             Self::EffectFailed => "effect_failed",
             Self::EffectUnknown => "effect_unknown",
+            Self::NoCharterInForce => "no_charter_in_force",
         }
     }
 }
@@ -149,6 +151,7 @@ impl FromStr for ReasonCode {
             "foreign_subordinate" => Ok(Self::ForeignSubordinate),
             "effect_failed" => Ok(Self::EffectFailed),
             "effect_unknown" => Ok(Self::EffectUnknown),
+            "no_charter_in_force" => Ok(Self::NoCharterInForce),
             _ => Err(AuditError::UnknownReasonCode {
                 code: code.to_owned(),
             }),
@@ -174,6 +177,7 @@ fn describe(reason: &DenyReason) -> (ReasonCode, String) {
     match reason {
         DenyReason::LeaseLapsed => (ReasonCode::LeaseLapsed, String::new()),
         DenyReason::Stopped => (ReasonCode::Stopped, String::new()),
+        DenyReason::NoCharterInForce { message } => (ReasonCode::NoCharterInForce, message.clone()),
         DenyReason::EmptyChain => (ReasonCode::EmptyChain, String::new()),
         DenyReason::InvalidRequest { principal, message } => (
             ReasonCode::InvalidRequest,

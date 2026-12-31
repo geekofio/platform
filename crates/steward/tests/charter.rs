@@ -18,8 +18,8 @@ use geekofio_store::text::hex;
 use sqlx::PgPool;
 
 const NONE: &str = "no charter version is recorded as in force\n";
-const WARNING: &str = "The record is kept for good. Nothing compares it with the policies the \
-                       gateway loads yet, so recording it changes no permission today.\n";
+const WARNING: &str = "The record is kept for good. While it is the latest, a gateway with other \
+                       policy files refuses every call.\n";
 const SAME: &str = "this build carries the same policies\n";
 
 const OTHER: PolicyFiles<'static> = PolicyFiles {

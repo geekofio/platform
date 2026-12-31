@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use geekofio_gateway::DenyReason;
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::{ApprovalRefusal, Call, ServiceError};
 use geekofio_store::ledger::{self, Micros};
 use geekofio_store::{agents, lease};
@@ -67,11 +67,12 @@ async fn a_lapsed_lease_or_an_overdrawn_budget_registers_nothing(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_refused_proposal_can_never_be_activated(pool: PgPool) {
     let world = World::new(pool).await;
-    let strict = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let strict = world.forbidding("createSubordinate").await;
     let outcome = strict.call(&uid("worker"), create("no", 1)).await.unwrap();
     assert_eq!(denied(outcome), not_permitted("boss"));
     world.tally(1).await;
     assert_never_starts(&world, "no").await;
+    world.record(PolicyFiles::CARRIED).await;
     // The name is spent with it.
     let again = denied(world.call("worker", create("no", 1)).await);
     assert!(

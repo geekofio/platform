@@ -5,13 +5,15 @@ mod common;
 
 use std::time::SystemTime;
 
+use common::store::DAY;
 use common::store::any::{self, agents};
 use common::store::approval::{AS_GATEWAY, AS_STEWARD, context, file, publish};
-use common::store::{DAY, charter_engine};
 use common::*;
+use geekofio_gateway::PolicyFiles;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_service::{Call, Config, Gateway, Outcome};
 use geekofio_steward::{DONE, REFUSED, Setup};
+use geekofio_store::charter::{self, Release};
 use geekofio_store::ledger::{self, Micros};
 use serde_json::json;
 use sqlx::PgPool;
@@ -51,7 +53,13 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         approval_wait: DAY,
         key_connections: 8,
     };
-    let gateway = Gateway::new(charter_engine(), books, config).unwrap();
+    let release = Release {
+        version: "v1.0.0".to_owned(),
+        commit: [1; 20],
+        policies: PolicyFiles::CARRIED.sha256(),
+    };
+    charter::adopt(&steward, &release).await.unwrap();
+    let gateway = Gateway::new(PolicyFiles::CARRIED, books, config).unwrap();
 
     let fund = Call::FundSubordinate {
         agent: "lead".to_owned(),

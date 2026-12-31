@@ -343,7 +343,7 @@ async fn a_subordinates_kind_lists_only_actions_this_build_knows(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_new_kind_does_not_hold_what_the_policies_refuse(pool: PgPool) {
     let world = World::new(pool).await;
-    let gateway = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let gateway = world.forbidding("createSubordinate").await;
     let new = create_of("new", kind("reader", &["readTask"]));
 
     let outcome = gateway.call(&uid("lead"), new).await.unwrap();

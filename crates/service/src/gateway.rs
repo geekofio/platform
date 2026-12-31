@@ -5,19 +5,20 @@
 use std::time::Duration;
 
 use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
-use geekofio_gateway::{Decision, DenyReason, Engine};
+use geekofio_gateway::{Decision, DenyReason, PolicyFiles};
 use geekofio_store::approval::{self, Claim, RequestId};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::admission::Admission;
 use crate::call::check_length;
+use crate::charter::Policies;
 use crate::error::registry;
 use crate::flag::flagged;
 use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
 use crate::{
-    ApprovalRefusal, Call, Outcome, Permit, Refusal, ServiceError, TooFewKeyConnections, kind,
+    ApprovalRefusal, Call, ConstructionError, Outcome, Permit, Refusal, ServiceError, kind,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -34,20 +35,27 @@ pub struct Config {
 }
 
 pub struct Gateway {
-    engine: Engine,
+    pub(crate) policies: Policies,
     pub(crate) pool: PgPool,
     pub(crate) config: Config,
     pub(crate) admission: Admission,
 }
 
 impl Gateway {
+    /// Decides by `policies`, which in production are [`PolicyFiles::CARRIED`], and only while
+    /// the latest record of the charter in force names their hash.
+    ///
     /// Every connection in `pool` must hold the gateway's role. The connections that hold keys
     /// take `pool`'s connect options at the first [`Gateway::act`] and keep them, so a later
     /// change to `pool` does not reach them. While they cannot connect, `act` answers
     /// [`ServiceError::Keys`] and does nothing.
-    pub fn new(engine: Engine, pool: PgPool, config: Config) -> Result<Self, TooFewKeyConnections> {
+    pub fn new(
+        policies: PolicyFiles<'_>,
+        pool: PgPool,
+        config: Config,
+    ) -> Result<Self, ConstructionError> {
         Ok(Self {
-            engine,
+            policies: Policies::load(policies)?,
             pool,
             admission: Admission::new(config.key_connections)?,
             config,
@@ -64,13 +72,15 @@ impl Gateway {
     /// - an `allow` entry with no permit
     /// - a refused proposal not yet retired
     ///
-    /// A stop that commits after the last look can have the database refuse the filing. That
-    /// returns [`ServiceError::Approval`] of [`StoreError::Stopped`], after an `overtaken` entry
-    /// that cancels the `needs_approval` one, unless the log cannot take it. A stop that commits
-    /// while the request is being filed leaves it [`Outcome::Held`] and already ended.
+    /// A held call gets its last look in the transaction that files its request, so that one
+    /// refused there is never filed. A stop that commits before the filing has the database
+    /// refuse it. That returns [`ServiceError::Approval`] of [`StoreError::Stopped`], after an
+    /// `overtaken` entry that cancels the `needs_approval` one, unless the log cannot take it.
+    /// A stop that commits between the last look and the filing's commit leaves the call
+    /// [`Outcome::Held`] and already ended.
     ///
-    /// An `allow` also stays uncancelled when the `overtaken` entry cannot be written. The
-    /// log then says more was permitted than was, never less.
+    /// An `allow` or a `needs_approval` also stays uncancelled when the `overtaken` entry cannot
+    /// be written. The log then says more was permitted or filed than was, never less.
     pub async fn call(&self, agent: &EntityUid, call: Call) -> Result<Outcome, ServiceError> {
         let logged = self.decide(agent, &call, Stage::Call).await?;
         let registered = logged.registered.as_ref();
@@ -95,9 +105,13 @@ impl Gateway {
                 {
                     return Ok(refused(reason));
                 }
-                let proposal = logged.proposal();
-                match approval::request(&self.pool, &proposal, self.config.approval_wait).await {
-                    Ok(id) => Ok(Outcome::Held(id)),
+                match self.file_held(agent, &call, &logged).await {
+                    Ok(Ok(id)) => Ok(Outcome::Held(id)),
+                    Ok(Err(message)) => {
+                        let cancels = Some(&logged.entry);
+                        let overtaken = self.overtaken(&logged, None, cancels, registered, message);
+                        overtaken.await.map(refused)
+                    }
                     Err(error) => {
                         // The filing error is the one to report.
                         if matches!(error, StoreError::Stopped) {
@@ -276,6 +290,7 @@ impl Gateway {
     ) -> Result<Judged, ServiceError> {
         let records = Records {
             pool: &self.pool,
+            policies: &self.policies,
             approval_threshold_micros: self.config.approval_threshold_micros,
         };
         let mut draft = Draft {
@@ -305,7 +320,11 @@ impl Gateway {
         };
         let decision = match asked.and_then(entities) {
             Ok((context, entities, unapproved_kind)) => {
-                match self.engine.decide(&subject.request(&context, &entities)) {
+                match self
+                    .policies
+                    .engine
+                    .decide(&subject.request(&context, &entities))
+                {
                     // The same refusal, saying whether the lease was read at all.
                     Decision::Deny(DenyReason::LeaseLapsed) => {
                         Decision::Deny(lapsed(&subject.reading))

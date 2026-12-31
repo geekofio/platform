@@ -7,16 +7,16 @@ pub mod any;
 pub mod charter;
 pub mod held;
 pub mod kinds;
+pub mod recorded;
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use any::agents;
-use charter::charter_engine;
 use geekofio_audit::{Anchor, Head};
 use geekofio_gateway::cedar_policy::EntityUid;
-use geekofio_gateway::{DenyReason, Engine};
+use geekofio_gateway::{DenyReason, PolicyFiles};
 use geekofio_service::{ApprovalRefusal, Call, Config, Gateway, Outcome, Permit, Refusal};
 use geekofio_store::approval::{self, Filed, Pending, RequestId};
 use geekofio_store::ledger::{self, Account, Micros};
@@ -69,19 +69,8 @@ impl Row {
     }
 }
 
-/// The charter's policies with one action forbidden besides, so that a policy refuses a
-/// call that everything ahead of the engine lets by.
-pub fn gateway_forbidding(pool: PgPool, action: &str) -> Gateway {
-    let forbid = format!("forbid (principal, action == Geekofio::Action::\"{action}\", resource);");
-    let set = |name| format!("{}\n{forbid}", charter::charter_file(name));
-    let engine = Engine::new(
-        &charter::charter_file("schema.cedarschema"),
-        &set("permitted.cedar"),
-        &set("autonomous.cedar"),
-    )
-    .unwrap();
-    Gateway::new(engine, pool, config()).unwrap()
-}
+// The steward's own entries, which the gateway writes ahead of its next one.
+const ADOPTION: &str = r#"'Geekofio::Action::"adoptCharterVersion"'"#;
 
 pub struct World {
     pub owner: PgPool,
@@ -115,8 +104,9 @@ pub fn config() -> Config {
     }
 }
 
+/// Over the carried files. It permits only while they are the ones recorded.
 pub fn gateway_over(pool: PgPool) -> Gateway {
-    Gateway::new(charter_engine(), pool, config()).unwrap()
+    Gateway::new(PolicyFiles::CARRIED, pool, config()).unwrap()
 }
 
 impl World {
@@ -129,6 +119,13 @@ impl World {
     }
 
     pub async fn unleased(pool: PgPool) -> Self {
+        let world = Self::unrecorded(pool).await;
+        world.record(PolicyFiles::CARRIED).await;
+        world
+    }
+
+    /// With no charter recorded as in force, and no lease.
+    pub async fn unrecorded(pool: PgPool) -> Self {
         geekofio_store::migrate(&pool).await.unwrap();
         let books = session(&pool, "set role geekofio_gateway", 2).await;
         let steward = session(&pool, "set role geekofio_steward", 1).await;
@@ -169,6 +166,12 @@ impl World {
         world
     }
 
+    /// How many entries the calls have put in the log.
+    pub async fn entries(&self) -> i64 {
+        self.count(&format!("geekofio.audit_entry where action <> {ADOPTION}"))
+            .await
+    }
+
     pub async fn join(&self, parent: &str, agent: &str) {
         agents::propose_subordinate(&self.books, &uid(parent), &uid(agent), soon())
             .await
@@ -197,11 +200,11 @@ impl World {
     }
 
     pub async fn log(&self) -> Vec<Row> {
-        sqlx::query_as(
+        sqlx::query_as(AssertSqlSafe(format!(
             "select sequence, chain, action, resource, context::text, outcome, reason, detail,
                     hash
-               from geekofio.audit_entry order by sequence",
-        )
+               from geekofio.audit_entry where action <> {ADOPTION} order by sequence"
+        )))
         .fetch_all(&self.owner)
         .await
         .unwrap()
@@ -250,7 +253,7 @@ impl World {
     /// The log grew by exactly `entries`.
     pub async fn tally(&self, entries: i64) {
         self.decided.set(self.decided.get() + entries);
-        assert_eq!(self.count("geekofio.audit_entry").await, self.decided.get());
+        assert_eq!(self.entries().await, self.decided.get());
         if self.decided.get() % 3 != 0 {
             let head = audit::head(&self.books).await.unwrap();
             self.heads.borrow_mut().push(head);
@@ -321,7 +324,7 @@ impl World {
     /// The log is whole from its start and from every head taken on the way, and holds
     /// exactly the entries the calls and claims account for.
     pub async fn finish(&self) {
-        assert_eq!(self.count("geekofio.audit_entry").await, self.decided.get());
+        assert_eq!(self.entries().await, self.decided.get());
         let head = audit::head(&self.books).await.unwrap();
         audit::verify(&self.books, &head).await.unwrap();
         audit::verify_from(&self.books, &Anchor::never_anchored())

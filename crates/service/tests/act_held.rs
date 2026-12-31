@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use common::act::*;
 use common::held::LOG;
+use common::recorded::Sources;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_gateway::Engine;
+use geekofio_gateway::PolicyFiles;
 use geekofio_service::{Acted, Config, Gateway, ServiceError};
 use geekofio_store::approval::RequestId;
 use geekofio_store::ledger::{self, Micros};
@@ -40,7 +41,7 @@ async fn a_held_create_waits_and_then_starts_once(pool: PgPool) {
     // Asking again writes nothing while the steward has not decided.
     let again = act(&world, "lead", "k", create("new", BIG)).await;
     assert_eq!(again, Acted::Held(request));
-    assert_eq!(world.count("geekofio.audit_entry").await, 1);
+    assert_eq!(world.entries().await, 1);
     assert!(proposed(&world, "new").await);
     assert_eq!(movements(&world).await, 0);
 
@@ -254,8 +255,7 @@ async fn an_approval_ends_when_the_threshold_moves_past_its_amount(pool: PgPool)
         approval_threshold_micros: BIG,
         ..common::config()
     };
-    let engine = charter::charter_engine();
-    let moved = Gateway::new(engine, world.books.clone(), config).unwrap();
+    let moved = Gateway::new(PolicyFiles::CARRIED, world.books.clone(), config).unwrap();
 
     let acted = act_on(&moved, "lead", "k", create("new", BIG)).await;
 
@@ -272,14 +272,9 @@ async fn an_approved_action_that_became_free_is_carried_out_on_its_approval(pool
     let world = World::new(pool).await;
     let request = held_create(&world, "k", "new").await;
     world.answer(request, true).await;
-    let permitted = charter::charter_file("permitted.cedar");
-    let engine = Engine::new(
-        &charter::charter_file("schema.cedarschema"),
-        &permitted,
-        &permitted,
-    )
-    .unwrap();
-    let freer = Gateway::new(engine, world.books.clone(), common::config()).unwrap();
+    let mut sources = Sources::charter();
+    sources.autonomous = sources.permitted.clone();
+    let freer = world.recorded_gateway(&sources).await;
 
     done(act_on(&freer, "lead", "k", create("new", BIG)).await);
 

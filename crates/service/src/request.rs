@@ -11,6 +11,7 @@ use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::call::check_actor;
+use crate::charter::Policies;
 use crate::error::{ledger as ledger_refusal, registry, registry_refused};
 use crate::{Call, kind as kinds};
 
@@ -41,6 +42,7 @@ pub(crate) struct Asked {
 
 pub(crate) struct Records<'a> {
     pub(crate) pool: &'a PgPool,
+    pub(crate) policies: &'a Policies,
     pub(crate) approval_threshold_micros: i64,
 }
 
@@ -55,6 +57,12 @@ impl Records<'_> {
         check_actor(actor)?;
         let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
         draft.chain = chain.uids();
+        // Ahead of the one write, so that no name is spent without a charter in force.
+        let _ = self
+            .policies
+            .in_force(self.pool)
+            .await
+            .map_err(|message| DenyReason::NoCharterInForce { message })?;
         let resource = call.resource()?;
         let mut entities = chain.entities().map_err(registry)?;
         kinds::permits(&chain, call.action())?;

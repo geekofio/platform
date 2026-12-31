@@ -6,12 +6,14 @@ use std::time::SystemTime;
 use geekofio_audit::Entry;
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
-use geekofio_store::approval::RequestId;
-use geekofio_store::lease::LeaseState;
+use geekofio_store::approval::{self, RequestId};
+use geekofio_store::charter::RecordId;
+use geekofio_store::lease::{LeaseReading, LeaseState};
 use geekofio_store::stop::StopId;
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgConnection;
 
+use crate::charter::Policies;
 use crate::logged::Logged;
 use crate::{Call, Gateway, ServiceError};
 
@@ -35,10 +37,17 @@ impl<'a> Subordinate<'a> {
     }
 }
 
+/// What the last look found a permit to rest on.
+pub(crate) struct Holds {
+    pub(crate) until: SystemTime,
+    pub(crate) stop: Option<StopId>,
+    pub(crate) record: RecordId,
+}
+
 impl Gateway {
-    /// Until when a permit for `call` holds, and the latest stop it was decided under. If it holds no longer, that is logged, naming
-    /// the `allow` entry it cancels, the `doomed` subordinate is retired and the reason
-    /// comes back.
+    /// What a permit for `call` rests on. If it holds no longer, that is logged, naming the
+    /// `allow` entry it cancels, the `doomed` subordinate is retired and the reason comes
+    /// back.
     pub(crate) async fn recheck(
         &self,
         agent: &EntityUid,
@@ -47,17 +56,57 @@ impl Gateway {
         claim: Option<RequestId>,
         allowed: Option<&Entry>,
         doomed: Option<&EntityUid>,
-    ) -> Result<Result<(SystemTime, Option<StopId>), DenyReason>, ServiceError> {
+    ) -> Result<Result<Holds, DenyReason>, ServiceError> {
         let subordinate = Subordinate::of(call, &logged.resource);
         let current = match self.pool.acquire().await {
             // One connection for every read, so that no wait for the pool comes between them.
-            Ok(mut connection) => current(&mut connection, agent, subordinate, logged.stop()).await,
+            Ok(mut connection) => {
+                let stop = logged.stop();
+                current(&mut connection, &self.policies, agent, subordinate, stop).await
+            }
             Err(error) => Err(StoreError::from(error).to_string()),
         };
-        let message = match current {
-            Ok(holds) => return Ok(Ok(holds)),
-            Err(message) => message,
-        };
+        match current {
+            Ok(holds) => Ok(Ok(holds)),
+            Err(message) => self
+                .overtaken(logged, claim, allowed, doomed, message)
+                .await
+                .map(Err),
+        }
+    }
+
+    /// Files the steward's request for a held call, unless something the last look reads no
+    /// longer holds in the transaction that files it. Then nothing is filed and why comes back.
+    pub(crate) async fn file_held(
+        &self,
+        agent: &EntityUid,
+        call: &Call,
+        logged: &Logged,
+    ) -> Result<Result<RequestId, String>, StoreError> {
+        let mut transaction = approval::filing(&self.pool).await?;
+        let proposal = logged.proposal();
+        let wait = self.config.approval_wait;
+        let id = approval::request_in(&mut transaction, &proposal, wait).await?;
+        let subordinate = Subordinate::of(call, &logged.resource);
+        let stop = logged.stop();
+        if let Err(message) =
+            current(&mut transaction, &self.policies, agent, subordinate, stop).await
+        {
+            return Ok(Err(message));
+        }
+        transaction.commit().await?;
+        Ok(Ok(id))
+    }
+
+    /// Logs that the call was overtaken, retires the `doomed` subordinate and gives the reason.
+    pub(crate) async fn overtaken(
+        &self,
+        logged: &Logged,
+        claim: Option<RequestId>,
+        allowed: Option<&Entry>,
+        doomed: Option<&EntityUid>,
+        message: String,
+    ) -> Result<DenyReason, ServiceError> {
         let reason = DenyReason::Overtaken { message };
         let decision = Decision::Deny(reason.clone());
         if let Err(error) = self.append(logged, claim, allowed, &decision).await {
@@ -66,19 +115,20 @@ impl Gateway {
             return Err(error);
         }
         self.withdraw(doomed).await?;
-        Ok(Err(reason))
+        Ok(reason)
     }
 }
 
 /// The earliest of the lease's expiry and those of the acting agent's chain and the
-/// subordinate's, or why one of them is not current. `stop` is the latest stop when the call
-/// was decided.
+/// subordinate's, or why one of them, or the charter in force, is not current. `stop` is the
+/// latest stop when the call was decided.
 pub(crate) async fn current(
     connection: &mut PgConnection,
+    policies: &Policies,
     agent: &EntityUid,
     subordinate: Subordinate<'_>,
     stop: Option<StopId>,
-) -> Result<(SystemTime, Option<StopId>), String> {
+) -> Result<Holds, String> {
     let why = |error: StoreError| error.to_string();
     let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
     let mut until = chain.valid_until();
@@ -100,7 +150,29 @@ pub(crate) async fn current(
     if let Some(subordinate) = subordinate {
         until = until.min(subordinate);
     }
-    // The lease is read last, so that its clock also judges the expiries read above.
+    let (record, lease) = charter_and_lease(connection, policies, stop).await?;
+    if lease.now >= until {
+        return Err("an agent the call depends on has expired".to_owned());
+    }
+    Ok(Holds {
+        until: until.min(lease.expires_at),
+        stop: lease.stop,
+        record,
+    })
+}
+
+/// The record of the charter in force and then the lease, or why they no longer allow what was
+/// decided under `stop`. The lease is read last, so that nothing that ends it during the other
+/// read is missed, and so that its clock also judges any expiry read before this.
+pub(crate) async fn charter_and_lease(
+    connection: &mut PgConnection,
+    policies: &Policies,
+    stop: Option<StopId>,
+) -> Result<(RecordId, LeaseReading), String> {
+    let record = policies
+        .in_force(&mut *connection)
+        .await
+        .map_err(|why| format!("no matching charter is in force: {why}"))?;
     let lease = lease::read(&mut *connection).await;
     match lease.state() {
         LeaseState::Current => {}
@@ -115,8 +187,5 @@ pub(crate) async fn current(
     if lease.stop != stop {
         return Err("the steward has stopped the system".to_owned());
     }
-    if lease.now >= until {
-        return Err("an agent the call depends on has expired".to_owned());
-    }
-    Ok((until.min(lease.expires_at), lease.stop))
+    Ok((record, lease))
 }

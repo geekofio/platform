@@ -15,6 +15,11 @@ fn each_is_recorded_under_its_own_code_with_its_detail() {
     for (reason, code, detail) in [
         (DenyReason::Stopped, ReasonCode::Stopped, ""),
         (
+            DenyReason::NoCharterInForce { message: text() },
+            ReasonCode::NoCharterInForce,
+            "what happened",
+        ),
+        (
             DenyReason::InvalidIdentifier { message: text() },
             ReasonCode::InvalidIdentifier,
             "what happened",

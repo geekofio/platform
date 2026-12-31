@@ -4,11 +4,13 @@ mod common;
 
 use std::time::SystemTime;
 
-use common::store::approval::{AS_GATEWAY, Action, context, file, uid};
-use common::store::{DAY, charter_engine};
+use common::store::DAY;
+use common::store::approval::{AS_GATEWAY, AS_STEWARD, Action, context, file, uid};
 use common::*;
+use geekofio_gateway::PolicyFiles;
 use geekofio_service::{Call, Config, Gateway, Kind, Outcome};
 use geekofio_steward::{DONE, USAGE};
+use geekofio_store::charter::{self, Release};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -39,7 +41,14 @@ async fn setup(pool: &PgPool, actions: &str) -> Gateway {
         approval_wait: DAY,
         key_connections: 8,
     };
-    Gateway::new(charter_engine(), books, config).unwrap()
+    let release = Release {
+        version: "v1.0.0".to_owned(),
+        commit: [1; 20],
+        policies: PolicyFiles::CARRIED.sha256(),
+    };
+    let steward = session(pool, AS_STEWARD).await;
+    charter::adopt(&steward, &release).await.unwrap();
+    Gateway::new(PolicyFiles::CARRIED, books, config).unwrap()
 }
 
 /// The number of the request that `boss` is held for, on asking for a subordinate.

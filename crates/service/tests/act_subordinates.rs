@@ -6,6 +6,7 @@ use common::act::*;
 use common::any::agents;
 use common::*;
 use geekofio_audit::ReasonCode;
+use geekofio_gateway::PolicyFiles;
 use geekofio_service::{Acted, Call};
 use geekofio_store::ledger::{self, Micros};
 use sqlx::PgPool;
@@ -166,12 +167,13 @@ async fn a_create_that_is_refused_leaves_no_subordinate(pool: PgPool) {
     assert_eq!(refusal(taken), ReasonCode::RegistryRefused);
     assert!(active(&world, "peer").await);
     // Refused by a policy, after the name was registered.
-    let forbidding = gateway_forbidding(world.books.clone(), "createSubordinate");
+    let forbidding = world.forbidding("createSubordinate").await;
     let denied = act_on(&forbidding, "lead", "c", create("new", 1)).await;
     assert_eq!(refusal(denied), ReasonCode::NotPermitted);
     assert!(retired(&world, "new").await);
     assert_eq!(movements(&world).await, 0);
 
+    world.record(PolicyFiles::CARRIED).await;
     done(act(&world, "lead", "d", create("other", 1)).await);
 }
 
@@ -207,7 +209,7 @@ async fn a_name_that_is_no_agent_is_refused_under_no_key(pool: PgPool) {
         assert_eq!(refusal(acted), ReasonCode::InvalidIdentifier);
     }
     assert_eq!(world.count("geekofio.action").await, 0);
-    assert_eq!(world.count("geekofio.audit_entry").await, 2);
+    assert_eq!(world.entries().await, 2);
 }
 
 #[sqlx::test(migrations = false)]
