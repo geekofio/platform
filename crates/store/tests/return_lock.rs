@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use books::*;
 use common::session;
-use geekofio_store::{ledger, transaction};
+use geekofio_store::ledger::{self, Account, LedgerError};
+use geekofio_store::transaction;
 use sqlx::{PgConnection, PgPool};
 
 // A plan that reads the table from its start, so that only the ordering decides which of the
@@ -43,6 +44,39 @@ async fn until_one_waits(pool: &PgPool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the return did not wait");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_return_is_told_what_the_child_has_free(pool: PgPool) {
+    let books = tree(pool).await;
+    ledger::fund(&books.steward, "root", micros(1_000), "", None)
+        .await
+        .unwrap();
+    for (child, held) in [("a", 250), ("c", 90)] {
+        ledger::delegate(&books.gateway, "root", child, micros(held), "", None)
+            .await
+            .unwrap();
+
+        let mut open = transaction(&books.gateway).await.unwrap();
+        let free = ledger::hold_return_in(&mut open, child).await.unwrap();
+        assert_eq!(free, held, "{child}");
+        ledger::give_back_in(&mut open, child, "root", micros(free), "", None)
+            .await
+            .unwrap();
+        open.commit().await.unwrap();
+
+        for (agent, left) in [("root", 1_000), (child, 0)] {
+            let balance = ledger::balance(&books.gateway, Account::Agent(agent)).await;
+            assert_eq!(balance.unwrap(), left, "{agent}");
+        }
+    }
+
+    let mut open = transaction(&books.gateway).await.unwrap();
+    let unknown = ledger::hold_return_in(&mut open, "nobody").await;
+    assert!(
+        matches!(unknown, Err(LedgerError::UnknownAccount)),
+        "{unknown:?}"
+    );
 }
 
 /// A delegation holds the parent's account and then asks for the child's. A return that held

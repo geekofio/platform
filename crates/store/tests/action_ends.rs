@@ -7,11 +7,14 @@ mod acts;
 mod books;
 mod common;
 
+use std::collections::HashSet;
+
 use acts::*;
 use books::*;
 use common::approval::{answer, claim, expire, file, publish};
 use common::audit::append;
 use common::{migrate, session};
+use geekofio_gateway::cedar_policy::{Context, RestrictedExpression};
 use geekofio_store::action::{self, ActionError, Caller, Ending, State};
 use geekofio_store::approval::{self, RequestId, Standing};
 use geekofio_store::{StoreError, stop, transaction};
@@ -140,6 +143,35 @@ async fn a_right_whose_connection_is_gone_says_so(pool: PgPool) {
     end_holders(&pool).await;
 
     assert!(!held.is_live().await);
+    // Releasing asks the server, so it cannot pass over a connection that is gone.
+    let released = held.release().await;
+    assert!(
+        matches!(released, Err(ActionError::Database(_))),
+        "{released:?}"
+    );
+}
+
+#[test]
+fn a_digest_is_of_its_action_resource_and_parameters() {
+    let parameters = |micros| {
+        let amount = RestrictedExpression::new_long(micros);
+        Context::from_pairs([("amountMicros".to_owned(), amount)]).unwrap()
+    };
+    let digest =
+        |name, resource, micros| action::digest(name, resource, &parameters(micros)).unwrap();
+    let digests = [
+        digest("fundSubordinate", "a", 1),
+        digest("retireSubordinate", "a", 1),
+        digest("fundSubordinate", "b", 1),
+        digest("fundSubordinate", "a", 2),
+    ];
+
+    assert_eq!(digest("fundSubordinate", "a", 1), digests[0]);
+    let distinct: HashSet<_> = digests.iter().collect();
+    assert_eq!(distinct.len(), digests.len());
+    for one in digests {
+        assert!(one.iter().any(|byte| *byte != one[0]), "{one:?}");
+    }
 }
 
 /// Ends the sessions that hold an advisory lock, and returns once they are gone.
