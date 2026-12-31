@@ -73,7 +73,7 @@ pub enum RedeemRefusal {
     CharterReplaced,
     #[error("the lease has lapsed")]
     LeaseLapsed,
-    /// The system is stopped, or has been since the permit's decision.
+    /// The system is stopped, or was after the permit's decision and has a check-in since.
     #[error("the steward has stopped the system")]
     Stopped,
     #[error("the steward has never checked in")]
@@ -111,6 +111,9 @@ impl RedeemRefusal {
 ///     resource: Box::new(r#"Geekofio::Task::"t""#.parse().unwrap()),
 ///     sequence: 0,
 ///     hash: [0; 32],
+///     valid_until: std::time::SystemTime::UNIX_EPOCH,
+///     stop: None,
+///     record: todo!(),
 /// };
 /// ```
 ///
@@ -140,7 +143,6 @@ impl RedeemRefusal {
 ///     Permit::new(agent, call, resource, entry, todo!())
 /// }
 /// ```
-#[derive(Debug)]
 #[must_use]
 pub struct Permit {
     agent: EntityUid,
@@ -152,6 +154,16 @@ pub struct Permit {
     valid_until: SystemTime,
     stop: Option<StopId>,
     record: RecordId,
+}
+
+/// Leaves the call out, which only [`Permit::redeem`] gives.
+impl fmt::Debug for Permit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Permit")
+            .field("sequence", &self.sequence)
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Permit {
@@ -172,16 +184,6 @@ impl Permit {
             sequence: entry.sequence,
             hash: entry.hash,
         }
-    }
-
-    /// For display and logging. Acting on it goes through [`Permit::redeem`].
-    pub fn agent(&self) -> &EntityUid {
-        &self.agent
-    }
-
-    /// For display and logging. Acting on it goes through [`Permit::redeem`].
-    pub fn call(&self) -> &Call {
-        &self.call
     }
 
     /// The sequence number of the decision's log entry.
@@ -213,7 +215,12 @@ impl Permit {
     ///   retires. The one it creates is still proposed, so redeem before activating it.
     ///
     /// The agents are read first and the lease last. Nothing that changes after its read is
-    /// seen, so act at once.
+    /// seen, so act at once. The reads are on a connection of their own, which does not see an
+    /// executor's uncommitted writes.
+    ///
+    /// A refusal undoes nothing: a claim's approval stays used, the `allow` entry stays, and a
+    /// proposed subordinate stays proposed with its name spent. Ask again with
+    /// [`Gateway::call`].
     pub async fn redeem(self, gateway: &Gateway) -> Result<(EntityUid, Call), RedeemRefusal> {
         let mut connection = gateway
             .pool

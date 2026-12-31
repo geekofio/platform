@@ -96,8 +96,6 @@ async fn every_free_action_is_permitted_and_logged(pool: PgPool) {
             // The permit names this entry and this call.
             assert_eq!(permit.sequence(), u64::try_from(row.sequence).unwrap());
             assert_eq!(permit.hash().to_vec(), row.hash);
-            assert_eq!(permit.agent(), &uid(agent));
-            assert_eq!(permit.call(), &call);
             let redeemed = permit.redeem(&world.gateway).await;
             assert_eq!(redeemed, Ok((uid(agent), call)));
         }
@@ -146,7 +144,8 @@ async fn every_approval_action_is_held_and_claimed_once(pool: PgPool) {
             assert_eq!(row.chain, chain_of(agent));
             assert_eq!(permit.sequence(), u64::try_from(row.sequence).unwrap());
             assert_eq!(permit.hash().to_vec(), row.hash);
-            assert_eq!(permit.call(), &call);
+            let redeemed = permit.redeem(&world.gateway).await;
+            assert_eq!(redeemed, Ok((uid(agent), call.clone())));
 
             let again = world.claim(agent, call.clone(), id).await;
             assert_eq!(unclaimed(again), ApprovalRefusal::AlreadyUsed);

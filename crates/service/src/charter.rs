@@ -48,7 +48,7 @@ impl Policies {
             .map_err(|unmatched| unmatched.why)
     }
 
-    /// [`Policies::in_force`], saying whether the record was read at all.
+    /// [`Policies::in_force`], saying whether the record was read and trusted.
     pub(crate) async fn matching(
         &self,
         executor: impl PgExecutor<'_>,
@@ -73,5 +73,6 @@ impl Policies {
 /// Why no record lets the policies decide.
 pub(crate) struct Unmatched {
     pub(crate) why: String,
+    /// The record could not be read and trusted.
     pub(crate) unread: bool,
 }

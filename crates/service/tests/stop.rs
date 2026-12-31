@@ -234,6 +234,7 @@ async fn an_unreadable_stop_record_permits_nothing(pool: PgPool) {
 async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     let world = World::new(pool).await;
     let during = permitted(world.call("lead", read_task()).await);
+    let resumed = permitted(world.call("lead", read_task()).await);
     let after = permitted(world.call("lead", read_task()).await);
 
     halt(&world).await;
@@ -241,6 +242,9 @@ async fn a_permit_from_before_a_stop_is_dead_after_the_resume(pool: PgPool) {
     assert_eq!(redeemed, Err(RedeemRefusal::Stopped));
 
     resume(&world).await;
+    // A resume renews nothing.
+    let redeemed = resumed.redeem(&world.gateway).await;
+    assert_eq!(redeemed, Err(RedeemRefusal::LeaseLapsed));
     lease::check_in(&world.steward, DAY).await.unwrap();
     let redeemed = after.redeem(&world.gateway).await;
     assert_eq!(redeemed, Err(RedeemRefusal::Stopped));

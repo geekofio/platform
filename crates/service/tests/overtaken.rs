@@ -10,7 +10,7 @@ use common::held::*;
 use common::*;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{Call, Outcome, RedeemRefusal, ServiceError};
-use geekofio_store::lease;
+use geekofio_store::{StoreError, lease};
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -192,10 +192,8 @@ async fn a_permit_is_not_good_past_an_expiry_it_rests_on(pool: PgPool) {
     until_expired(&world, "worker").await;
     // The lease and the record still hold.
     let redeemed = late.redeem(&world.gateway).await;
-    assert!(
-        matches!(redeemed, Err(RedeemRefusal::Agent(_))),
-        "{redeemed:?}"
-    );
+    let expired = StoreError::AgentExpired(text("worker")).to_string();
+    assert_eq!(redeemed, Err(RedeemRefusal::Agent(expired)));
     world.finish().await;
 }
 

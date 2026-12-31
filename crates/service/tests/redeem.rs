@@ -9,7 +9,7 @@ use common::recorded::*;
 use common::*;
 use geekofio_gateway::PolicyFiles;
 use geekofio_service::{Call, Gateway, Permit, RedeemRefusal};
-use geekofio_store::lease;
+use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 async fn permit(world: &World, agent: &str, call: Call) -> Permit {
@@ -22,7 +22,7 @@ async fn refusal(world: &World, permit: Permit) -> RedeemRefusal {
 
 fn retired(name: &str) -> RedeemRefusal {
     let agent = text(name);
-    RedeemRefusal::Agent(geekofio_store::StoreError::AgentRetired(agent).to_string())
+    RedeemRefusal::Agent(StoreError::AgentRetired(agent).to_string())
 }
 
 #[sqlx::test(migrations = false)]
@@ -150,7 +150,7 @@ async fn an_expired_agent_voids_a_permit(pool: PgPool) {
 
     world.expire_agent("worker").await;
 
-    let expired = geekofio_store::StoreError::AgentExpired(text("worker"));
+    let expired = StoreError::AgentExpired(text("worker"));
     let why = RedeemRefusal::Agent(expired.to_string());
     assert_eq!(refusal(&world, permit).await, why);
     world.finish().await;
@@ -163,7 +163,7 @@ async fn an_unreachable_database_gives_no_call(pool: PgPool) {
 
     world.books.close().await;
 
-    let why = geekofio_store::StoreError::from(sqlx::Error::PoolClosed).to_string();
+    let why = StoreError::from(sqlx::Error::PoolClosed).to_string();
     let refused = refusal(&world, permit).await;
     assert_eq!(refused, RedeemRefusal::Unreadable(why));
 }
@@ -191,4 +191,78 @@ async fn a_table_that_cannot_be_read_gives_no_call(pool: PgPool) {
             ))
             .await;
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_permit_prints_without_its_call(pool: PgPool) {
+    let world = World::new(pool).await;
+    let permit = permit(&world, "lead", read_task()).await;
+
+    let printed = format!("{permit:?}");
+
+    let (sequence, agent) = (permit.sequence(), uid("lead"));
+    let expected = format!("Permit {{ sequence: {sequence}, agent: {agent:?}, .. }}");
+    assert_eq!(printed, expected);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lease_with_no_check_in_voids_a_permit(pool: PgPool) {
+    let world = World::new(pool).await;
+    let permit = permit(&world, "lead", read_task()).await;
+
+    world.sql("delete from geekofio.steward_check_in").await;
+
+    assert_eq!(refusal(&world, permit).await, RedeemRefusal::NeverCheckedIn);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_subordinate_activated_before_redeeming_voids_its_create(pool: PgPool) {
+    let world = World::new(pool).await;
+    let permit = permit(&world, "lead", create("new", 1)).await;
+
+    agents::activate(&world.books, &uid("new")).await.unwrap();
+
+    let why = StoreError::AgentNotProposed(text("new")).to_string();
+    assert_eq!(refusal(&world, permit).await, RedeemRefusal::Agent(why));
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_registry_that_makes_no_sense_gives_no_call(pool: PgPool) {
+    let world = World::new(pool).await;
+    let misspelt = permit(&world, "worker", read_task()).await;
+    let no_kind = permit(&world, "worker", read_task()).await;
+    let spelling = r#"Geekofio :: Agent :: "boss""#;
+
+    world
+        .sql(format!(
+            "alter table geekofio.ledger_account
+                 drop constraint ledger_account_agent_is_registered;
+             alter table geekofio.agent disable trigger agent_is_final;
+             update geekofio.agent set uid = '{spelling}' where uid = '{}';
+             alter table geekofio.agent enable always trigger agent_is_final",
+            text("boss")
+        ))
+        .await;
+    let why = StoreError::AgentUid(spelling.to_owned()).to_string();
+    let refused = refusal(&world, misspelt).await;
+    assert_eq!(refused, RedeemRefusal::Unreadable(why));
+
+    world
+        .sql(
+            "alter table geekofio.agent_kind_action disable trigger agent_kind_is_final;
+             delete from geekofio.agent_kind_action",
+        )
+        .await;
+    world
+        .sql(format!(
+            "alter table geekofio.agent disable trigger agent_is_final;
+             update geekofio.agent set uid = '{}' where uid = '{spelling}';
+             alter table geekofio.agent enable always trigger agent_is_final",
+            text("boss")
+        ))
+        .await;
+    let why = StoreError::KindUnreadable(text("boss")).to_string();
+    let refused = refusal(&world, no_kind).await;
+    assert_eq!(refused, RedeemRefusal::Unreadable(why));
 }

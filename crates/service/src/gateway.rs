@@ -152,6 +152,7 @@ impl Gateway {
     /// - for a create, a proposed subordinate that can then never start
     /// - an `allow` entry with no permit
     /// - a refused, expired or ended proposal not yet retired
+    /// - a spent approval, its `allow` entry and any proposal, after a refused redeem
     ///
     /// As on [`Gateway::call`], an `allow` stays uncancelled when the `overtaken` entry
     /// cannot be written.

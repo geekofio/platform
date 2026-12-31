@@ -131,7 +131,10 @@ pub(crate) async fn current(
     stop: Option<StopId>,
 ) -> Result<Holds, RedeemRefusal> {
     let why = |error: StoreError| match error {
-        StoreError::Database(_) | StoreError::Time => RedeemRefusal::unreadable(error),
+        StoreError::Database(_)
+        | StoreError::Time
+        | StoreError::AgentUid(_)
+        | StoreError::KindUnreadable(_) => RedeemRefusal::unreadable(error),
         _ => RedeemRefusal::Agent(error.to_string()),
     };
     let chain = agents::chain(&mut *connection, agent).await.map_err(why)?;
