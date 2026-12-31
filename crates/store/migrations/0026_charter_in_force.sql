@@ -19,14 +19,28 @@ create table geekofio.charter_in_force (
             check (pg_catalog.octet_length(policies_sha256) operator(pg_catalog.=) 32)
 );
 
--- Writers take turns, so that ids follow the order of the commits. It runs before the id is
--- drawn.
+-- Writers of the record take turns on the one row here. With no grant on the table no other
+-- role can hold the lock, as any role could an advisory one.
+create table geekofio.charter_in_force_gate (
+    singleton pg_catalog.bool not null default true
+        constraint charter_in_force_gate_once primary key
+        constraint charter_in_force_gate_single check (singleton)
+);
+insert into geekofio.charter_in_force_gate default values;
+
+-- The turn is held to the commit, so that ids follow the order of the commits. It is taken
+-- before the id is drawn. It runs as the owner, which alone can lock the row.
 create function geekofio.charter_in_force_turn() returns pg_catalog.trigger
-    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$
 begin
-    perform pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended('geekofio.charter_in_force', 0));
+    perform from geekofio.charter_in_force_gate for update;
+    if not found then
+        raise exception using
+            errcode = 'object_not_in_prerequisite_state',
+            constraint = 'charter_in_force_gate_missing',
+            message = 'the row that orders writers of the charter record is missing';
+    end if;
     return null;
 end
 $$;
@@ -86,6 +100,13 @@ begin
                 from pg_catalog.pg_class c
                where c.oid operator(pg_catalog.=)
                          'geekofio.charter_in_force'::pg_catalog.regclass::pg_catalog.oid
+              union all
+              select 'table ' operator(pg_catalog.||)
+                         c.oid::pg_catalog.regclass::pg_catalog.text,
+                     c.relacl, c.relowner
+                from pg_catalog.pg_class c
+               where c.oid operator(pg_catalog.=)
+                         'geekofio.charter_in_force_gate'::pg_catalog.regclass::pg_catalog.oid
               union all
               select 'sequence ' operator(pg_catalog.||)
                          c.oid::pg_catalog.regclass::pg_catalog.text,

@@ -6,6 +6,8 @@ mod common;
 #[path = "common/pilot.rs"]
 mod record;
 
+use std::time::Duration;
+
 use adoption::{BROKEN, BY_HAND, COMMIT, POLICIES, broken_row, by_hand, release};
 use common::{code, run, session};
 use geekofio_store::StoreError;
@@ -277,12 +279,13 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
     .await
     .unwrap();
     let path = vec!["search_path=pg_catalog, pg_temp".to_owned()];
-    let fixed = |name: &str| (name.to_owned(), false, Some(path.clone()), true, 0);
+    // Only the one that locks the owner's row runs as the owner.
+    let fixed = |name: &str, definer| (name.to_owned(), definer, Some(path.clone()), true, 0);
     assert_eq!(
         functions,
         [
-            fixed("charter_in_force_allowed"),
-            fixed("charter_in_force_turn")
+            fixed("charter_in_force_allowed", false),
+            fixed("charter_in_force_turn", true)
         ]
     );
 
@@ -491,9 +494,47 @@ async fn a_write_gives_up_on_a_lock_held_too_long(pool: PgPool) {
     held.rollback().await.unwrap();
 }
 
-/// So that the latest id is the latest commit.
+/// How many sessions of this database wait for a lock.
+async fn waiting(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[sqlx::test(migrations = false)]
-async fn an_adoption_waits_for_the_one_before_it_to_commit(pool: PgPool) {
+async fn concurrent_adoptions_take_ids_in_the_order_they_commit(pool: PgPool) {
+    let roles = roles(pool).await;
+    let second = session(&roles.owner, "set role geekofio_steward").await;
+    let mut first = roles.steward.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(insert()))
+        .execute(&mut *first)
+        .await
+        .unwrap();
+
+    let next = tokio::spawn(async move { charter::adopt(&second, &release("v2.0.0")).await });
+    let mut tries = 0;
+    while waiting(&roles.owner).await == 0 {
+        assert!(!next.is_finished() && tries < 300, "it did not wait");
+        tries += 1;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    first.commit().await.unwrap();
+    next.await.unwrap().unwrap();
+
+    let ids: Vec<(i64, String)> =
+        sqlx::query_as("select id, charter_version from geekofio.charter_in_force order by id")
+            .fetch_all(&roles.owner)
+            .await
+            .unwrap();
+    assert_eq!(ids, [(1, "v1.2.3".to_owned()), (2, "v2.0.0".to_owned())]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_adoption_gives_up_on_one_that_does_not_commit(pool: PgPool) {
     let roles = roles(pool).await;
     let second = session(&roles.owner, "set role geekofio_steward").await;
     let mut first = roles.steward.begin().await.unwrap();
@@ -505,10 +546,65 @@ async fn an_adoption_waits_for_the_one_before_it_to_commit(pool: PgPool) {
     let refused = charter::adopt(&second, &release("v2.0.0")).await;
 
     assert!(matches!(refused, Err(AdoptError::Busy)), "{refused:?}");
-    first.commit().await.unwrap();
-    charter::adopt(&second, &release("v2.0.0")).await.unwrap();
-    assert_eq!(
-        charter::in_force(&roles.gateway).await.unwrap(),
-        recorded("v2.0.0")
+    first.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn no_role_but_the_owner_reaches_the_row_writers_take_turns_on(pool: PgPool) {
+    let roles = roles(pool).await;
+    let auditor = session(&roles.owner, AS_AUDITOR).await;
+
+    for session in [&roles.gateway, &roles.steward, &auditor] {
+        for sql in [
+            "select * from geekofio.charter_in_force_gate",
+            "select from geekofio.charter_in_force_gate for update",
+            "lock table geekofio.charter_in_force_gate in access share mode",
+            "lock table geekofio.charter_in_force_gate in exclusive mode",
+            "insert into geekofio.charter_in_force_gate default values",
+            "update geekofio.charter_in_force_gate set singleton = true",
+            "delete from geekofio.charter_in_force_gate",
+            "truncate geekofio.charter_in_force_gate",
+        ] {
+            let sql = format!("begin; {sql}; rollback");
+            let error = raw(session, &sql).await.unwrap_err();
+            assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{sql}");
+            run(session, "rollback").await;
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn advisory_locks_held_by_the_gateway_delay_no_adoption(pool: PgPool) {
+    let roles = roles(pool).await;
+    let mut held = roles.gateway.begin().await.unwrap();
+    for sql in [
+        "select pg_advisory_xact_lock(hashtextextended('geekofio.charter_in_force', 0))",
+        "select pg_advisory_xact_lock(hashtextextended('geekofio.charter_in_force_gate', 0))",
+        "select pg_advisory_xact_lock('geekofio.charter_in_force'::regclass::oid::int8)",
+        "select pg_advisory_xact_lock('geekofio.charter_in_force_gate'::regclass::oid::int8)",
+    ] {
+        sqlx::query(sql).execute(&mut *held).await.unwrap();
+    }
+
+    charter::adopt(&roles.steward, &release("v1.2.3"))
+        .await
+        .unwrap();
+
+    held.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn with_no_row_to_take_turns_on_nothing_is_recorded(pool: PgPool) {
+    let roles = roles(pool).await;
+    run(&roles.owner, "delete from geekofio.charter_in_force_gate").await;
+
+    let refused = charter::adopt(&roles.steward, &release("v1.2.3")).await;
+
+    assert!(
+        matches!(&refused, Err(AdoptError::Database(e))
+            if e.as_database_error().and_then(|e| e.constraint())
+                == Some("charter_in_force_gate_missing")),
+        "{refused:?}"
     );
+    assert_eq!(rows(&roles.owner).await, 0);
 }

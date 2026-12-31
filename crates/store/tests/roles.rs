@@ -550,6 +550,7 @@ async fn the_auditor_reads_the_log_the_stops_the_closes_the_pilots_end_and_no_mo
         "action_held",
         "action_allowed",
         "action_end",
+        "charter_in_force_gate",
         "charter_in_force_id_seq",
         "kept_text",
         "kept_text_id_seq",
