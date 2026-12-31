@@ -40,11 +40,12 @@ async fn each_recheck_takes_one_connection_from_the_pool(pool: PgPool) {
     let gateway = gateway_over(only_one(&world.owner, taken.clone()).await);
 
     // A call with no subordinate, one about an active one and one about a proposed one. Each
-    // count is what the decision takes, its entry's included, and one for the recheck.
+    // count is what the decision takes, the expiry sweep's and its entry's included, and one
+    // for the recheck.
     for (call, connections) in [
-        (read_task(), 6),
-        (fund("worker", 1), 10),
-        (create("new", 1), 12),
+        (read_task(), 7),
+        (fund("worker", 1), 11),
+        (create("new", 1), 13),
     ] {
         let before = taken.load(Ordering::SeqCst);
         allowed(gateway.call(&uid("lead"), call.clone()).await.unwrap());

@@ -55,6 +55,8 @@ impl Records<'_> {
         draft: &mut Draft,
     ) -> Result<Asked, Box<DenyReason>> {
         check_actor(actor)?;
+        // Before any budget is read, so that an expired subordinate's money is back.
+        agents::retire_expired(self.pool).await.map_err(registry)?;
         let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
         draft.chain = chain.uids();
         // Ahead of the one write, so that no name is spent without a charter in force.

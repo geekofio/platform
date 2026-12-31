@@ -10,6 +10,7 @@ use common::model::Server;
 use common::*;
 use geekofio_billing::{Billing, Refusal, StartError};
 use geekofio_model::Refused;
+use geekofio_store::ledger::{self, Account};
 use geekofio_store::{StoreError, lease, stop};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -422,4 +423,30 @@ async fn a_settlement_connection_that_cannot_be_opened_stops_the_start(pool: PgP
     let start = Billing::start(gateway, settlement, client(&server)).await;
 
     assert!(matches!(start, Err(StartError::Database(_))));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_model_call_returns_an_expired_subordinates_money(pool: PgPool) {
+    let (_server, billing) = started(&pool).await;
+    brief(&pool).await;
+    let held = async |name: &str| {
+        let name = uid(name).to_string();
+        ledger::balance(&pool, Account::Agent(&name)).await.unwrap()
+    };
+    let before = held("boss").await;
+    assert_eq!(held("brief").await, PLENTY);
+    sqlx::raw_sql(
+        "alter table geekofio.agent disable trigger agent_is_final;
+         update geekofio.agent set expires_at = created_at + interval '1 microsecond'
+          where uid like '%brief%';
+         alter table geekofio.agent enable always trigger agent_is_final",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    billing.ask(&uid("lead"), ask_for()).await.unwrap();
+
+    assert_eq!(held("brief").await, 0);
+    assert_eq!(held("boss").await, before + PLENTY);
 }

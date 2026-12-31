@@ -108,6 +108,8 @@ impl Billing {
     /// before each request the model client sends, the first included.
     pub async fn ask(&self, agent: &EntityUid, request: Request) -> Result<Answer, Refusal> {
         self.ledger_whole()?;
+        // Before the reservation, so that an expired subordinate's money is back.
+        agents::retire_expired(&self.pool).await?;
         let stop = current(&self.pool, agent).await?;
         let bound = self.client.cost_bound(&request)?;
         let amount = i64::try_from(bound)

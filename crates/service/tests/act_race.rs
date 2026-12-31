@@ -157,8 +157,9 @@ async fn a_commit_whose_answer_is_lost_is_read_back(pool: PgPool) {
     let gateway = gateway_over(proxied);
     let call: Call = fund("worker", 40);
 
-    // The first commit records the key, and the second makes the effect.
-    commits.store(2, Ordering::SeqCst);
+    // The first commit records the key, the second is the expiry sweep's and the third makes
+    // the effect.
+    commits.store(3, Ordering::SeqCst);
     let acted = act_on(&gateway, "lead", "k", call.clone()).await;
 
     assert_eq!(commits.load(Ordering::SeqCst), 0, "no commit was cut");
