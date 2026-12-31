@@ -242,3 +242,47 @@ pub(crate) async fn fund(
     }
     Ok(())
 }
+
+pub(crate) async fn retire(
+    pool: &PgPool,
+    name: &str,
+    yes: bool,
+    out: &mut Report<'_>,
+) -> Result<(), Failure> {
+    let agent = uid(name)?;
+    let text = agent.to_string();
+    let registry = all(pool).await?;
+    let Some(registered) = registry.iter().find(|known| known.uid == text) else {
+        return Err(Failure::Refused(format!(
+            "no agent is registered as {text}: nothing was written"
+        )));
+    };
+    if registered.parent_id.is_some() {
+        return Err(Failure::Refused(format!(
+            "{text} is not a root agent: its parent retires it"
+        )));
+    }
+    let status = registered.own_status();
+    if status != Status::Active {
+        return Err(Failure::Refused(format!("{text} is {}", status.word())));
+    }
+    // Youngest first, so reversed each parent comes before its children.
+    let mut subtree = vec![registered.id];
+    for known in registry.iter().rev() {
+        if known.parent_id.is_some_and(|id| subtree.contains(&id)) && !known.retired {
+            subtree.push(known.id);
+        }
+    }
+    say!(out, "retire {text} and every agent below it");
+    say!(out, "agents below it: {}", subtree.len() - 1);
+    say!(
+        out,
+        "what they have free goes back to the funding source. This cannot be undone"
+    );
+    confirmed(yes)?;
+    out.sending();
+    agents::retire(pool, &agent).await.map_err(unsure)?;
+    out.written();
+    say!(out, "retired {text}");
+    Ok(())
+}

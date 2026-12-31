@@ -199,6 +199,7 @@
         "A failed read of the lease, the registry or the ledger is logged as refused and ends the action under its key, and a create that had already registered its name has spent it.",
         "An approved action that is refused for now, or finds the money gone, stays waiting and is logged on each try.",
         "Stops and resumes are logged when the gateway next writes an entry.",
+        "Each agent retired, whether by its parent, by the steward, with an agent above it or on expiry, gets one entry of its own when the gateway next writes one.",
         "Each entry is chained to the one before it, so changing an earlier entry shows unless the later fingerprints are recomputed too; that, or cutting entries off the end, shows only against a fingerprint kept elsewhere.",
         "With its protections on, the database refuses to change or delete entries.",
         "The steward can check the log and print its latest fingerprint to keep somewhere else.",
@@ -261,7 +262,10 @@
         "The steward sets a monthly cap, and the database refuses to set money aside, or to record a cost other than the charge for a model call already made, if it would pass the cap; while no cap is set it refuses every cost.",
         "A model call's likely highest cost is set aside from the budget and the cap before it is sent.",
         "Each agent has a kind, and the gateway refuses an action that the agent's kind, or that of any agent above it, does not list.",
-        "The gateway refuses a subordinate whose kind lists an action that its parent's does not."
+        "The gateway refuses a subordinate whose kind lists an action that its parent's does not.",
+        "Retiring an agent retires every agent below it, and what none of them has spent or set aside goes back to the agent above, or to the funding source from a top-level agent.",
+        "An agent past its expiry is retired, with those below it, at the next request to the gateway or model call, whoever makes it.",
+        "Only the steward retires a top-level agent, and the gateway every other."
       ],
       "cases": [
         {
@@ -299,12 +303,24 @@
         {
           "says": "An agent asks for a subordinate that may do more than it can. Refused.",
           "test": "crates/service/tests/kinds.rs::a_subordinates_kind_is_within_its_parents"
+        },
+        {
+          "says": "An agent with two levels below it is retired. All three are retired, and what they had free is back with the agent above.",
+          "test": "crates/store/tests/retire_cascade.rs::a_middle_agent_takes_its_line_with_it_and_the_free_money_comes_up"
+        },
+        {
+          "says": "A subordinate expires and an unrelated agent asks for something. Its parent has the money again and can spend it.",
+          "test": "crates/service/tests/retire.rs::an_expired_subordinates_money_is_back_at_the_next_call_by_anyone"
+        },
+        {
+          "says": "The gateway's database role tries to retire a top-level agent, and the steward's a subordinate. Refused.",
+          "test": "crates/store/tests/retire_rules.rs::each_role_retires_only_its_own"
         }
       ],
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "Retiring a subordinate returns only what it holds free, so what its own subordinates hold stays with them.",
+        "A model call that ends after its agent is retired, and costs more than was set aside, leaves that account short, because the rest has already gone back.",
         "Model calls are not checked against the agent's kind."
       ]
     },

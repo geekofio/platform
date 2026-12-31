@@ -284,6 +284,9 @@ async fn dispatch(
         Command::Agents {
             command: Some(AgentsCommand::CreateRoot(new)),
         } => agents::create_root(pool, &new, out).await,
+        Command::Agents {
+            command: Some(AgentsCommand::Retire { name, yes }),
+        } => agents::retire(pool, &name, yes, out).await,
         Command::Kinds {
             command: KindsCommand::List,
         } => kinds::list(pool, out).await,
