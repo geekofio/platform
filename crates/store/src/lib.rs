@@ -28,6 +28,7 @@ pub mod ledger;
 mod migration;
 pub mod pilot;
 pub mod reservation;
+pub mod schema;
 pub mod stop;
 pub mod text;
 mod time;

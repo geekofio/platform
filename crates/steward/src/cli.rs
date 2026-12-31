@@ -9,8 +9,9 @@ use crate::{parse, pilot};
 /// The steward's tool for a geekofio instance.
 ///
 /// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
-/// an argument. The login must be allowed to `set role geekofio_steward`. Its password comes
-/// only from the URL: .pgpass and PGPASSWORD are ignored.
+/// an argument. The login must be allowed to `set role geekofio_steward`, or for `schema` to
+/// `set role geekofio_auditor`. Its password comes only from the URL: .pgpass and PGPASSWORD
+/// are ignored.
 ///
 /// A database on another machine is reached only with full TLS verification.
 ///
@@ -26,6 +27,7 @@ use crate::{parse, pilot};
 ///      not have happened, and the message says so: check before running it again.
 ///   4  `stop` only: not confirmed stopped. Run `stop` again, which is harmless.
 ///   5  a fault in the tool itself. A write already sent may or may not have happened.
+///   6  `schema check` only: the database's protections differ from this release's.
 #[derive(Debug, Parser)]
 #[command(name = "geekofio-steward", verbatim_doc_comment)]
 pub(crate) struct Cli {
@@ -136,6 +138,27 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Whether the database's protections are the ones this release ships.
+    ///
+    /// A clean result means the protections match the release at the moment of the check, and
+    /// says nothing about data already changed.
+    Schema {
+        #[command(subcommand)]
+        command: SchemaCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SchemaCommand {
+    /// Compare the live database with the release, and list each difference.
+    ///
+    /// A clean result means the protections match the release at the moment of the check, and
+    /// says nothing about data already changed.
+    Check,
+    /// Print the live database's inventory.
+    Show,
+    /// Print the SHA-256 of the release's inventory and of the live one.
+    Fingerprint,
 }
 
 #[derive(Debug, Args)]

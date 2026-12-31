@@ -9,7 +9,7 @@ use geekofio_store::stop::{ResumeError, StopError};
 use geekofio_store::text::TextError;
 
 use crate::text::escape;
-use crate::{REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
+use crate::{DIFFERS, REFUSED, UNCONFIRMED, UNTRUSTED, USAGE};
 
 /// Text in a variant that came from the database is escaped already.
 #[derive(Debug)]
@@ -19,6 +19,8 @@ pub(crate) enum Failure {
     Database(String),
     /// A `stop` that may not have stopped anything.
     Unconfirmed(String),
+    /// A `schema check` that ran and found the database unlike the release.
+    Differs(String),
 }
 
 impl Failure {
@@ -31,6 +33,7 @@ impl Failure {
             Self::Usage(message) => Self::Usage(both(message)),
             Self::Database(message) => Self::Database(both(message)),
             Self::Unconfirmed(message) => Self::Unconfirmed(both(message)),
+            Self::Differs(message) => Self::Differs(both(message)),
         }
     }
 
@@ -40,6 +43,7 @@ impl Failure {
             Self::Usage(message) => (USAGE, message),
             Self::Database(message) => (UNTRUSTED, message),
             Self::Unconfirmed(message) => (UNCONFIRMED, message),
+            Self::Differs(message) => (DIFFERS, message),
         };
         (code, format!("{message}\n"))
     }
