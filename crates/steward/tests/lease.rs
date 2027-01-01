@@ -405,6 +405,13 @@ async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
     let stale = ["resume", "2", "--seen", "1", "--reason", "x", "--yes"];
     refused(&pool, &stale, "run `status` and review them").await;
 
+    // A stop that is rolled back takes a number, so the count is not the latest stop's.
+    run(
+        &pool,
+        "begin; insert into geekofio.steward_stop default values; rollback",
+    )
+    .await;
+
     // A resume ends them all, so each of them is shown, however many there are.
     let as_holder = session(&pool, "set role geekofio_role_holder").await;
     for _ in 0..23 {
@@ -419,7 +426,8 @@ async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
         .lines()
         .filter_map(|line| line.split_once(": in force since ").map(|part| part.0))
         .collect();
-    let every: Vec<String> = (1..=25).map(|id| format!("stop {id}")).collect();
+    let numbers = (1..=2).chain(4..=26);
+    let every: Vec<String> = numbers.map(|id| format!("stop {id}")).collect();
     assert_eq!(heads, every, "{out}");
     assert!(
         out.contains("UTC, by the steward\n  note      | the first reason\n"),
@@ -430,7 +438,8 @@ async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
         "{out}"
     );
     assert_eq!(out.matches("  note      none\n").count(), 24, "{out}");
-    assert!(out.contains("resume 25 --seen 25\n"), "{out}");
+    assert!(out.contains("stops recorded: 25."), "{out}");
+    assert!(out.contains("resume 26 --seen 25\n"), "{out}");
 
     run(&pool, "delete from geekofio.kept_text").await;
     let out = done(&pool, &["status"]).await;
@@ -441,10 +450,34 @@ async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
 
     done(
         &pool,
-        &["resume", "25", "--seen", "25", "--reason", "x", "--yes"],
+        &["resume", "26", "--seen", "25", "--reason", "x", "--yes"],
     )
     .await;
     let out = done(&pool, &["status"]).await;
     assert!(!out.contains("in force since"), "{out}");
     assert!(!out.contains("--seen"), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_by_neither_role_says_so_and_one_with_no_role_says_nothing(pool: PgPool) {
+    migrate(&pool).await;
+    // The tables' owner is a superuser here, and is neither.
+    run(&pool, "insert into geekofio.steward_stop default values").await;
+    run(
+        &pool,
+        "alter table geekofio.steward_stop disable trigger steward_stop_by_role;
+         insert into geekofio.steward_stop default values;
+         alter table geekofio.steward_stop enable always trigger steward_stop_by_role",
+    )
+    .await;
+
+    let out = done(&pool, &["status"]).await;
+
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains(": in force since "))
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].ends_with(" UTC, by another writer"), "{out}");
+    assert!(lines[1].ends_with(" UTC"), "{out}");
 }

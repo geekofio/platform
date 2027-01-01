@@ -148,6 +148,10 @@ const IN_FORCE: &str = "
      order by s.id
 ";
 
+// Stops are only added, so a listing that timed out once would time out for good. Past a
+// connection's own limit on a statement, and inside the 60 seconds the steward's command takes.
+const LISTING: &str = "select pg_catalog.set_config('statement_timeout', '45s', true)";
+
 /// SQLSTATE `character_not_in_repertoire`, which a NUL in a text raises.
 const UNSTORABLE_CHARACTER: &str = "22021";
 
@@ -332,9 +336,12 @@ pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
         Option<String>,
         i64,
     );
+    let mut transaction = durable::snapshot(pool).await?;
+    sqlx::query(LISTING).execute(&mut *transaction).await?;
     let rows = sqlx::query_as::<_, Columns>(IN_FORCE)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await?;
+    transaction.rollback().await?;
     let recorded = rows.first().map_or(0, |row| row.6);
     let stops = rows
         .into_iter()

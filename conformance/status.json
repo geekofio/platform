@@ -68,6 +68,7 @@
       ],
       "missing": [
         "The database has a role for other role holders that can stop the system, and nothing issues credentials to other people yet.",
+        "A role holder who keeps stopping can keep the steward from resuming, until somebody revokes the login or ends its session.",
         "A session with the steward's or a role holder's database role and raw SQL can keep a stop uncommitted, which holds up check-ins, resumes and approval decisions and uses for as long as it stays connected, with nothing in the log, until a superuser ends it.",
         "The 7 day limit on a check-in is enforced by the steward's tool, and the database accepts a longer one.",
         "A model call already sent when the steward stops the system is not cancelled."

@@ -62,6 +62,8 @@ pub(crate) async fn stop(
     match lease::read(pool).await.state() {
         LeaseState::Stopped => {
             say!(out, "stopped.");
+            // On the screen before the listing, which can take long.
+            out.show();
             // The system is stopped whether or not the details can be read.
             if let Ok(Some(latest)) = stop::latest(pool).await {
                 let _ = describe(pool, out, &latest).await;
@@ -113,25 +115,24 @@ pub(crate) fn held(out: &mut Report<'_>, sessions: &[Session]) {
         } else {
             "the lock of check-ins and resumes"
         };
-        let login = session
-            .login
-            .as_deref()
-            .map_or_else(|| "unknown".to_owned(), escape);
         let process = session
             .process
             .map_or_else(|| "unknown".to_owned(), |process| process.to_string());
         match session.waiting {
             Some(waited) => say!(
                 out,
-                "waiting on {lock}: login {login}, process {process}, for {}",
+                "waiting on {lock}: process {process}, for {}",
                 span(waited)
             ),
             None => say!(
                 out,
-                "HOLDS {lock}: login {login}, process {process}. If it stays, a superuser can \
-                 end it: select pg_terminate_backend({process})"
+                "HOLDS {lock}: process {process}. If it stays, a superuser can end it: \
+                 select pg_terminate_backend({process})"
             ),
         }
+        // A role's name is stored text, and one that wraps must not pass for the tool's words.
+        let login = session.login.as_deref().unwrap_or("unknown");
+        out.field("login", &escape(login), None);
     }
 }
 

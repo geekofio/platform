@@ -429,6 +429,13 @@ async fn every_stop_in_force_is_listed_oldest_first_with_its_note(pool: PgPool) 
         (standing.recorded, stops)
     };
     assert_eq!(listed().await, (0, Vec::new()));
+    // A stop that is rolled back takes a number, so the count is not the latest stop's.
+    let mut undone = steward.begin().await.unwrap();
+    sqlx::query("insert into geekofio.steward_stop default values")
+        .execute(&mut *undone)
+        .await
+        .unwrap();
+    undone.rollback().await.unwrap();
     let noted = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
     let written = note_of(&steward).await.unwrap();
     let bare = stop::stop(&steward, None).await.unwrap().id;
