@@ -336,7 +336,7 @@ async fn the_charters_decisions_under_a_real_lease_are_logged(pool: PgPool) {
 
     let free = decide_and_log(&gateway, "readPublicPage", "PublicPage").await;
     let held = decide_and_log(&gateway, "publishExport", "Export").await;
-    let never = decide_and_log(&gateway, "contactOutsideParty", "OutsideParty").await;
+    let never = decide_and_log(&gateway, "modifyRules", "Rules").await;
     check_in(&pool, Duration::from_millis(1)).await;
     run(&pool, "select pg_sleep(0.1)").await;
     let lapsed = decide_and_log(&gateway, "readPublicPage", "PublicPage").await;

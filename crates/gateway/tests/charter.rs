@@ -258,8 +258,8 @@ fn a_child_needs_approval_to_publish_an_export() {
 }
 
 #[test]
-fn a_child_cannot_contact_an_outside_party() {
-    let decision = decide_for_child("contactOutsideParty", "OutsideParty", "party", json!({}));
+fn a_child_cannot_modify_the_rules() {
+    let decision = decide_for_child("modifyRules", "Rules", "rules", json!({}));
     assert_eq!(decision, refused("root"));
 }
 

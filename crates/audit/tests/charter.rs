@@ -88,7 +88,7 @@ fn records_the_charter_tiers_and_a_lapsed_lease() {
     let none = || (json!({}), 200);
     log.decide("readPublicPage", "PublicPage", "page", none());
     log.decide("publishExport", "Export", "export", none());
-    log.decide("contactOutsideParty", "OutsideParty", "party", none());
+    log.decide("modifyRules", "Rules", "rules", none());
     log.decide("readPublicPage", "PublicPage", "page", (json!({}), 100));
     let budget = json!({ "withinParentBudget": true, "aboveApprovalBudget": false });
     log.decide("createSubordinate", "Agent", "b", (budget, 200));
