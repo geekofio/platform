@@ -331,9 +331,9 @@ begin
 end
 $$;
 
--- A raise of a top-level agent's allowance has to fit the cap beside what the other top-level
--- lines hold of this month: a standing one its allowance or what it has spent, whichever is
--- more, and a retired or expired one what it has spent.
+-- A raise of a top-level agent's allowance has to fit the cap beside what earlier months' model
+-- calls take of it and what the other top-level lines hold of this month: a standing one its
+-- allowance or what it has spent, whichever is more, and a retired or expired one what it spent.
 create function geekofio.agent_allowance_within_cap() returns pg_catalog.trigger
     language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$

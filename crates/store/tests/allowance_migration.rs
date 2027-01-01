@@ -11,8 +11,8 @@ use books::*;
 use common::any::{self, agents};
 use common::{code, migrate, session};
 use geekofio_store::{StoreError, ledger};
-use sqlx::PgPool;
 use sqlx::migrate::MigrateError;
+use sqlx::{PgPool, Postgres, Transaction};
 
 #[sqlx::test(migrations = false)]
 async fn a_database_that_holds_a_budget_is_refused(pool: PgPool) {
@@ -46,22 +46,8 @@ async fn a_database_that_holds_a_budget_is_refused(pool: PgPool) {
 /// A migrator need be no superuser and hold neither role, and the definer functions run as it.
 #[sqlx::test(migrations = false)]
 async fn allowances_need_no_role_of_their_owners(pool: PgPool) {
-    migrate(&pool).await;
-    let name = pool.connect_options().get_database().unwrap().to_owned();
-    let owner = format!("owner_{}", name.trim_start_matches('_'));
-    let owner = &owner[..owner.len().min(60)];
-    ok(
-        &pool,
-        format!(
-            "drop schema geekofio, geekofio_migrations cascade;
-             drop role if exists {owner};
-             create role {owner} nologin;
-             grant create on database \"{name}\" to {owner}"
-        ),
-    )
-    .await;
-    let migrator = session(&pool, format!("set role {owner}").leak()).await;
-    migrate(&migrator).await;
+    let owned = Owned::migrate(&pool).await;
+    let migrator = &owned.migrator;
     any::seed(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
@@ -96,50 +82,76 @@ async fn allowances_need_no_role_of_their_owners(pool: PgPool) {
     assert_eq!(held(&gateway, &text("lead")).await, 35);
     assert_balanced(&pool).await;
 
-    migrator.close().await;
-    ok(
-        &pool,
-        format!("drop owned by {owner} cascade; drop role {owner}"),
+    owned.drop(&pool).await;
+}
+
+/// A database migrated by a role that is no superuser and holds neither login role.
+struct Owned {
+    role: String,
+    migrator: PgPool,
+}
+
+impl Owned {
+    async fn migrate(pool: &PgPool) -> Self {
+        migrate(pool).await;
+        let name = pool.connect_options().get_database().unwrap().to_owned();
+        let mut role = format!("owner_{}", name.trim_start_matches('_'));
+        role.truncate(60);
+        // A run that failed leaves its role behind.
+        ok(
+            pool,
+            format!(
+                "drop schema geekofio, geekofio_migrations cascade;
+                 drop role if exists {role};
+                 create role {role} nologin;
+                 grant create on database \"{name}\" to {role}"
+            ),
+        )
+        .await;
+        let migrator = session(pool, format!("set role {role}").leak()).await;
+        migrate(&migrator).await;
+        Self { role, migrator }
+    }
+
+    async fn drop(self, pool: &PgPool) {
+        self.migrator.close().await;
+        let role = self.role;
+        ok(
+            pool,
+            format!("drop owned by {role} cascade; drop role {role}"),
+        )
+        .await;
+    }
+}
+
+/// `boss` under a cap of 1000, and the owner's insert of an allowance of 100 for it.
+async fn an_owners_insert(pool: &PgPool) -> String {
+    any::seed(pool).await;
+    let steward = session(pool, AS_STEWARD).await;
+    agents::create_root(&steward, &uid("boss"), false, tomorrow())
+        .await
+        .unwrap();
+    ledger::set_cap(&steward, micros(1000)).await.unwrap();
+    format!(
+        "insert into geekofio.agent_allowance (agent_id, monthly_micros)
+         select id, 100 from geekofio.agent where uid = '{}'",
+        text("boss")
     )
-    .await;
+}
+
+async fn holding(pool: &PgPool, sql: &'static str) -> Transaction<'static, Postgres> {
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query(sql).execute(&mut *held).await.unwrap();
+    held
 }
 
 /// An owner that holds neither role takes no lock ahead of its insert, so the trigger after it
 /// has to take the month's total before any account.
 #[sqlx::test(migrations = false)]
 async fn an_owners_allowance_takes_the_months_total_before_any_account(pool: PgPool) {
-    migrate(&pool).await;
-    let name = pool.connect_options().get_database().unwrap().to_owned();
-    let owner = format!("owner_{}", name.trim_start_matches('_'));
-    let owner = &owner[..owner.len().min(60)];
-    ok(
-        &pool,
-        format!(
-            "drop schema geekofio, geekofio_migrations cascade;
-             drop role if exists {owner};
-             create role {owner} nologin;
-             grant create on database \"{name}\" to {owner}"
-        ),
-    )
-    .await;
-    let migrator = session(&pool, format!("set role {owner}").leak()).await;
-    migrate(&migrator).await;
-    any::seed(&pool).await;
-    let steward = session(&pool, AS_STEWARD).await;
-    agents::create_root(&steward, &uid("boss"), false, tomorrow())
-        .await
-        .unwrap();
-    ledger::set_cap(&steward, micros(1000)).await.unwrap();
-    let mut total = pool.begin().await.unwrap();
-    sqlx::query("select from geekofio.spending_total for update")
-        .execute(&mut *total)
-        .await
-        .unwrap();
-    let set = format!(
-        "insert into geekofio.agent_allowance (agent_id, monthly_micros)
-         select id, 100 from geekofio.agent where uid = '{}'",
-        text("boss")
-    );
+    let owned = Owned::migrate(&pool).await;
+    let set = an_owners_insert(&pool).await;
+    let mut total = holding(&pool, "select from geekofio.spending_total for update").await;
 
     let look = async {
         until_blocked(&pool).await;
@@ -153,13 +165,32 @@ async fn an_owners_allowance_takes_the_months_total_before_any_account(pool: PgP
             .expect("an account is held while the month's total is waited for");
         total.commit().await.unwrap();
     };
-    tokio::join!(ok(&migrator, set), look);
+    tokio::join!(ok(&owned.migrator, set), look);
 
     assert_eq!(held(&pool, &text("boss")).await, 100);
-    migrator.close().await;
-    ok(
+    owned.drop(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_owners_allowance_takes_the_registry_before_the_months_total(pool: PgPool) {
+    let owned = Owned::migrate(&pool).await;
+    let set = an_owners_insert(&pool).await;
+    let mut registry = holding(
         &pool,
-        format!("drop owned by {owner} cascade; drop role {owner}"),
+        "select pg_advisory_xact_lock(hashtextextended('geekofio.agent', 0))",
     )
     .await;
+
+    let look = async {
+        until_blocked(&pool).await;
+        sqlx::query("select from geekofio.spending_total for update nowait")
+            .execute(&mut *registry)
+            .await
+            .expect("the month's total is held while the registry is waited for");
+        registry.commit().await.unwrap();
+    };
+    tokio::join!(ok(&owned.migrator, set), look);
+
+    assert_eq!(held(&pool, &text("boss")).await, 100);
+    owned.drop(&pool).await;
 }

@@ -19,7 +19,7 @@ use geekofio_store::StoreError;
 use geekofio_store::agents;
 use geekofio_store::ledger::{self, LedgerError};
 use geekofio_store::reservation::{self, ReservationError};
-use holds::{reserve, settle};
+use holds::{charge, reserve, settle};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 
 const JANUARY: &str = "2100-01-15 00:00:00+00";
@@ -721,13 +721,7 @@ async fn a_remake_behind_the_month_made_does_not_move_it_back(pool: PgPool) {
 
     settle(&books.gateway, call, 4).await.unwrap();
 
-    let rolled: String = sqlx::query_scalar(
-        "select to_char(rolled at time zone 'UTC', 'YYYY-MM') from geekofio.spending_total",
-    )
-    .fetch_one(&books.owner)
-    .await
-    .unwrap();
-    assert_eq!(rolled, "2100-02");
+    assert_eq!(rolled(&books).await, "2100-02");
     let cost = spend(&books, "boss", 1).await;
     assert!(matches!(cost, Err(LedgerError::Time)), "{cost:?}");
 }
@@ -743,26 +737,102 @@ async fn a_remake_that_is_owed_waits_for_the_registry(pool: PgPool) {
     assert_eq!(free(&books, ["boss"]).await, [99]);
 }
 
+/// February is still to be made. The clock reads it `reads` times, and March from then on.
+async fn turns_to_march_after(books: &Books, reads: i64) {
+    ok(
+        &books.owner,
+        format!(
+            "update geekofio.spending_total set rolled = '2100-01-01+00';
+             create sequence public.reads;
+             grant usage on sequence public.reads to public;
+             create or replace function pg_catalog.clock_timestamp() returns timestamptz
+               language sql volatile as $$
+                 select case when nextval('public.reads') <= {reads}
+                             then timestamptz '2100-02-01 00:00:00+00'
+                             else timestamptz '2100-03-01 00:00:00+00' end $$"
+        ),
+    )
+    .await;
+}
+
+async fn rolled(books: &Books) -> String {
+    sqlx::query_scalar(
+        "select to_char(rolled at time zone 'UTC', 'YYYY-MM') from geekofio.spending_total",
+    )
+    .fetch_one(&books.owner)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_month_a_first_write_read_is_the_one_its_balances_are_made_for(pool: PgPool) {
+    let books = alone(pool).await;
+    at(&books, FEBRUARY).await;
+    spend(&books, "boss", 30).await.unwrap();
+    // The look for a month to make and the month itself, both before the turn.
+    turns_to_march_after(&books, 2).await;
+
+    ok(&books.gateway, "select geekofio.month_roll()").await;
+
+    assert_eq!(rolled(&books).await, "2100-02");
+    assert_eq!(free(&books, ["boss"]).await, [70]);
+}
+
 #[sqlx::test(migrations = false)]
 async fn the_month_a_new_cap_read_is_the_one_its_balances_are_made_for(pool: PgPool) {
     let books = alone(pool).await;
     at(&books, FEBRUARY).await;
     spend(&books, "boss", 30).await.unwrap();
-    // The clock reads February once, and March from then on.
-    ok(
-        &books.owner,
-        "update geekofio.spending_total set rolled = '2100-01-01+00';
-         create sequence public.reads;
-         grant usage on sequence public.reads to public;
-         create or replace function pg_catalog.clock_timestamp() returns timestamptz
-           language sql volatile as $$
-             select case when nextval('public.reads') = 1
-                         then timestamptz '2100-02-01 00:00:00+00'
-                         else timestamptz '2100-03-01 00:00:00+00' end $$",
-    )
-    .await;
+    turns_to_march_after(&books, 1).await;
 
     cap(&books, 500).await;
+
+    assert_eq!(free(&books, ["boss"]).await, [70]);
+}
+
+// Each under a cap that is the root's own allowance, so that anything counted twice shows.
+
+#[sqlx::test(migrations = false)]
+async fn an_old_calls_excess_comes_off_the_cap_once(pool: PgPool) {
+    let books = company(pool, 100, &[("boss", None)]).await;
+    top(&books, "boss", 100).await;
+    let call = reserve(&books.gateway, "boss", 20).await.unwrap();
+    at(&books, FEBRUARY).await;
+    settle(&books.gateway, call, 20).await.unwrap();
+    reservation::record(&books.gateway, call, &charge(30))
+        .await
+        .unwrap();
+
+    top(&books, "boss", 100).await;
+
+    // The 20 that was held, and the 10 billed above it.
+    assert_eq!(free(&books, ["boss"]).await, [70]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_old_charge_comes_off_the_cap_in_the_month_it_was_made_only(pool: PgPool) {
+    let books = company(pool, 100, &[("boss", None)]).await;
+    top(&books, "boss", 100).await;
+    let call = reserve(&books.gateway, "boss", 20).await.unwrap();
+    at(&books, FEBRUARY).await;
+    settle(&books.gateway, call, 20).await.unwrap();
+    assert_eq!(free(&books, ["boss"]).await, [80]);
+
+    at(&books, MARCH).await;
+    roll(&books).await;
+
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn this_months_calls_come_off_the_cap_once(pool: PgPool) {
+    let books = company(pool, 100, &[("boss", None)]).await;
+    top(&books, "boss", 100).await;
+    reserve(&books.gateway, "boss", 20).await.unwrap();
+    let settled = reserve(&books.gateway, "boss", 10).await.unwrap();
+    settle(&books.gateway, settled, 10).await.unwrap();
+
+    cap(&books, 100).await;
 
     assert_eq!(free(&books, ["boss"]).await, [70]);
 }
