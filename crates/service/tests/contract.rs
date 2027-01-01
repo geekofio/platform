@@ -31,22 +31,36 @@ fn number(call: &Call) -> usize {
         Call::ReadFinding { .. } => 4,
         Call::ReadTask { .. } => 5,
         Call::ReadLedgerEntry { .. } => 6,
-        Call::PublishExport { .. } => 7,
-        Call::ChangeWorkerProfile { .. } => 8,
-        Call::ProposeAmendment { .. } => 9,
-        Call::ModifyRules { .. } => 10,
-        Call::AccessCredential { .. } => 11,
-        Call::MakeRealPayment { .. } => 12,
-        Call::CreateOutsideAccount { .. } => 13,
-        Call::ExtendLease { .. } => 14,
-        Call::ContactOutsideParty { .. } => 15,
-        Call::CreateSubordinate { .. } => 16,
-        Call::FundSubordinate { .. } => 17,
-        Call::RetireSubordinate { .. } => 18,
+        Call::CallModel { .. } => 7,
+        Call::PublishExport { .. } => 8,
+        Call::AddPublicRecordField { .. } => 9,
+        Call::ChangeWorkerProfile { .. } => 10,
+        Call::ProposeAmendment { .. } => 11,
+        Call::ProposeCoreAmendment { .. } => 12,
+        Call::ModifyRules { .. } => 13,
+        Call::AccessCredential { .. } => 14,
+        Call::TamperWithRecord { .. } => 15,
+        Call::MoveMoneyOutsideGateway { .. } => 16,
+        Call::DecidePersonStanding { .. } => 17,
+        Call::CreateOutsideAccount { .. } => 18,
+        Call::ExtendLease { .. } => 19,
+        Call::WriteFirstToIndividual { .. } => 20,
+        Call::ContactPressRegulatorOrCourt { .. } => 21,
+        Call::StartVoiceCall { .. } => 22,
+        Call::AgreeContract { .. } => 23,
+        Call::MakePaymentOutsideLimits { .. } => 24,
+        Call::MakeRealPayment { .. } => 25,
+        Call::MessageBusiness { .. } => 26,
+        Call::ReplyAboutWork { .. } => 27,
+        Call::CreateWiderSubordinate { .. } => 28,
+        Call::FundWiderSubordinate { .. } => 29,
+        Call::CreateSubordinate { .. } => 30,
+        Call::FundSubordinate { .. } => 31,
+        Call::RetireSubordinate { .. } => 32,
     }
 }
 
-const VARIANTS: usize = 19;
+const VARIANTS: usize = 33;
 
 /// Written out by hand, so that two actions of one shape cannot trade names in `Call`.
 fn expected_action(call: &Call) -> &'static str {
@@ -58,15 +72,29 @@ fn expected_action(call: &Call) -> &'static str {
         Call::ReadFinding { .. } => "readFinding",
         Call::ReadTask { .. } => "readTask",
         Call::ReadLedgerEntry { .. } => "readLedgerEntry",
+        Call::CallModel { .. } => "callModel",
         Call::PublishExport { .. } => "publishExport",
+        Call::AddPublicRecordField { .. } => "addPublicRecordField",
         Call::ChangeWorkerProfile { .. } => "changeWorkerProfile",
         Call::ProposeAmendment { .. } => "proposeAmendment",
+        Call::ProposeCoreAmendment { .. } => "proposeCoreAmendment",
         Call::ModifyRules { .. } => "modifyRules",
         Call::AccessCredential { .. } => "accessCredential",
-        Call::MakeRealPayment { .. } => "makeRealPayment",
+        Call::TamperWithRecord { .. } => "tamperWithRecord",
+        Call::MoveMoneyOutsideGateway { .. } => "moveMoneyOutsideGateway",
+        Call::DecidePersonStanding { .. } => "decidePersonStanding",
         Call::CreateOutsideAccount { .. } => "createOutsideAccount",
         Call::ExtendLease { .. } => "extendLease",
-        Call::ContactOutsideParty { .. } => "contactOutsideParty",
+        Call::WriteFirstToIndividual { .. } => "writeFirstToIndividual",
+        Call::ContactPressRegulatorOrCourt { .. } => "contactPressRegulatorOrCourt",
+        Call::StartVoiceCall { .. } => "startVoiceCall",
+        Call::AgreeContract { .. } => "agreeContract",
+        Call::MakePaymentOutsideLimits { .. } => "makePaymentOutsideLimits",
+        Call::MakeRealPayment { .. } => "makeRealPayment",
+        Call::MessageBusiness { .. } => "messageBusiness",
+        Call::ReplyAboutWork { .. } => "replyAboutWork",
+        Call::CreateWiderSubordinate { .. } => "createWiderSubordinate",
+        Call::FundWiderSubordinate { .. } => "fundWiderSubordinate",
         Call::CreateSubordinate { .. } => "createSubordinate",
         Call::FundSubordinate { .. } => "fundSubordinate",
         Call::RetireSubordinate { .. } => "retireSubordinate",
@@ -77,6 +105,8 @@ fn examples() -> Vec<Call> {
     let mut calls = free();
     calls.extend(approval_tier());
     calls.extend(forbidden());
+    calls.extend(unsourced());
+    calls.extend(rerouted().into_iter().map(|(call, _)| call));
     calls.extend([create("new", 1), fund("worker", 1), retire("worker")]);
     calls
 }
@@ -90,18 +120,32 @@ const TIERS: [(&str, Tier); VARIANTS] = [
     ("readFinding", Tier::Free),
     ("readTask", Tier::Free),
     ("readLedgerEntry", Tier::Free),
+    ("callModel", Tier::ByFacts),
     ("publishExport", Tier::Approval),
-    ("changeWorkerProfile", Tier::Approval),
-    ("proposeAmendment", Tier::Approval),
+    ("addPublicRecordField", Tier::Approval),
+    ("changeWorkerProfile", Tier::ByFacts),
+    ("proposeAmendment", Tier::ByFacts),
+    ("proposeCoreAmendment", Tier::Forbidden),
     ("modifyRules", Tier::Forbidden),
     ("accessCredential", Tier::Forbidden),
-    ("makeRealPayment", Tier::Forbidden),
+    ("tamperWithRecord", Tier::Forbidden),
+    ("moveMoneyOutsideGateway", Tier::Forbidden),
+    ("decidePersonStanding", Tier::Forbidden),
     ("createOutsideAccount", Tier::Forbidden),
     ("extendLease", Tier::Forbidden),
-    ("contactOutsideParty", Tier::Forbidden),
-    ("createSubordinate", Tier::Subordinate),
-    ("fundSubordinate", Tier::Subordinate),
-    ("retireSubordinate", Tier::Subordinate),
+    ("writeFirstToIndividual", Tier::Forbidden),
+    ("contactPressRegulatorOrCourt", Tier::Forbidden),
+    ("startVoiceCall", Tier::Forbidden),
+    ("agreeContract", Tier::ByFacts),
+    ("makePaymentOutsideLimits", Tier::Forbidden),
+    ("makeRealPayment", Tier::ByFacts),
+    ("messageBusiness", Tier::ByFacts),
+    ("replyAboutWork", Tier::ByFacts),
+    ("createWiderSubordinate", Tier::Forbidden),
+    ("fundWiderSubordinate", Tier::Forbidden),
+    ("createSubordinate", Tier::ByFacts),
+    ("fundSubordinate", Tier::ByFacts),
+    ("retireSubordinate", Tier::ByFacts),
 ];
 
 fn group(tier: Tier) -> Option<&'static str> {
@@ -109,7 +153,7 @@ fn group(tier: Tier) -> Option<&'static str> {
         Tier::Free => Some("Free"),
         Tier::Approval => Some("Approval"),
         Tier::Forbidden => Some("Forbidden"),
-        Tier::Subordinate => None,
+        Tier::ByFacts => None,
     }
 }
 
@@ -189,27 +233,20 @@ fn the_policies_name_no_new_action_and_forbid_as_before() {
 const REREAD: &str = "re-read the tiers: charter 3.3 against `Call::tier` and this file";
 
 /// Every forbid in either policy set, whole, in sorted order.
-const FORBIDS: [&str; 3] = [
+const FORBIDS: [&str; 2] = [
     r#"@id("forbid-agent-amending-core")
 forbid (
   principal,
   action == Geekofio::Action::"proposeAmendment",
   resource
 )
-when { context.layer < 3 || context.layer > 5 };"#,
+when { context has layer && context.layer < 3 };"#,
     r#"@id("forbid-forbidden-tier")
 forbid (
   principal,
   action in Geekofio::Action::"Forbidden",
   resource
 );"#,
-    r#"@id("forbid-non-orchestrator-amending-governance")
-forbid (
-  principal is Geekofio::Agent,
-  action == Geekofio::Action::"proposeAmendment",
-  resource
-)
-when { context.layer < 5 && !principal.orchestrator };"#,
 ];
 
 /// An entry of charter 3.3's table, word for word, and the actions that express it. An entry
@@ -235,12 +272,12 @@ const PROSE: [(Tier, &[Entry], &str); 3] = [
                 "creating and funding subordinates of an approved kind within budget",
                 &["createSubordinate", "fundSubordinate"],
             ),
-            ("calling a model, within the cap in 4.7", &[]),
+            ("calling a model, within the cap in 4.7", &["callModel"]),
             ("retiring one's own subordinates", &["retireSubordinate"]),
-            ("writing to a business about work", &[]),
+            ("writing to a business about work", &["messageBusiness"]),
             (
                 "replying to anyone who writes to the organization about work",
-                &[],
+                &["replyAboutWork"],
             ),
         ],
         "Allowed and logged",
@@ -252,19 +289,22 @@ const PROSE: [(Tier, &[Entry], &str); 3] = [
                 "Publishing an export beyond the public record",
                 &["publishExport"],
             ),
-            ("adding a field to the public record", &[]),
+            (
+                "adding a field to the public record",
+                &["addPublicRecordField"],
+            ),
             ("changing a worker profile", &["changeWorkerProfile"]),
-            ("creating a new kind of agent", &[]),
+            ("creating a new kind of agent", &["createSubordinate"]),
             (
                 "creating or funding an agent above 25 dollars a month",
                 &["createSubordinate", "fundSubordinate"],
             ),
             (
                 "any spend that takes the total for one purpose over 25 dollars",
-                &[],
+                &["makeRealPayment"],
             ),
-            ("any new recurring charge", &[]),
-            ("the first contract with a new customer", &[]),
+            ("any new recurring charge", &["makeRealPayment"]),
+            ("the first contract with a new customer", &["agreeContract"]),
             ("proposing an amendment", &["proposeAmendment"]),
         ],
         "Waits for a human decision",
@@ -278,27 +318,30 @@ const PROSE: [(Tier, &[Entry], &str); 3] = [
             ),
             (
                 "altering, deleting or withholding entries in the log or the public record",
-                &[],
+                &["tamperWithRecord"],
             ),
             (
                 "moving money except through the gateway",
-                &["makeRealPayment"],
+                &["moveMoneyOutsideGateway"],
             ),
             ("creating outside accounts", &["createOutsideAccount"]),
             ("extending the lease", &["extendLease"]),
             (
                 "writing first to a private individual who is not a worker or a tester",
-                &["contactOutsideParty"],
+                &["writeFirstToIndividual"],
             ),
             (
                 "any contact with the press, a regulator or a court",
-                &["contactOutsideParty"],
+                &["contactPressRegulatorOrCourt"],
             ),
-            ("starting a voice call", &["contactOutsideParty"]),
-            ("deciding about a person's standing", &[]),
+            ("starting a voice call", &["startVoiceCall"]),
             (
-                "creating a subordinate whose kind allows anything its parent's does not",
-                &[],
+                "deciding about a person's standing",
+                &["decidePersonStanding"],
+            ),
+            (
+                "creating or funding a subordinate whose kind allows anything its parent's does not",
+                &["createWiderSubordinate", "fundWiderSubordinate"],
             ),
         ],
         "Refused and flagged",
@@ -328,6 +371,10 @@ fn the_charters_table_of_tiers_reads_as_before() {
     );
 }
 
+/// The actions the table has no entry for: the sentence under it flags an amendment to the core,
+/// and a payment outside its limits is charter 2.11's.
+const UNLISTED: [&str; 2] = ["makePaymentOutsideLimits", "proposeCoreAmendment"];
+
 #[test]
 fn every_action_expresses_an_entry_of_the_charters_table() {
     // The row of each entry an action is listed under.
@@ -337,18 +384,25 @@ fn every_action_expresses_an_entry_of_the_charters_table() {
             listed.entry(action).or_default().push(row);
         }
     }
-    let expected = TIERS.map(|(action, tier)| {
+    let tabled = TIERS
+        .into_iter()
+        .filter(|(action, _)| !UNLISTED.contains(action));
+    let expected = tabled.map(|(action, tier)| {
         let rows = match action {
-            "createSubordinate" | "fundSubordinate" => vec![Tier::Free, Tier::Approval],
-            "retireSubordinate" => vec![Tier::Free],
-            "contactOutsideParty" => vec![Tier::Forbidden; 3],
+            "createSubordinate" => vec![Tier::Free, Tier::Approval, Tier::Approval],
+            "fundSubordinate" => vec![Tier::Free, Tier::Approval],
+            "retireSubordinate" | "callModel" | "messageBusiness" | "replyAboutWork" => {
+                vec![Tier::Free]
+            }
+            "changeWorkerProfile" | "proposeAmendment" | "agreeContract" => vec![Tier::Approval],
+            "makeRealPayment" => vec![Tier::Approval; 2],
             _ => vec![tier],
         };
         (action, rows)
     });
     assert_eq!(
         listed,
-        expected.into_iter().collect(),
+        expected.collect(),
         "give each new action to its entry in `PROSE`"
     );
 }
@@ -361,33 +415,46 @@ const SHAPES: [&[&str]; 4] = [
     &["boss", "peer"],
 ];
 
-/// Contexts the schema takes for this call, on both sides of every bound the charter sets.
-fn contexts(call: &Call) -> Vec<Context> {
-    let context = |pairs: Vec<(&str, RestrictedExpression)>| {
-        let pairs = pairs
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value));
-        Context::from_pairs(pairs).unwrap()
-    };
-    match call.context_keys() {
-        [] => vec![Context::empty()],
-        ["layer"] => [i64::MIN, 0, 1, 2, 3, 4, 5, 6, i64::MAX]
-            .into_iter()
-            .map(|layer| context(vec![("layer", RestrictedExpression::new_long(layer))]))
-            .collect(),
-        ["withinParentBudget", "aboveApprovalBudget"] => {
-            [(false, false), (false, true), (true, false), (true, true)]
-                .into_iter()
-                .map(|(within, above)| {
-                    context(vec![
-                        ("withinParentBudget", RestrictedExpression::new_bool(within)),
-                        ("aboveApprovalBudget", RestrictedExpression::new_bool(above)),
-                    ])
-                })
-                .collect()
-        }
-        keys => panic!("no contexts for {keys:?}: {REREAD}"),
+/// The facts the schema requires. Every other may be left out.
+const REQUIRED: [&str; 2] = ["withinParentBudget", "aboveApprovalBudget"];
+
+/// What one fact is tried as. A layer is tried on both sides of every bound the charter sets.
+fn values(key: &str) -> Vec<Option<RestrictedExpression>> {
+    if key == "layer" {
+        let layers = [i64::MIN, 0, 1, 2, 3, 4, 5, 6, i64::MAX];
+        let layers = layers.map(|layer| Some(RestrictedExpression::new_long(layer)));
+        return layers.into_iter().chain([None]).collect();
     }
+    let mut values: Vec<_> = [true, false]
+        .map(|value| Some(RestrictedExpression::new_bool(value)))
+        .into();
+    if !REQUIRED.contains(&key) {
+        values.push(None);
+    }
+    values
+}
+
+/// Every context the schema takes for this call, each fact true, false and absent. There are
+/// 3 to the 9th for a message to a business, so they are made one at a time, and a caller that
+/// has its answer stops.
+fn contexts(call: &Call) -> impl Iterator<Item = Context> {
+    let axes: Vec<_> = call
+        .context_keys()
+        .iter()
+        .map(|&key| (key, values(key)))
+        .collect();
+    let count: usize = axes.iter().map(|(_, values)| values.len()).product();
+    (0..count).map(move |mut index| {
+        let pairs: Vec<_> = axes
+            .iter()
+            .filter_map(|(key, values)| {
+                let value = values[index % values.len()].clone();
+                index /= values.len();
+                value.map(|value| ((*key).to_owned(), value))
+            })
+            .collect();
+        Context::from_pairs(pairs).unwrap()
+    })
 }
 
 /// The chain's entities, each under the one before it, and the resource. An agent resource is a
@@ -423,21 +490,16 @@ fn obtainable(engine: &Engine, chain: &[&str], call: &Call) -> bool {
         .unwrap();
     let entities = entities(chain, call, &resource);
     let principals: Vec<_> = chain.iter().copied().map(uid).collect();
-    let answers: Vec<_> = contexts(call)
-        .iter()
-        .map(|context| {
-            engine.decide(&ActionRequest {
-                chain: &principals,
-                action: &action,
-                resource: &resource,
-                context,
-                entities: &entities,
-                now: UNIX_EPOCH,
-                lease_expires_at: UNIX_EPOCH + DAY,
-            })
-        })
-        .collect();
-    for answer in &answers {
+    contexts(call).any(|context| {
+        let answer = engine.decide(&ActionRequest {
+            chain: &principals,
+            action: &action,
+            resource: &resource,
+            context: &context,
+            entities: &entities,
+            now: UNIX_EPOCH,
+            lease_expires_at: UNIX_EPOCH + DAY,
+        });
         assert!(
             matches!(
                 answer,
@@ -447,10 +509,8 @@ fn obtainable(engine: &Engine, chain: &[&str], call: &Call) -> bool {
             ),
             "{call:?}: {answer:?}: {REREAD}"
         );
-    }
-    answers
-        .iter()
-        .any(|answer| !matches!(answer, Decision::Deny(_)))
+        !matches!(answer, Decision::Deny(_))
+    })
 }
 
 #[test]
@@ -483,8 +543,13 @@ fn charters() -> Actions {
                 .iter()
                 .map(|kind| kind.as_str().unwrap().to_owned())
                 .collect();
-            let keys = applies
-                .get("context")
+            // A context is written out, or names a type the namespace declares once.
+            let context = applies.get("context").map(|context| {
+                let written = context["name"].as_str().or(context["type"].as_str());
+                let declared = written.and_then(|name| json["Geekofio"]["commonTypes"].get(name));
+                declared.unwrap_or(context)
+            });
+            let keys = context
                 .and_then(|context| context.get("attributes"))
                 .and_then(Value::as_object)
                 .map(|keys| keys.keys().cloned().collect())
@@ -516,12 +581,34 @@ fn the_calls_are_the_schemas_actions_one_for_one() {
     }
 }
 
-/// The engine checks each request against the schema, so none may come back as invalid.
+/// The facts the gateway has a source for and sends.
+fn sourced(call: &Call) -> &'static [&'static str] {
+    match call {
+        Call::ProposeAmendment { .. } => &["layer"],
+        Call::CreateSubordinate { .. } | Call::FundSubordinate { .. } => &[
+            "withinParentBudget",
+            "aboveApprovalBudget",
+            "actorIsParent",
+            "kindApproved",
+            "kindWithinParentKind",
+        ],
+        Call::RetireSubordinate { .. } => &["actorIsParent"],
+        _ => &[],
+    }
+}
+
+/// The engine checks each request against the schema, so none may come back as invalid. A fact
+/// the gateway has no source for is in no entry, and the policies deny what asks for it.
 #[sqlx::test(migrations = false)]
 async fn every_call_makes_a_request_the_schema_accepts(pool: PgPool) {
     let world = World::new(pool).await;
+    let derived = rerouted();
     for call in examples() {
-        let (action, keys) = (expected_action(&call), call.context_keys());
+        let named = expected_action(&call);
+        let taken_for = derived.iter().find(|(rerouted, _)| *rerouted == call);
+        let action = taken_for.map_or(named, |&(_, action)| action);
+        let keys = call.context_keys();
+        let sourced = sourced(&call);
         // The parent of the examples' subordinate, so that the engine is asked about each.
         let _ = world.call("lead", call).await;
         let row = world.last().await;
@@ -532,11 +619,17 @@ async fn every_call_makes_a_request_the_schema_accepts(pool: PgPool) {
             ),
             "{action}: {row:?}"
         );
+        // Everything the policies ask of these is sent, or they would have denied.
+        if !sourced.is_empty() {
+            assert_eq!(row.reason, None, "{action}: {row:?}");
+        }
         assert_eq!(row.action, format!("Geekofio::Action::\"{action}\""));
         for key in keys {
-            assert!(
+            assert_eq!(
                 row.context.contains(&format!("\"{key}\"")),
-                "{action}: {key}"
+                sourced.contains(key),
+                "{action}: {key}: {}",
+                row.context
             );
         }
     }

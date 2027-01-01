@@ -11,7 +11,7 @@ use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::admission::Admission;
-use crate::call::check_length;
+use crate::call::{action_uid, check_length};
 use crate::charter::Policies;
 use crate::error::registry;
 use crate::flag::{self, flagged};
@@ -317,12 +317,12 @@ impl Gateway {
 
         let subject = Subject {
             chain: draft.chain,
-            action: call.action_uid().map_err(ServiceError::Name)?,
+            action: action_uid(flag::action(call, draft.wider_kind)).map_err(ServiceError::Name)?,
             resource: call.logged_resource().map_err(ServiceError::Name)?,
             reading,
         };
         let decision = match asked.and_then(entities) {
-            Ok((context, entities, unapproved_kind)) => {
+            Ok((context, entities)) => {
                 match self
                     .policies
                     .engine
@@ -332,7 +332,7 @@ impl Gateway {
                     Decision::Deny(DenyReason::LeaseLapsed) => {
                         Decision::Deny(lapsed(&subject.reading))
                     }
-                    decided => kind::held(decided, unapproved_kind),
+                    decided => decided,
                 }
             }
             Err(reason) => Decision::Deny(*reason),
@@ -383,10 +383,10 @@ fn refused(reason: DenyReason) -> Outcome {
     Outcome::Refused(Refusal::Denied(reason))
 }
 
-fn entities(asked: Asked) -> Result<(Context, Entities, bool), Box<DenyReason>> {
+fn entities(asked: Asked) -> Result<(Context, Entities), Box<DenyReason>> {
     let entities = Entities::from_entities(asked.entities, None).map_err(|error| {
         let message = error.to_string();
         DenyReason::InvalidEntities { message }
     })?;
-    Ok((asked.context, entities, asked.unapproved_kind))
+    Ok((asked.context, entities))
 }

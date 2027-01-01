@@ -134,7 +134,8 @@ fn run_case(engine: &Engine, case: &Value) -> Decision {
 fn sample_case() -> Value {
     json!({
         "name": "sample", "orchestrator": false, "action": "retireSubordinate",
-        "resource": "Agent", "resourceId": "c", "agents": { "c": "a" }, "context": {},
+        "resource": "Agent", "resourceId": "c", "agents": { "c": "a" },
+        "context": { "actorIsParent": true },
         "permitted": "allow", "autonomous": "allow",
     })
 }
@@ -214,6 +215,28 @@ fn matches_the_charter_decision_table() {
     );
 }
 
+/// Facts of the wrong type, which the schema turns away before a policy reads them.
+#[test]
+fn a_fact_of_the_wrong_type_is_an_invalid_request() {
+    let engine = charter_engine();
+    let table: Value = serde_json::from_str(&charter_file("tests/wrong-types.json")).unwrap();
+    let cases = table.as_array().expect("the table is an array");
+    assert!(cases.len() >= 12, "only {} cases", cases.len());
+
+    for case in cases {
+        let name = text(case, "name");
+        assert_eq!(case["unvalidated"], json!(true), "{name}");
+        let denied = (text(case, "permitted"), text(case, "autonomous"));
+        assert_eq!(denied, ("deny", "deny"), "{name}");
+        let got = run_case(&engine, case);
+        assert!(
+            matches!(&got, Decision::Deny(DenyReason::InvalidRequest { principal, .. })
+                if *principal == geekofio("Agent", "a")),
+            "{name}: {got:?}"
+        );
+    }
+}
+
 // root (orchestrator) has two children, child and sibling. grandchild is under child.
 fn decide_for_child(action: &str, kind: &str, id: &str, context: Value) -> Decision {
     let mut entities = vec![
@@ -242,7 +265,17 @@ fn refused(id: &str) -> Decision {
 }
 
 fn budget(above_approval: bool) -> Value {
-    json!({ "withinParentBudget": true, "aboveApprovalBudget": above_approval })
+    json!({
+        "withinParentBudget": true,
+        "aboveApprovalBudget": above_approval,
+        "actorIsParent": true,
+        "kindApproved": true,
+        "kindWithinParentKind": true,
+    })
+}
+
+fn parent(actor_is: bool) -> Value {
+    json!({ "actorIsParent": actor_is })
 }
 
 #[test]
@@ -265,14 +298,17 @@ fn a_child_cannot_modify_the_rules() {
 
 #[test]
 fn a_child_retires_its_own_child() {
-    let decision = decide_for_child("retireSubordinate", "Agent", "grandchild", json!({}));
+    let decision = decide_for_child("retireSubordinate", "Agent", "grandchild", parent(true));
     assert_eq!(decision, Decision::Allow);
 }
 
 #[test]
 fn a_child_cannot_retire_its_sibling() {
-    let decision = decide_for_child("retireSubordinate", "Agent", "sibling", json!({}));
+    let decision = decide_for_child("retireSubordinate", "Agent", "sibling", parent(true));
     assert_eq!(decision, refused("child"));
+    // The fact is one for the whole chain, so the true one stops at the root.
+    let decision = decide_for_child("retireSubordinate", "Agent", "sibling", parent(false));
+    assert_eq!(decision, refused("root"));
 }
 
 #[test]

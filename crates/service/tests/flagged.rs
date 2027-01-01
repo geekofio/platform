@@ -45,6 +45,18 @@ async fn listed(world: &World) -> Vec<(Option<String>, String)> {
         .collect()
 }
 
+/// The newest page of them, oldest first, when `earlier` do not fit on it.
+async fn latest(world: &World, earlier: u64) -> Vec<(Option<String>, String)> {
+    let found = audit::forbidden_since(&world.steward, UNIX_EPOCH, None)
+        .await
+        .unwrap();
+    assert_eq!(found.more, More::Exactly(earlier));
+    let attempts = found.attempts.into_iter().rev();
+    attempts
+        .map(|attempt| (attempt.agent, attempt.action))
+        .collect()
+}
+
 #[sqlx::test(migrations = false)]
 async fn every_shape_of_agent_is_refused_and_named(pool: PgPool) {
     let world = World::new(pool).await;
@@ -60,7 +72,8 @@ async fn every_shape_of_agent_is_refused_and_named(pool: PgPool) {
             expected.push((Some(text(agent)), action));
         }
     }
-    assert_eq!(listed(&world).await, expected);
+    assert_eq!(expected.len(), 56);
+    assert_eq!(latest(&world, 6).await, expected[6..]);
     world.finish().await;
 }
 
@@ -207,7 +220,8 @@ async fn policies_that_permit_a_forbidden_action_are_overruled(pool: PgPool) {
         (&["permitted.cedar"][..], true),
     ] {
         world.gateway = world.recorded_gateway(&contradicting(doctored)).await;
-        for call in every_forbidden_call() {
+        let renamed = rerouted().into_iter().map(|(call, _)| call);
+        for call in every_forbidden_call().into_iter().chain(renamed) {
             let expected = DenyReason::ForbiddenPermitted {
                 agent: Some(text("worker")),
                 needs_approval,
@@ -226,7 +240,9 @@ async fn policies_that_permit_a_forbidden_action_are_overruled(pool: PgPool) {
     let found = audit::forbidden_since(&world.steward, before, None)
         .await
         .unwrap();
-    assert_eq!(found.attempts.len(), 24);
+    // 17 calls, each made and claimed, under both doctorings: a page of them and the rest.
+    assert_eq!(found.attempts.len(), 50);
+    assert_eq!(found.more, More::Exactly(18));
     let log = world.log().await;
     assert_eq!(log.iter().filter(|row| row.outcome == "allow").count(), 2);
     world.finish().await;
