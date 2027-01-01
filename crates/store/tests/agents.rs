@@ -497,3 +497,21 @@ async fn a_lineage_names_the_whole_line_whatever_its_state(pool: PgPool) {
         StoreError::AgentUid(_)
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_registered_line_reads_whatever_state_its_agents_are_in(pool: PgPool) {
+    let books = org(pool).await;
+    let gateway = &books.gateway;
+    ok(gateway, child("pending", "worker")).await;
+    agents::retire(gateway, &uid("lead")).await.unwrap();
+
+    let line = agents::registered(gateway, &uid("pending")).await.unwrap();
+
+    let read: Vec<_> = line.iter().map(|agent| agent.uid.clone()).collect();
+    assert_eq!(read, ["boss", "lead", "worker", "pending"].map(uid));
+    let flags: Vec<_> = line.iter().map(|agent| agent.orchestrator).collect();
+    assert_eq!(flags, [true, false, false, false]);
+    assert!(line.iter().all(|agent| agent.kind == any::kind()));
+    let unknown = agents::registered(gateway, &uid("nobody")).await.unwrap();
+    assert!(unknown.is_empty());
+}

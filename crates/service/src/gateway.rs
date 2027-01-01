@@ -14,7 +14,7 @@ use crate::admission::Admission;
 use crate::call::check_length;
 use crate::charter::Policies;
 use crate::error::registry;
-use crate::flag::flagged;
+use crate::flag::{self, flagged};
 use crate::logged::{Judged, Logged, Subject, approval_named};
 use crate::request::{Asked, Draft, Records, Stage, lapsed};
 use crate::{
@@ -292,15 +292,12 @@ impl Gateway {
         call: &Call,
         stage: Stage,
     ) -> Result<Judged, ServiceError> {
-        let records = Records {
-            pool: &self.pool,
-            policies: &self.policies,
-            approval_threshold_micros: self.config.approval_threshold_micros,
-        };
+        let records = self.records();
         let mut draft = Draft {
             chain: Vec::new(),
             record: call.parameters(),
             registered: None,
+            wider_kind: false,
         };
         let asked = records.gather(agent, call, stage, &mut draft).await;
         let reading = lease::read(&self.pool).await;
@@ -338,17 +335,26 @@ impl Gateway {
             }
             Err(reason) => Decision::Deny(*reason),
         };
+        let tier = flag::tier(call, draft.wider_kind);
         Ok(Judged {
-            decision: flagged(agent, call, decision),
+            decision: flagged(agent, tier, decision),
             subject,
             record: draft.record,
             registered: draft.registered,
         })
     }
 
+    pub(crate) fn records(&self) -> Records<'_> {
+        Records {
+            pool: &self.pool,
+            policies: &self.policies,
+            approval_threshold_micros: self.config.approval_threshold_micros,
+        }
+    }
+
     /// The chain to log when no chain may act: the registry's line, or else the agent the
     /// caller named, if that is short enough to write down.
-    async fn claimed_chain(&self, agent: &EntityUid) -> Vec<EntityUid> {
+    pub(crate) async fn claimed_chain(&self, agent: &EntityUid) -> Vec<EntityUid> {
         if check_length(agent).is_err() {
             return Vec::new();
         }

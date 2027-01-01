@@ -193,6 +193,8 @@ async fn what_cannot_be_carried_out_is_refused_and_nothing_is_filed(pool: PgPool
     let reason = refusal(act(&world, "lead", "c", rules).await);
     assert_eq!(reason, ReasonCode::ForbiddenAction);
     let reason = refusal(act(&world, "lead", "d", amend(1)).await);
+    assert_eq!(reason, ReasonCode::ForbiddenAction);
+    let reason = refusal(act(&world, "lead", "e", amend(6)).await);
     assert_eq!(reason, ReasonCode::NotPermitted);
 }
 

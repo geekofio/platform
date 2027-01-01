@@ -87,6 +87,27 @@ async fn without_a_connection_for_its_key_a_call_does_nothing(pool: PgPool) {
     books.set_connect_options(options.database("no_such_database"));
 
     let error = gateway
+        .act(&uid("lead"), &key("k"), read_task())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, ServiceError::Keys(_)), "{error}");
+    assert_eq!(world.count("geekofio.action").await, 0);
+    assert_eq!(world.entries().await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn without_a_connection_for_its_key_a_fund_does_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let books = session(&world.owner, "set role geekofio_gateway", 2).await;
+    let gateway = gateway_over(books.clone());
+    // The pool is left full, so it opens no more and only the key's connection is refused.
+    let both = [books.acquire().await, books.acquire().await];
+    drop(both.map(Result::unwrap));
+    let options = books.connect_options().as_ref().clone();
+    books.set_connect_options(options.database("no_such_database"));
+
+    let error = gateway
         .act(&uid("lead"), &key("k"), fund("worker", 1))
         .await
         .unwrap_err();
@@ -94,6 +115,7 @@ async fn without_a_connection_for_its_key_a_call_does_nothing(pool: PgPool) {
     assert!(matches!(error, ServiceError::Keys(_)), "{error}");
     assert_eq!(world.count("geekofio.action").await, 0);
     assert_eq!(world.entries().await, 0);
+    assert_eq!(world.holds("worker").await, WORKER_HOLDS);
 }
 
 /// The first call loses the connection that holds its key, and another registers the name

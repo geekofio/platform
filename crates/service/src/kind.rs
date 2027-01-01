@@ -3,7 +3,7 @@
 
 use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
 use geekofio_gateway::{Decision, DenyReason};
-use geekofio_store::agents::Chain;
+use geekofio_store::agents::{Agent, Chain};
 use geekofio_store::kinds::{self, Kind};
 use geekofio_store::{StoreError, approval};
 use sqlx::PgPool;
@@ -17,6 +17,24 @@ const APPROVED: &str = "kindApproved";
 /// Refuses `action` unless the kind of every agent in `chain` has it.
 pub(crate) fn permits(chain: &Chain, action: &str) -> Result<(), Box<DenyReason>> {
     kinds::allows(chain, action).map_err(not_permitted)
+}
+
+/// Whether `call` creates a subordinate, or funds one of the actor's own, whose kind has an
+/// action that the actor's lacks. `actor` is the line down to the actor, and `funded` the line
+/// down to the agent to be funded, empty for any other call.
+pub(crate) fn wider(call: &Call, actor: &[Agent], funded: &[Agent]) -> bool {
+    let Some(parent) = actor.last() else {
+        return false;
+    };
+    let child = match call {
+        Call::CreateSubordinate { kind, .. } => Some(kind),
+        Call::FundSubordinate { .. } => match funded {
+            [.., above, child] if above.uid == parent.uid => Some(&child.kind),
+            _ => None,
+        },
+        _ => None,
+    };
+    child.is_some_and(|child| !kinds::within(child, &parent.kind))
 }
 
 /// The subordinate's kind, `child`, refused if it has an action that the kind of `actor` lacks.

@@ -30,6 +30,8 @@ pub(crate) struct Draft {
     pub(crate) record: Vec<(String, RestrictedExpression)>,
     /// The proposed subordinate this call registered, to be retired if it is refused.
     pub(crate) registered: Option<EntityUid>,
+    /// Whether the call is about a subordinate of a kind wider than the actor's.
+    pub(crate) wider_kind: bool,
 }
 
 /// What the engine is asked about, apart from the lease.
@@ -60,7 +62,20 @@ impl Records<'_> {
         if let Err(error) = agents::retire_expired(self.pool).await {
             tracing::warn!(%error, "expired agents were not retired");
         }
-        let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
+        let read = agents::chain(self.pool, actor).await;
+        let funded = self.funded(call).await;
+        let below = match &funded {
+            Some(read) => read.as_ref().ok().map(Chain::agents),
+            None => Some(&[][..]),
+        };
+        // Ahead of every other refusal, so that a wider kind is flagged whatever else is wrong.
+        draft.wider_kind = if let (Ok(chain), Some(below)) = (&read, below) {
+            kinds::wider(call, chain.agents(), below)
+        } else {
+            // The registry keeps the kind of an agent that may no longer act.
+            self.wider_kind(actor, call).await.unwrap_or(false)
+        };
+        let chain = read.map_err(registry)?;
         draft.chain = chain.uids();
         // Ahead of the one write, so that no name is spent without a charter in force.
         let _ = self
@@ -120,7 +135,10 @@ impl Records<'_> {
             Call::FundSubordinate { amount_micros, .. } => {
                 positive(*amount_micros)?;
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
-                let child = self.subordinate(&resource).await?;
+                let child = match funded {
+                    Some(read) => read?,
+                    None => self.subordinate(&resource).await?,
+                };
                 entities.extend(child.entities().map_err(registry)?);
                 let kind = child.agents().last().map(|agent| &agent.kind);
                 let kind = kinds::within_parent(kind, &chain, actor, draft)?;
@@ -150,6 +168,36 @@ impl Records<'_> {
             context: to_context(context)?,
             entities,
             unapproved_kind,
+        })
+    }
+
+    /// [`kinds::wider`] from what the registry holds, whether or not the agents may still
+    /// act. An agent it does not hold has no kind to compare.
+    pub(crate) async fn wider_kind(
+        &self,
+        actor: &EntityUid,
+        call: &Call,
+    ) -> Result<bool, StoreError> {
+        let funded = match call {
+            Call::CreateSubordinate { .. } => Vec::new(),
+            Call::FundSubordinate { .. } => match call.resource() {
+                Ok(agent) => agents::registered(self.pool, &agent).await?,
+                Err(_) => Vec::new(),
+            },
+            _ => return Ok(false),
+        };
+        let line = agents::registered(self.pool, actor).await?;
+        Ok(kinds::wider(call, &line, &funded))
+    }
+
+    /// The line of the agent a funding call names, and nothing for any other call.
+    async fn funded(&self, call: &Call) -> Option<Result<Chain, Box<DenyReason>>> {
+        let Call::FundSubordinate { .. } = call else {
+            return None;
+        };
+        Some(match call.resource() {
+            Ok(agent) => self.subordinate(&agent).await,
+            Err(refusal) => Err(refusal),
         })
     }
 

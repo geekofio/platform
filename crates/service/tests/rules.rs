@@ -17,7 +17,13 @@ async fn amendments_follow_their_layer(pool: PgPool) {
     for agent in THREE {
         for layer in [1, 2, 0, 6, -1, i64::MIN, i64::MAX] {
             let reason = denied(world.call(agent, amend(layer)).await);
-            assert_eq!(reason, not_permitted("boss"), "{agent} {layer}");
+            let refused = not_permitted("boss");
+            let expected = if layer < 3 {
+                forbidden_for(agent, refused)
+            } else {
+                refused
+            };
+            assert_eq!(reason, expected, "{agent} {layer}");
             assert!(world.last().await.context.contains(&layer.to_string()));
         }
         held(world.call(agent, amend(5)).await);

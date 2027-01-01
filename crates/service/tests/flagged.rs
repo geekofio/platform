@@ -123,7 +123,7 @@ async fn an_agent_that_may_not_act_is_flagged_too(pool: PgPool) {
 async fn other_refusals_keep_their_codes(pool: PgPool) {
     let world = World::new(pool).await;
     for (call, code) in [
-        (amend(1), "not_permitted"),
+        (amend(6), "not_permitted"),
         (create("new", WORKER_HOLDS + 1), "over_budget"),
         (fund("worker", 0), "invalid_amount"),
     ] {
