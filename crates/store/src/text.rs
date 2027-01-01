@@ -63,7 +63,7 @@ const KEEP: &str = "insert into geekofio.kept_text (body) values ($1) returning 
 
 const READ: &str = "select body from geekofio.kept_text where id operator(pg_catalog.=) $1";
 
-const DELETE: &str = "delete from geekofio.kept_text where id operator(pg_catalog.=) $1";
+const DELETE: &str = "select geekofio.kept_text_delete($1)";
 
 /// Keeps `body`, at most 4096 bytes of it. The pool must hold the gateway's or the steward's
 /// role. A role holder's text is kept only with the stop that names it.
@@ -119,13 +119,12 @@ pub async fn read(pool: &PgPool, id: TextId) -> Result<Option<String>, TextError
 /// steward's role.
 pub async fn delete(pool: &PgPool, id: TextId) -> Result<bool, TextError> {
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
-    let deleted = sqlx::query(DELETE)
+    let deleted = sqlx::query_scalar(DELETE)
         .bind(id.0)
-        .execute(&mut *transaction)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *transaction)
+        .await?;
     transaction.commit().await?;
-    Ok(deleted == 1)
+    Ok(deleted)
 }
 
 /// Whether `body` is the text, or `None` wherever [`read`] gives `None`.

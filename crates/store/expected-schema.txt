@@ -148,6 +148,7 @@ column	geekofio.steward_check_in.id	definition	bigint not null identity always
 column	geekofio.steward_resume.fingerprint	definition	bytea not null
 column	geekofio.steward_resume.resumed_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.steward_resume.stop_id	definition	bigint not null
+column	geekofio.steward_resume.stops_reviewed	definition	bigint
 column	geekofio.steward_resume.text_id	definition	bigint not null
 column	geekofio.steward_stop.by_role	definition	text
 column	geekofio.steward_stop.fingerprint	definition	bytea
@@ -835,6 +836,11 @@ function	geekofio.charter_in_force_turn()	security	definer
 function	geekofio.charter_in_force_turn()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.charter_in_force_turn()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.charter_in_force_turn()	source	b6a44dd723934fbe39770d1f5b7084976bd788b52adffe31c4f96d9325cfe534
+function	geekofio.kept_text_delete(kept bigint)	owner	(migrator)
+function	geekofio.kept_text_delete(kept bigint)	security	definer
+function	geekofio.kept_text_delete(kept bigint)	settings	search_path=pg_catalog, pg_temp
+function	geekofio.kept_text_delete(kept bigint)	signature	kind f (kept bigint) returns boolean language plpgsql volatility v parallel u
+function	geekofio.kept_text_delete(kept bigint)	source	b22a7ad65a4af1eaec9daafa5fdf1a1b19a08e881478381387048cf8f01d99a4
 function	geekofio.kept_text_is_unchanged()	owner	(migrator)
 function	geekofio.kept_text_is_unchanged()	security	invoker
 function	geekofio.kept_text_is_unchanged()	settings	search_path=pg_catalog, pg_temp
@@ -969,7 +975,7 @@ function	geekofio.steward_resume_allowed()	owner	(migrator)
 function	geekofio.steward_resume_allowed()	security	invoker
 function	geekofio.steward_resume_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_resume_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.steward_resume_allowed()	source	9e8086f33f8d42ed12af0edf78fd6d34eef671ba69a628bd47625b86f784b39f
+function	geekofio.steward_resume_allowed()	source	a97ef288c532412110022962382ae6946dd984d52cdb352a622e4c9cb0a660e5
 function	geekofio.steward_stop_by_role()	owner	(migrator)
 function	geekofio.steward_stop_by_role()	security	invoker
 function	geekofio.steward_stop_by_role()	settings	search_path=pg_catalog, pg_temp
@@ -980,21 +986,26 @@ function	geekofio.steward_stop_one_a_statement()	security	invoker
 function	geekofio.steward_stop_one_a_statement()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_stop_one_a_statement()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_stop_one_a_statement()	source	f0a8ecc01b2fddf90652c417ca6c421f07808d19c1f7f465faf3569efc11f6c5
+function	geekofio.steward_stop_state()	owner	(migrator)
+function	geekofio.steward_stop_state()	security	definer
+function	geekofio.steward_stop_state()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.steward_stop_state()	signature	kind f () returns integer language plpgsql volatility v parallel u
+function	geekofio.steward_stop_state()	source	6099391b0d17c10d8fcfa32e27afdfbb4f6c7eacd1d3f56a981efbfcec722a79
 function	geekofio.steward_take_turn()	owner	(migrator)
 function	geekofio.steward_take_turn()	security	definer
 function	geekofio.steward_take_turn()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_take_turn()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.steward_take_turn()	source	a869a8739851465fbe0d2f36abc08162a14a126a16d00f010e18af1da5ce4673
+function	geekofio.steward_take_turn()	source	a6f75005c194b9cc2e6860824fba88dd872643555b8574bb20a8c9dda0f3bccd
 function	geekofio.steward_text_allowed()	owner	(migrator)
 function	geekofio.steward_text_allowed()	security	invoker
 function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_text_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_text_allowed()	source	eec288c2742ab78225dbcefa13dfff6ce31f51634285e7580eff117d1ab0324d
-grant	DELETE on table geekofio.kept_text to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.kept_text_delete(kept bigint) to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.ledger_hold_return(child text) to geekofio_gateway	granted	yes
-grant	EXECUTE on function geekofio.steward_no_stop_in_flight() to geekofio_gateway	granted	yes
-grant	EXECUTE on function geekofio.steward_no_stop_in_flight() to geekofio_steward	granted	yes
+grant	EXECUTE on function geekofio.steward_stop_state() to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.steward_stop_state() to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.action.key to geekofio_gateway	granted	yes
@@ -1087,6 +1098,7 @@ grant	INSERT on column geekofio.spending_cap.micros to geekofio_steward	granted	
 grant	INSERT on column geekofio.steward_check_in.expires_at to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_resume.fingerprint to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_resume.stop_id to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.steward_resume.stops_reviewed to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_resume.text_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.steward_stop.fingerprint to geekofio_role_holder	granted	yes
 grant	INSERT on column geekofio.steward_stop.fingerprint to geekofio_steward	granted	yes

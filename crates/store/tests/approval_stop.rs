@@ -25,7 +25,7 @@ async fn halt(pool: &PgPool) -> stop::StopId {
 /// Ends the latest stop and renews the lease, as the steward does after a review.
 async fn restart(pool: &PgPool) {
     let stopped = stop::latest(pool).await.unwrap().unwrap();
-    stop::resume(pool, stopped.id, "reviewed").await.unwrap();
+    common::resume(pool, stopped.id, "reviewed").await.unwrap();
     check_in(pool, DAY).await;
 }
 

@@ -16,6 +16,7 @@ use geekofio_gateway::cedar_policy::{Context, Entities, EntityUid};
 use geekofio_gateway::{ActionRequest, Decision, DenyReason};
 use geekofio_store::StoreError;
 use geekofio_store::lease::{self, LeaseReading};
+use geekofio_store::stop::{ResumeError, StopId};
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -116,4 +117,11 @@ pub async fn backdate(owner: &PgPool, reservation: i64, age: Duration) {
 pub fn near(a: SystemTime, b: SystemTime) -> bool {
     let gap = a.duration_since(b).unwrap_or_else(|error| error.duration());
     gap < Duration::from_secs(300)
+}
+
+/// Resumes as a steward who has just seen every stop.
+pub async fn resume(pool: &PgPool, stop: StopId, reason: &str) -> Result<(), ResumeError> {
+    let latest = geekofio_store::stop::latest(pool).await.ok().flatten();
+    let seen = latest.map_or(0, |latest| latest.recorded);
+    geekofio_store::stop::resume(pool, stop, seen, reason).await
 }

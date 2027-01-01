@@ -455,6 +455,13 @@ const STORED_SETTINGS: &str = "
                         order by u.place), 'pg_catalog') operator(pg_catalog.>) 1)
 ";
 
+// Where a transaction can be prepared, a stop's lock could be parked past its session.
+const PARKING: &str = "
+    select 'setting', 'max_prepared_transactions for the server', 'value', p.value
+      from (select pg_catalog.current_setting('max_prepared_transactions')) p (value)
+     where p.value operator(pg_catalog.<>) '0'
+";
+
 const EVENT_TRIGGERS: &str = "
     select 'event trigger', pg_catalog.quote_ident(e.evtname::pg_catalog.text),
            v.property, v.value
@@ -469,7 +476,7 @@ const EVENT_TRIGGERS: &str = "
      ) v (property, value)
 ";
 
-pub(super) const ALL: [&str; 22] = [
+pub(super) const ALL: [&str; 23] = [
     SCHEMAS,
     RELATIONS,
     COLUMNS,
@@ -490,6 +497,7 @@ pub(super) const ALL: [&str; 22] = [
     DATABASE_OWNER,
     STORED_SETTINGS,
     EVENT_TRIGGERS,
+    PARKING,
     LOOK_ALIKES,
     WAYS_AROUND,
 ];

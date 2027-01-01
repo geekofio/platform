@@ -80,6 +80,9 @@ pub(crate) enum Command {
     Resume {
         /// The number `status` gives the stop.
         id: i64,
+        /// The count of stops recorded that `status` gave with it.
+        #[arg(long)]
+        seen: i64,
         /// What the review found, on one line of at most 1000 characters.
         #[arg(long)]
         reason: String,

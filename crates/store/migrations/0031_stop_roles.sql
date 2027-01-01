@@ -151,9 +151,8 @@ create constraint trigger kept_text_named_by_stop after insert on geekofio.kept_
 
 alter table geekofio.kept_text enable always trigger kept_text_named_by_stop;
 
--- A stop holds this until it commits, and takes no other lock that a writer could hold. Nothing
--- is stored in it, and with no grant on it no role can lock it. Others only ever try it and let
--- go, so nothing queues on it, and no stop waits for another session.
+-- Stops lock this until they commit. No application role has a grant on it, and the others only
+-- try it and let go, so a stop waits here no longer than that takes. Nothing is stored in it.
 create table geekofio.steward_stopping ();
 
 -- Whether no stop is being written. The lock goes with the block that took it, so no caller
@@ -202,8 +201,6 @@ $$;
 
 -- Check-ins and resumes take turns on the gate, and wait out the stops in flight, so that a
 -- resume cannot name a stop that an earlier one is still behind. Stops take no turn.
--- PostgreSQL will not prepare a transaction that has run `notify`, so none of these locks
--- outlives its session. Where nothing can be prepared, no stop depends on the notify queue.
 create or replace function geekofio.steward_take_turn() returns pg_catalog.trigger
     language plpgsql security definer set search_path = pg_catalog, pg_temp
 as $$
@@ -224,9 +221,6 @@ begin
     end if;
     perform pg_catalog.set_config('idle_in_transaction_session_timeout', '3s', true);
     perform pg_catalog.set_config('transaction_timeout', '10s', true);
-    if pg_catalog.current_setting('max_prepared_transactions') operator(pg_catalog.<>) '0' then
-        perform pg_catalog.pg_notify('geekofio_steward_gate', '');
-    end if;
     return null;
 end
 $$;
@@ -253,12 +247,71 @@ create trigger agent_kind_approval_after_stops before insert on geekofio.agent_k
     for each row execute function geekofio.approval_awaits_stop();
 alter table geekofio.agent_kind_approval enable always trigger agent_kind_approval_after_stops;
 
+-- What a lease reading asks before it reads: 0 where agents may go on, 1 while a stop is being
+-- written, 2 where a transaction can be prepared, since a stop's lock could then be parked past
+-- its session.
+create function geekofio.steward_stop_state() returns pg_catalog.int4
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if pg_catalog.current_setting('max_prepared_transactions') operator(pg_catalog.<>) '0' then
+        return 2;
+    end if;
+    if geekofio.steward_no_stop_in_flight() then
+        return 0;
+    end if;
+    return 1;
+end
+$$;
+
+-- How many stops there were when the steward looked. Stops are only ever added, so any other
+-- count means a stop that was not seen. Null only for a resume from before the column existed.
+alter table geekofio.steward_resume add column stops_reviewed pg_catalog.int8;
+
+create or replace function geekofio.steward_resume_allowed() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+declare
+    latest pg_catalog.int8;
+begin
+    select s.id into latest from geekofio.steward_stop s order by s.id desc limit 1;
+    if (new.stop_id operator(pg_catalog.=) latest) is not true then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'steward_resume_latest_stop',
+            message = 'a resume must name the latest stop';
+    end if;
+    -- The wait for stops in flight is over, so the count holds every stop with a lower id.
+    if (new.stops_reviewed operator(pg_catalog.=)
+        (select pg_catalog.count(*) from geekofio.steward_stop)) is not true
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'steward_resume_all_stops_reviewed',
+            message = 'a stop was recorded that the resume has not counted';
+    end if;
+    return new;
+end
+$$;
+
+-- `delete` on the table would let its holder lock it, and hold up a stop's note.
+create function geekofio.kept_text_delete(kept pg_catalog.int8) returns pg_catalog.bool
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+    delete from geekofio.kept_text t where t.id operator(pg_catalog.=) kept;
+    return found;
+end
+$$;
+
 -- A role that could execute a trigger function could attach it to a table of its own.
 revoke all on function geekofio.steward_stop_by_role() from public;
 revoke all on function geekofio.steward_stop_one_a_statement() from public;
 revoke all on function geekofio.kept_text_named_by_stop() from public;
 revoke all on function geekofio.steward_no_stop_in_flight() from public;
 revoke all on function geekofio.steward_await_stops() from public;
+revoke all on function geekofio.steward_stop_state() from public;
+revoke all on function geekofio.kept_text_delete(pg_catalog.int8) from public;
 
 do $$
 declare
@@ -284,7 +337,9 @@ begin
                          'geekofio.steward_stop_one_a_statement()'::pg_catalog.regprocedure,
                          'geekofio.kept_text_named_by_stop()'::pg_catalog.regprocedure,
                          'geekofio.steward_no_stop_in_flight()'::pg_catalog.regprocedure,
-                         'geekofio.steward_await_stops()'::pg_catalog.regprocedure
+                         'geekofio.steward_await_stops()'::pg_catalog.regprocedure,
+                         'geekofio.steward_stop_state()'::pg_catalog.regprocedure,
+                         'geekofio.kept_text_delete(pg_catalog.int8)'::pg_catalog.regprocedure
                      ]::pg_catalog.oid[])
           ) granted
          cross join lateral pg_catalog.aclexplode(granted.acl) a
@@ -302,8 +357,10 @@ revoke all on all tables in schema geekofio from geekofio_role_holder;
 revoke all on all sequences in schema geekofio from geekofio_role_holder;
 revoke all on all functions in schema geekofio from geekofio_role_holder;
 
-grant execute on function geekofio.steward_no_stop_in_flight()
-    to geekofio_gateway, geekofio_steward;
+grant execute on function geekofio.steward_stop_state() to geekofio_gateway, geekofio_steward;
+revoke delete on geekofio.kept_text from geekofio_steward;
+grant execute on function geekofio.kept_text_delete(pg_catalog.int8) to geekofio_steward;
+grant insert (stops_reviewed) on geekofio.steward_resume to geekofio_steward;
 
 grant usage on schema geekofio to geekofio_role_holder;
 grant select on geekofio.steward_stop, geekofio.steward_resume to geekofio_role_holder;

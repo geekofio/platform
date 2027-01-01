@@ -7,11 +7,13 @@
       "does": [
         "The gateway permits an agent's request only while the steward's latest check-in is still running.",
         "The steward can stop the system with one command, and the gateway then refuses every request until the steward records a review and checks in again.",
+        "A review names how many stops it has seen, and any other number of stops refuses the resume.",
         "The gateway's database role cannot record a check-in, so nothing an agent asks of the gateway extends the lease.",
         "A model call is also refused when the lease has run out or the system is stopped.",
         "A stop ends every approval not yet used and every request not yet decided.",
-        "A stop that has been begun and not committed refuses agents as a stop does, and no stop waits for another session.",
-        "The steward's status names the login that holds up the stop record, and a transaction that holds it cannot be prepared.",
+        "A stop that has been begun and not committed refuses agents as a stop does, and a stop waits for no open transaction of the application's database roles.",
+        "The steward's status names the login that holds up the stop record.",
+        "On a database server that lets a transaction be prepared, no agent runs.",
         "The gateway is a library today, and no service runs it yet."
       ],
       "cases": [
@@ -58,6 +60,10 @@
         {
           "says": "The steward asks for the status while a session sits on an unfinished stop. It names the session's login.",
           "test": "crates/steward/tests/stop_held.rs::status_names_who_holds_and_who_waits"
+        },
+        {
+          "says": "A stop commits after the steward has looked and before the resume. The resume is refused, and agents stay stopped.",
+          "test": "crates/store/tests/stop_roles.rs::a_resume_is_refused_for_a_stop_the_steward_did_not_see"
         }
       ],
       "missing": [

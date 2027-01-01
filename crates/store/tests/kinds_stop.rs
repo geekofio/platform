@@ -74,7 +74,7 @@ async fn listed(books: &Books) -> Vec<String> {
 /// A stop, reviewed and resumed.
 async fn halt(books: &Books) {
     let stopped = stop::stop(&books.steward, None).await.unwrap();
-    stop::resume(&books.steward, stopped.id, "reviewed")
+    common::resume(&books.steward, stopped.id, "reviewed")
         .await
         .unwrap();
 }

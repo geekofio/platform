@@ -182,7 +182,7 @@ async fn the_window_opens_at_the_last_check_in_and_a_stop_does_not_move_it(pool:
     assert!(out.contains("agents that asked: 0\n"), "{out}");
 
     let stopped = geekofio_store::stop::latest(&pool).await.unwrap().unwrap();
-    geekofio_store::stop::resume(&pool, stopped.id, "reviewed")
+    geekofio_store::stop::resume(&pool, stopped.id, stopped.recorded, "reviewed")
         .await
         .unwrap();
     check_in(&pool, DAY).await;

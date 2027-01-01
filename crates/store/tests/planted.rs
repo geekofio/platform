@@ -196,9 +196,10 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     .unwrap();
     let granted = [
         ("agent_retire_expired", "geekofio_gateway"),
+        ("kept_text_delete", "geekofio_steward"),
         ("ledger_hold_return", "geekofio_gateway"),
-        ("steward_no_stop_in_flight", "geekofio_gateway"),
-        ("steward_no_stop_in_flight", "geekofio_steward"),
+        ("steward_stop_state", "geekofio_gateway"),
+        ("steward_stop_state", "geekofio_steward"),
     ]
     .map(|(name, role)| (name.to_owned(), role.to_owned()));
     assert_eq!(open, granted);
@@ -441,7 +442,7 @@ async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     let refused = lease::check_in(steward, DAY).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(decide(&lease::read(gateway).await), common::LAPSED);
-    stop::resume(steward, id, "done").await.unwrap();
+    common::resume(steward, id, "done").await.unwrap();
     check_in(steward, DAY).await;
     assert_eq!(decide(&lease::read(gateway).await), Decision::Allow);
     let read = stop::latest(auditor).await.unwrap().unwrap();

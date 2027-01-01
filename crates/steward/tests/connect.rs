@@ -412,8 +412,8 @@ async fn a_role_holders_stop_that_is_over_at_once_is_not_confirmed(pool: PgPool)
               begin
                   insert into geekofio.kept_text (body, by_steward) values ('x', true)
                       returning id into words;
-                  insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
-                      values (new.id, words, decode(repeat('00', 32), 'hex'));
+                  insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+                      values (new.id, (select pg_catalog.count(*) from geekofio.steward_stop), words, decode(repeat('00', 32), 'hex'));
                   return null;
               end $$;
          create trigger undo after insert on geekofio.steward_stop

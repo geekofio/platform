@@ -12,7 +12,7 @@ use common::planted::PLANTED;
 use common::{DAY, LAPSED, check_in, code, decide, migrate, run, session};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::lease::{self, LeaseState};
-use geekofio_store::stop::{self, NoteError, StopError};
+use geekofio_store::stop::{self, NoteError, ResumeError, StopError};
 use geekofio_store::{StoreError, gate, pilot, text};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 
@@ -88,7 +88,7 @@ async fn a_role_holders_stop_ends_what_a_stewards_would(pool: PgPool) {
     assert_eq!(kept.as_deref(), Some(NOTE));
     assert_eq!(text::read(&gateway, note.text).await.unwrap(), None);
 
-    stop::resume(&steward, made.id, "reviewed").await.unwrap();
+    common::resume(&steward, made.id, "reviewed").await.unwrap();
     check_in(&steward, DAY).await;
     let outcome = claim(&gateway, approved, &publish()).await;
     assert!(matches!(outcome, Claim::Ended), "{outcome:?}");
@@ -115,7 +115,7 @@ async fn the_log_says_which_role_stopped_once_for_each_stop(pool: PgPool) {
     let (gateway, steward, holder) = all(&pool).await;
     stop::stop(&holder, Some(NOTE)).await.unwrap();
     let id = stop::stop(&steward, None).await.unwrap().id;
-    stop::resume(&steward, id, "reviewed").await.unwrap();
+    common::resume(&steward, id, "reviewed").await.unwrap();
     append(&gateway).await;
     append(&gateway).await;
 
@@ -285,7 +285,7 @@ async fn a_role_holder_does_nothing_but_stop(pool: PgPool) {
     let ended = pilot::ended(&holder).await;
     assert!(ended.is_err(), "{ended:?}");
     assert!(
-        stop::resume(&holder, stop_id(&pool).await, "x")
+        common::resume(&holder, stop_id(&pool).await, "x")
             .await
             .is_err()
     );
@@ -346,7 +346,7 @@ async fn a_role_holder_reads_no_text_but_the_one_it_is_writing(pool: PgPool) {
     let (gateway, steward, holder) = all(&pool).await;
     text::keep(&gateway, "the gateway's").await.unwrap();
     let id = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
-    stop::resume(&steward, id, "reviewed").await.unwrap();
+    common::resume(&steward, id, "reviewed").await.unwrap();
     stop::stop(&holder, Some("its own")).await.unwrap();
     assert_eq!(texts(&pool).await, 4);
 
@@ -663,21 +663,136 @@ async fn two_stops_racing_leave_one_row_and_one_entry_each(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_resume_waits_out_a_stop_that_has_an_earlier_number(pool: PgPool) {
+async fn a_resume_is_refused_for_a_stop_the_steward_did_not_see(pool: PgPool) {
     let (gateway, steward, holder) = all(&pool).await;
     check_in(&steward, DAY).await;
-    let mut first = holder.begin().await.unwrap();
-    sqlx::query(STOP).execute(&mut *first).await.unwrap();
-    let latest = stop::stop(&steward, None).await.unwrap().id;
-    let (resumed, ()) = tokio::join!(stop::resume(&steward, latest, "reviewed"), async {
-        until_blocked(&pool).await;
-        first.commit().await.unwrap();
-    });
-    // Both stops stood when the resume was written, and one resume ends them.
-    resumed.unwrap();
-    assert_eq!(by_role(&pool).await.len(), 2);
+    // The unseen stop has the lower number. It commits before the resume, or while it waits.
+    for while_it_waits in [false, true] {
+        let mut first = holder.begin().await.unwrap();
+        sqlx::query(STOP).execute(&mut *first).await.unwrap();
+        let id = stop::stop(&steward, None).await.unwrap().id;
+        let seen = stop::latest(&steward).await.unwrap().unwrap().recorded;
+
+        let resumed = if while_it_waits {
+            let resume = stop::resume(&steward, id, seen, "reviewed");
+            let (resumed, ()) = tokio::join!(resume, async {
+                until_blocked(&pool).await;
+                assert_stopped(&gateway).await;
+                first.commit().await.unwrap();
+            });
+            resumed
+        } else {
+            first.commit().await.unwrap();
+            stop::resume(&steward, id, seen, "reviewed").await
+        };
+
+        assert!(matches!(resumed, Err(ResumeError::Unseen)), "{resumed:?}");
+        assert_stopped(&gateway).await;
+        let again = stop::latest(&steward).await.unwrap().unwrap();
+        assert_eq!((again.id, again.recorded), (id, seen + 1));
+        stop::resume(&steward, id, again.recorded, "reviewed")
+            .await
+            .unwrap();
+        check_in(&steward, DAY).await;
+        let reading = lease::read(&gateway).await;
+        assert!(
+            matches!(reading.state(), LeaseState::Current),
+            "{reading:?}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resume_counts_every_stop_or_none(pool: PgPool) {
+    let (_, steward, _) = all(&pool).await;
+    let id = stop::stop(&steward, None).await.unwrap().id;
+    for seen in [0, 2] {
+        let resumed = stop::resume(&steward, id, seen, "reviewed").await;
+        assert!(matches!(resumed, Err(ResumeError::Unseen)), "{resumed:?}");
+    }
+    let (words, print) = text::keep(&steward, "reviewed").await.unwrap();
+    let uncounted = format!(
+        "insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+         values ({}, {}, '\\x{print}')",
+        id.0, words.0
+    );
+    let by = Some("steward_resume_all_stops_reviewed");
+    refused(&steward, uncounted, CHECK_VIOLATION, by).await;
+}
+
+/// The look for a stop in flight comes in its own statement, ahead of the read, so a stop that
+/// commits behind the look's back is in what is read.
+#[sqlx::test(migrations = false)]
+async fn a_stop_that_commits_during_the_look_is_read(pool: PgPool) {
+    let (gateway, steward, holder) = all(&pool).await;
     check_in(&steward, DAY).await;
+    run(
+        &pool,
+        "create or replace function geekofio.steward_stop_state() returns int
+             language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+         as $$ begin
+             perform pg_advisory_xact_lock(42);
+             return case when geekofio.steward_no_stop_in_flight() then 0 else 1 end;
+         end $$",
+    )
+    .await;
+    let mut stopping = holder.begin().await.unwrap();
+    sqlx::query(STOP).execute(&mut *stopping).await.unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(42)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+
+    let (reading, ()) = tokio::join!(lease::read(&gateway), async {
+        until_blocked(&pool).await;
+        stopping.commit().await.unwrap();
+        gate.commit().await.unwrap();
+    });
+
+    assert!(
+        matches!(reading.state(), LeaseState::Stopped),
+        "{reading:?}"
+    );
+}
+
+/// `tests/prepared.rs` shows the setting itself, on a server that has it.
+#[sqlx::test(migrations = false)]
+async fn a_state_of_two_refuses_and_still_reads_a_stop(pool: PgPool) {
+    let (gateway, steward, _) = all(&pool).await;
+    check_in(&steward, DAY).await;
+    run(
+        &pool,
+        "create or replace function geekofio.steward_stop_state() returns int
+             language sql security definer as 'select 2'",
+    )
+    .await;
+
     let reading = lease::read(&gateway).await;
+
+    assert!(
+        matches!(
+            reading.state(),
+            LeaseState::Unreadable(StoreError::PreparedTransactions)
+        ),
+        "{reading:?}"
+    );
+    stop::stop(&steward, None).await.unwrap();
+    assert_stopped(&gateway).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn looks_for_a_stop_do_not_refuse_each_other(pool: PgPool) {
+    let (gateway, steward, _) = all(&pool).await;
+    check_in(&steward, DAY).await;
+    let mut look = pool.begin().await.unwrap();
+    sqlx::query("lock table geekofio.steward_stopping in share mode")
+        .execute(&mut *look)
+        .await
+        .unwrap();
+
+    let reading = lease::read(&gateway).await;
+
     assert!(
         matches!(reading.state(), LeaseState::Current),
         "{reading:?}"
@@ -699,7 +814,7 @@ async fn an_honest_stop_and_a_check_in_leave_nothing_refused(pool: PgPool) {
     open.commit().await.unwrap();
 
     let id = stop::stop(&holder, None).await.unwrap().id;
-    stop::resume(&steward, id, "reviewed").await.unwrap();
+    common::resume(&steward, id, "reviewed").await.unwrap();
     check_in(&steward, DAY).await;
     let reading = lease::read(&gateway).await;
     assert!(
@@ -750,71 +865,32 @@ async fn the_sessions_on_the_locks_are_named_to_the_steward(pool: PgPool) {
     assert_eq!(gate::sessions(&steward).await.unwrap(), []);
 }
 
+// A stop, with its note, writes these. `row exclusive`, which an insert takes, blocks none.
 #[sqlx::test(migrations = false)]
-async fn no_role_can_lock_what_a_stop_locks(pool: PgPool) {
+async fn no_role_can_take_a_lock_that_would_hold_up_a_stop(pool: PgPool) {
     let (gateway, steward, holder) = all(&pool).await;
     for role in [&gateway, &steward, &holder] {
-        for mode in ["access share", "share", "exclusive"] {
-            let sql = format!("lock table geekofio.steward_stopping in {mode} mode");
-            let mut open = role.begin().await.unwrap();
-            let error = sqlx::query(AssertSqlSafe(sql))
-                .execute(&mut *open)
-                .await
-                .unwrap_err();
-            assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED));
+        for table in [
+            "steward_stopping",
+            "steward_stop",
+            "steward_resume",
+            "kept_text",
+        ] {
+            for mode in ["share", "exclusive", "access exclusive"] {
+                let sql = format!("lock table geekofio.{table} in {mode} mode");
+                let mut open = role.begin().await.unwrap();
+                let error = sqlx::query(AssertSqlSafe(sql.clone()))
+                    .execute(&mut *open)
+                    .await
+                    .expect_err(&sql);
+                assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{sql}");
+            }
         }
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_transaction_that_writes_the_gate_cannot_be_prepared(pool: PgPool) {
-    let (_, steward, holder) = all(&pool).await;
-    let (setting, database): (String, String) = sqlx::query_as(
-        "select pg_catalog.current_setting('max_prepared_transactions'),
-                pg_catalog.current_database()::text",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    // CI turns prepared transactions on. With them off, nothing can be prepared at all.
-    let enabled = setting != "0";
-    if std::env::var_os("REQUIRE_PREPARED_TRANSACTIONS").is_some() {
-        assert!(enabled, "max_prepared_transactions is 0");
+    for role in [&gateway, &holder] {
+        denied(role, "select geekofio.kept_text_delete(1)").await;
     }
-    // feature_not_supported, object_not_in_prerequisite_state
-    let refusal = if enabled { "0A000" } else { "55000" };
-    for (role, sql) in [
-        (&holder, STOP),
-        (
-            &holder,
-            "insert into geekofio.steward_stop (text_id) select 1 where false",
-        ),
-        (
-            &holder,
-            "savepoint one; insert into geekofio.steward_stop default values;
-             release savepoint one",
-        ),
-        (&steward, STOP),
-        (
-            &steward,
-            "insert into geekofio.steward_check_in (expires_at)
-             select now() + interval '1 day' where false",
-        ),
-    ] {
-        let mut open = role.begin().await.unwrap();
-        sqlx::raw_sql(sql).execute(&mut *open).await.unwrap();
-        // Names are the cluster's, so each database takes its own.
-        let prepare = format!("prepare transaction '{database}'");
-        let prepared = sqlx::raw_sql(AssertSqlSafe(prepare))
-            .execute(&mut *open)
-            .await;
-        if prepared.is_ok() {
-            // Left behind, it would hold this database open.
-            run_as(&pool, format!("rollback prepared '{database}'")).await;
-        }
-        let error = prepared.expect_err(sql);
-        assert_eq!(code(&error).as_deref(), Some(refusal), "{sql}: {error}");
-    }
+    denied(&steward, "delete from geekofio.kept_text").await;
 }
 
 async fn run_as(pool: &PgPool, sql: String) {

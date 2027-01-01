@@ -72,7 +72,12 @@ async fn a_stop_and_resume_between_the_decision_and_the_commit_makes_nothing(poo
     let world = World::new(pool).await;
     let acted = act_around(&world, fund("worker", 1), async {
         let stopped = stop::stop(&world.steward, None).await.unwrap();
-        stop::resume(&world.steward, stopped.id, "reviewed")
+        let seen = stop::latest(&world.steward)
+            .await
+            .unwrap()
+            .unwrap()
+            .recorded;
+        stop::resume(&world.steward, stopped.id, seen, "reviewed")
             .await
             .unwrap();
         lease::check_in(&world.steward, DAY).await.unwrap();

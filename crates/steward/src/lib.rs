@@ -276,9 +276,12 @@ async fn dispatch(
             lease::check_in(pool, period, allowed, yes, out).await
         }
         Command::Stop { note, yes } => stop::stop(pool, note.as_deref(), yes, out).await,
-        Command::Resume { id, reason, yes } => {
-            stop::resume(pool, StopId(id), &reason, yes, out).await
-        }
+        Command::Resume {
+            id,
+            seen,
+            reason,
+            yes,
+        } => stop::resume(pool, StopId(id), seen, &reason, yes, out).await,
         Command::Pending => requests::list(pool, out).await,
         Command::Show { id, full } => requests::show(pool, id, full, out).await,
         Command::Approve(decision) => requests::decide(pool, &decision, true, out).await,

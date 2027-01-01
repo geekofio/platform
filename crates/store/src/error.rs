@@ -68,6 +68,11 @@ pub enum StoreError {
     Stopped,
     #[error("a stop is being written")]
     StopInFlight,
+    #[error(
+        "max_prepared_transactions is above 0, where a stop's lock could outlive its session, so \
+         no agent runs"
+    )]
+    PreparedTransactions,
     #[error("another writer held the lease for too long")]
     LeaseBusy,
     #[error("the period does not fit the database's clock")]

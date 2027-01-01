@@ -4,6 +4,7 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
+use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres};
 
 use crate::StoreError;
@@ -130,6 +131,57 @@ impl DerefMut for Transaction {
     fn deref_mut(&mut self) -> &mut PgConnection {
         &mut self.inner
     }
+}
+
+/// Where reads that must follow one another on one connection take theirs: a pool, or one
+/// already held.
+pub enum Source<'a> {
+    Pool(&'a PgPool),
+    Held(&'a mut PgConnection),
+}
+
+impl<'a> From<&'a PgPool> for Source<'a> {
+    fn from(pool: &'a PgPool) -> Self {
+        Self::Pool(pool)
+    }
+}
+
+impl<'a> From<&'a mut PgConnection> for Source<'a> {
+    fn from(connection: &'a mut PgConnection) -> Self {
+        Self::Held(connection)
+    }
+}
+
+pub(crate) enum Reader<'a> {
+    Pooled(PoolConnection<Postgres>),
+    Held(&'a mut PgConnection),
+}
+
+impl Deref for Reader<'_> {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &PgConnection {
+        match self {
+            Self::Pooled(connection) => connection,
+            Self::Held(connection) => connection,
+        }
+    }
+}
+
+impl DerefMut for Reader<'_> {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        match self {
+            Self::Pooled(connection) => connection,
+            Self::Held(connection) => connection,
+        }
+    }
+}
+
+pub(crate) async fn reader(from: Source<'_>) -> Result<Reader<'_>, sqlx::Error> {
+    Ok(match from {
+        Source::Pool(pool) => Reader::Pooled(pool.acquire().await?),
+        Source::Held(connection) => Reader::Held(connection),
+    })
 }
 
 /// A transaction whose commit returns only once it is on disk.

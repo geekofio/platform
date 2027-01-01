@@ -170,24 +170,53 @@ pub(crate) async fn describe(
         ),
     }
     let mut read = Ok(());
-    match stop.note {
-        Some(note) => read = written(pool, out, "note", note).await,
-        None if stop.resumed.is_none() => match stop::unresumed_note_before(pool, stop.id).await {
-            Ok(Some((earlier, note))) => {
-                say!(out, "  from stop {}, never resumed:", earlier.0);
-                read = written(pool, out, "note", note).await;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                say!(out, "  the stop before this one CANNOT BE READ");
-                read = Err(error.into());
-            }
-        },
-        None => {}
+    if let Some(note) = stop.note {
+        read = written(pool, out, "note", note).await;
+    }
+    if stop.resumed.is_none() {
+        read = read.and(in_force(pool, out, stop).await);
     }
     if let Some(resume) = &stop.resumed {
         read = read.and(written(pool, out, "reason", resume.reason).await);
     }
+    read
+}
+
+/// The most earlier stops one screen lists.
+const LISTED: usize = 20;
+
+/// The stops in force below the latest, and what a resume of them all is to name.
+async fn in_force(pool: &PgPool, out: &mut Report<'_>, stop: &Stop) -> Result<(), Failure> {
+    let mut read = Ok(());
+    // One more than is listed, to tell whether there are more.
+    let asked = i64::try_from(LISTED + 1).unwrap_or(i64::MAX);
+    match stop::unresumed_before(pool, stop.id, asked).await {
+        Ok(earlier) => {
+            for (id, note) in earlier.iter().take(LISTED) {
+                match note {
+                    Some(note) => {
+                        say!(out, "  from stop {}, never resumed:", id.0);
+                        read = read.and(written(pool, out, "note", *note).await);
+                    }
+                    None => say!(out, "  stop {}, never resumed, has no note", id.0),
+                }
+            }
+            if earlier.len() > LISTED {
+                say!(out, "  and earlier stops that are not listed here");
+            }
+        }
+        Err(error) => {
+            say!(out, "  the stops before this one CANNOT BE READ");
+            read = Err(error.into());
+        }
+    }
+    say!(
+        out,
+        "  stops recorded: {}. After reviewing them: resume {} --seen {}",
+        stop.recorded,
+        stop.id.0,
+        stop.recorded
+    );
     read
 }
 
@@ -216,6 +245,7 @@ async fn written(
 pub(crate) async fn resume(
     pool: &PgPool,
     id: StopId,
+    seen: i64,
     reason: &str,
     yes: bool,
     out: &mut Report<'_>,
@@ -241,7 +271,8 @@ pub(crate) async fn resume(
     );
     confirmed(yes)?;
     out.sending();
-    stop::resume(pool, id, reason)
+    // `seen` is what the steward read, never a count taken here.
+    stop::resume(pool, id, seen, reason)
         .await
         .map_err(failed_resume)?;
     out.written();

@@ -43,6 +43,8 @@ async fn status_names_who_holds_and_who_waits(pool: PgPool) {
     let refused = tool(&pool, &["check-in", "--for", "1d", "--resume", "--yes"]).await;
     assert_eq!(refused.code, REFUSED, "{refused:?}");
     assert!(refused.err.contains("the database is busy"), "{refused:?}");
+    // Refused before a plan is drawn from a reading that says nothing.
+    assert!(!refused.out.contains("check in for"), "{refused:?}");
 
     // A check-in past the tool waits out the stop, and holds the gate while it does.
     let patient = session(&pool, "set role geekofio_steward").await;

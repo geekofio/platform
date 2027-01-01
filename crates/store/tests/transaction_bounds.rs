@@ -209,7 +209,7 @@ async fn a_retirement_runs_beside_creating(pool: PgPool) {
 async fn a_rolled_back_append_leaves_the_stop_and_resume_to_the_next(pool: PgPool) {
     let books = funded(pool).await;
     let id = stop::stop(&books.steward, None).await.unwrap().id;
-    stop::resume(&books.steward, id, "drill").await.unwrap();
+    common::resume(&books.steward, id, "drill").await.unwrap();
 
     let mut open = begin(&books.gateway).await;
     done_in(&mut open).await.unwrap();

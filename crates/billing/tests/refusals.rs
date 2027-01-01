@@ -332,7 +332,8 @@ async fn a_stop_refuses_the_call_as_stopped(pool: PgPool) {
 async fn a_resumed_stop_lets_calls_out_after_the_next_check_in(pool: PgPool) {
     let (server, billing) = started(&pool).await;
     let id = stop::stop(&pool, None).await.unwrap().id;
-    stop::resume(&pool, id, "drill").await.unwrap();
+    let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+    stop::resume(&pool, id, seen, "drill").await.unwrap();
 
     let why = refused(&billing, "worker", ask_for()).await;
 
@@ -361,13 +362,15 @@ async fn a_stop_resumed_while_the_reservation_waits_still_refuses(pool: PgPool) 
     let (server, billing) = started(&pool).await;
     // Both readings carry a stop, and only which one differs.
     let earlier = stop::stop(&pool, None).await.unwrap().id;
-    stop::resume(&pool, earlier, "drill").await.unwrap();
+    let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+    stop::resume(&pool, earlier, seen, "drill").await.unwrap();
     lease::check_in(&pool, DAY).await.unwrap();
     let mut recorded = None;
 
     let why = overtaken(&pool, &billing, async || {
         let id = stop::stop(&pool, None).await.unwrap().id;
-        stop::resume(&pool, id, "drill").await.unwrap();
+        let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+        stop::resume(&pool, id, seen, "drill").await.unwrap();
         lease::check_in(&pool, DAY).await.unwrap();
         recorded = Some(id);
     })

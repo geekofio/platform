@@ -200,7 +200,7 @@ async fn a_retired_kind_a_person_approved_stays_listed_after_a_stop(pool: PgPool
     };
     let alpha = ("alpha".to_owned(), false);
     let stopped = stop::stop(&books.steward, None).await.unwrap();
-    stop::resume(&books.steward, stopped.id, "reviewed")
+    common::resume(&books.steward, stopped.id, "reviewed")
         .await
         .unwrap();
     // The stop voided its approval, and no agent was created under it.

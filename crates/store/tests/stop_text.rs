@@ -57,14 +57,15 @@ fn fingerprint_in(context: &str, name: &str) -> String {
         .iter()
         .map(|(name, tag, _)| (name.as_deref(), tag.as_str()))
         .collect();
-    // A stop also says which role made it.
-    let by_role = name == "noteFingerprint";
-    assert_eq!(shape.len(), 3 + usize::from(by_role), "{context}");
-    assert_eq!(
-        shape.contains(&(Some("byRole"), "string")),
-        by_role,
-        "{context}"
-    );
+    // A stop also says which role made it, and a resume how many stops it counted.
+    let stop = name == "noteFingerprint";
+    let also = if stop {
+        (Some("byRole"), "string")
+    } else {
+        (Some("stopsReviewed"), "long")
+    };
+    assert_eq!(shape.len(), 4, "{context}");
+    assert!(shape.contains(&also), "{context}");
     assert!(shape.contains(&(None, "record")), "{context}");
     assert!(shape.contains(&(Some("atMicros"), "long")), "{context}");
     assert!(shape.contains(&(Some(name), "string")), "{context}");
@@ -92,7 +93,7 @@ async fn the_log_holds_a_fingerprint_and_no_part_of_the_text(pool: PgPool) {
     let (gateway, steward) = roles(&pool).await;
     let reason = "quixotic wombats returned";
     let id = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
-    stop::resume(&steward, id, reason).await.unwrap();
+    common::resume(&steward, id, reason).await.unwrap();
     append(&gateway).await;
 
     let logged = contexts(&pool).await;
@@ -143,7 +144,7 @@ async fn a_stop_with_no_note_or_an_empty_one_stops_and_is_logged(pool: PgPool) {
 async fn the_gateway_reads_neither_note_nor_reason(pool: PgPool) {
     let (gateway, steward) = roles(&pool).await;
     let id = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
-    stop::resume(&steward, id, "reviewed").await.unwrap();
+    common::resume(&steward, id, "reviewed").await.unwrap();
 
     let latest = stop::latest(&gateway).await.unwrap().unwrap();
     let written = [latest.note.unwrap(), latest.resumed.unwrap().reason];
@@ -238,7 +239,7 @@ async fn a_text_that_cannot_be_kept_does_not_hold_back_a_stop(pool: PgPool) {
         assert_stopped(&gateway).await;
         assert_eq!(note_of(&steward).await, None);
         run(&pool, mended).await;
-        stop::resume(&steward, made.id, "drill").await.unwrap();
+        common::resume(&steward, made.id, "drill").await.unwrap();
     }
 }
 
@@ -249,7 +250,7 @@ async fn a_reason_that_cannot_be_kept_resumes_nothing(pool: PgPool) {
     let (broken, mended) = BROKEN[0];
     run(&pool, broken).await;
 
-    let refused = stop::resume(&steward, id, "reviewed").await;
+    let refused = common::resume(&steward, id, "reviewed").await;
 
     assert!(
         matches!(&refused, Err(ResumeError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
@@ -257,7 +258,7 @@ async fn a_reason_that_cannot_be_kept_resumes_nothing(pool: PgPool) {
     );
     assert_stopped(&gateway).await;
     run(&pool, mended).await;
-    stop::resume(&steward, id, "reviewed").await.unwrap();
+    common::resume(&steward, id, "reviewed").await.unwrap();
 }
 
 /// A commit that fails leaves it open whether the note went in, so the stop is made again.
@@ -364,8 +365,9 @@ async fn a_text_belongs_to_one_act(pool: PgPool) {
     };
     let resume_with = |text: i64| {
         format!(
-            "insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
-             select pg_catalog.max(id), {text}, {print} from geekofio.steward_stop"
+            "insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+             select pg_catalog.max(id), pg_catalog.count(*), {text}, {print}
+               from geekofio.steward_stop"
         )
     };
     let run_as_steward = async |sql: String| {
@@ -401,8 +403,11 @@ async fn a_text_belongs_to_one_act(pool: PgPool) {
             "with made as (
                  insert into geekofio.steward_stop (text_id, fingerprint)
                  values ({note}, {print}) returning id)
-             insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
-             select id, {why}, {print} from made"
+             insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+             select id,
+                    (select pg_catalog.count(*) operator(pg_catalog.+) 1
+                       from geekofio.steward_stop),
+                    {why}, {print} from made"
         )
     };
     let shared = keep().await;
@@ -412,24 +417,24 @@ async fn a_text_belongs_to_one_act(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn only_an_unresumed_stop_just_before_lends_its_note(pool: PgPool) {
+async fn the_stops_still_in_force_below_the_latest_are_listed_with_their_notes(pool: PgPool) {
     let (_, steward) = roles(&pool).await;
-    let before = async |id| stop::unresumed_note_before(&steward, id).await.unwrap();
+    let before = async |id| stop::unresumed_before(&steward, id, 10).await.unwrap();
     let noted = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
     let note = note_of(&steward).await.unwrap();
-    assert_eq!(before(noted).await, None);
+    assert_eq!(before(noted).await, []);
 
     let bare = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(bare).await, Some((noted, note)));
-    // The one before the next stop has no note.
+    assert_eq!(before(bare).await, [(noted, Some(note))]);
     let third = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(third).await, None);
+    assert_eq!(before(third).await, [(bare, None), (noted, Some(note))]);
+    let shortened = stop::unresumed_before(&steward, third, 1).await.unwrap();
+    assert_eq!(shortened, [(bare, None)]);
 
-    // And one that was resumed lends nothing.
-    let resumed = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
-    stop::resume(&steward, resumed, "reviewed").await.unwrap();
+    // A resume covers every stop up to the one it names.
+    common::resume(&steward, third, "reviewed").await.unwrap();
     let last = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(last).await, None);
+    assert_eq!(before(last).await, []);
 }
 
 #[sqlx::test(migrations = false)]
@@ -478,10 +483,10 @@ async fn stops_stay_in_order_around_one_that_loses_its_note(pool: PgPool) {
 
     assert!(second.0 > first.0, "{first:?} {second:?}");
     assert!(matches!(
-        stop::resume(&steward, first, "stale").await,
+        common::resume(&steward, first, "stale").await,
         Err(ResumeError::Superseded)
     ));
-    stop::resume(&steward, second, "reviewed").await.unwrap();
+    common::resume(&steward, second, "reviewed").await.unwrap();
     try_append(&gateway).await.unwrap();
     assert_eq!(contexts(&pool).await.len(), 3);
 }

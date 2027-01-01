@@ -64,3 +64,52 @@ async fn a_stop_in_flight_refuses_every_agent_and_nothing_is_done(pool: PgPool) 
     done(act(&world, "lead", "kept", create("kept", BIG)).await);
     done(act(&world, "lead", "after", create("one", 1)).await);
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_begun_while_a_call_is_logged_overtakes_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    let log = world.hold_log().await;
+    let lead = uid("lead");
+
+    let (outcome, open) = tokio::join!(world.gateway.call(&lead, read_task()), async {
+        world.until_waiting(1, LOG).await;
+        let open = hold(&world, "geekofio_role_holder").await;
+        log.commit().await.unwrap();
+        open
+    });
+
+    assert_eq!(
+        denied(outcome.unwrap()),
+        overtaken("a stop is being written")
+    );
+    open.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_begun_after_an_approval_is_used_overtakes_the_claim(pool: PgPool) {
+    let world = World::new(pool).await;
+    let id = approved(&world, "lead", publish()).await;
+    let log = world.hold_log().await;
+    let lead = uid("lead");
+
+    let (outcome, open) = tokio::join!(world.gateway.claim(&lead, publish(), id), async {
+        world.until_waiting(1, LOG).await;
+        // Lets the decision's entry through, and holds the permit's.
+        let next = world.hold_log();
+        let (next, ()) = tokio::join!(next, async {
+            world.until_waiting(2, LOG).await;
+            log.commit().await.unwrap();
+        });
+        world.until_waiting(1, LOG).await;
+        let open = hold(&world, "geekofio_role_holder").await;
+        next.commit().await.unwrap();
+        open
+    });
+
+    assert_eq!(
+        denied(outcome.unwrap()),
+        overtaken("a stop is being written")
+    );
+    assert_eq!(world.count("geekofio.approval_use").await, 1);
+    open.rollback().await.unwrap();
+}

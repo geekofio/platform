@@ -18,7 +18,19 @@ const GONE_REASON: &str = "  reason    [the text has been deleted]\n";
 async fn a_deleted_note_and_reason_are_said_to_be_gone(pool: PgPool) {
     migrate(&pool).await;
     done(&pool, &["stop", "--note", "odd spending", "--yes"]).await;
-    done(&pool, &["resume", "1", "--reason", "read the log", "--yes"]).await;
+    done(
+        &pool,
+        &[
+            "resume",
+            "1",
+            "--seen",
+            "1",
+            "--reason",
+            "read the log",
+            "--yes",
+        ],
+    )
+    .await;
     let out = done(&pool, &["status"]).await;
     assert!(out.contains("  note      | odd spending\n"), "{out}");
     assert!(out.contains("  reason    | read the log\n"), "{out}");
@@ -65,7 +77,7 @@ async fn a_note_that_cannot_be_read_is_not_taken_for_deleted(pool: PgPool) {
     assert!(!output.out.contains("deleted"), "{output:?}");
 
     // A review that cannot see the note ends nothing.
-    let resume = ["resume", "1", "--reason", "x", "--yes"];
+    let resume = ["resume", "1", "--seen", "1", "--reason", "x", "--yes"];
     let output = tool(&pool, &resume).await;
     assert_eq!(output.code, UNTRUSTED, "{output:?}");
     assert!(!output.out.contains("resume: end stop"), "{output:?}");
@@ -87,7 +99,19 @@ async fn the_earlier_note_is_shown_only_while_the_system_is_stopped(pool: PgPool
     let out = done(&pool, &["status"]).await;
     assert!(out.contains(earlier), "{out}");
 
-    done(&pool, &["resume", "2", "--reason", "read the log", "--yes"]).await;
+    done(
+        &pool,
+        &[
+            "resume",
+            "2",
+            "--seen",
+            "2",
+            "--reason",
+            "read the log",
+            "--yes",
+        ],
+    )
+    .await;
 
     let out = done(&pool, &["status"]).await;
     assert!(out.contains("stop 2: made"), "{out}");
