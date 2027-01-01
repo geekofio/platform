@@ -68,6 +68,8 @@ impl Gateway {
     /// steward or refuses it. One key has at most one effect.
     ///
     /// A forbidden call is refused, flagged and logged each time it is made, and takes no key.
+    /// One that only the registry shows to be forbidden, for a wider kind, counts toward the
+    /// cap below first, and gets [`ServiceError::Registry`] if the registry cannot be read.
     /// For any other, a key that another call is acting on, in this process or another, gives
     /// [`ServiceError::InFlight`], as does a call of an agent that has
     /// [`MAX_CALLS_PER_AGENT`](crate::MAX_CALLS_PER_AGENT) running here, and a key that names a
@@ -93,7 +95,7 @@ impl Gateway {
     ) -> Result<Acted, ServiceError> {
         // Neither is recorded under a key: a forbidden call is flagged whatever its key has
         // done, and the action table cannot hold a name that is no agent's.
-        if check_actor(agent).is_err() || self.forbidden(agent, &call).await {
+        if check_actor(agent).is_err() || flag::tier(&call, false) == Tier::Forbidden {
             return self.unkeyed(agent, &call).await;
         }
         let caller = agent.to_string();
@@ -101,6 +103,15 @@ impl Gateway {
             .admission
             .place(&caller)
             .ok_or(ServiceError::InFlight)?;
+        // Ahead of the key, which could otherwise answer a wider call without judging it.
+        let wider_kind = self
+            .records()
+            .wider_kind(agent, &call)
+            .await
+            .map_err(ServiceError::Registry)?;
+        if flag::tier(&call, wider_kind) == Tier::Forbidden {
+            return self.unkeyed(agent, &call).await;
+        }
         let keys = self.admission.pool(&self.pool);
         let mut entered = action::enter(keys, Caller::Agent(&caller), key)
             .await
@@ -110,11 +121,6 @@ impl Gateway {
         // A release that fails leaves a broken connection, and the right goes with it.
         let _ = entered.release().await;
         acted
-    }
-
-    async fn forbidden(&self, agent: &EntityUid, call: &Call) -> bool {
-        let wider_kind = self.records().wider_kind(agent, call).await;
-        flag::tier(call, wider_kind) == Tier::Forbidden
     }
 
     /// Refuses and logs a call that no key is recorded for.

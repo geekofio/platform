@@ -62,12 +62,21 @@ impl Records<'_> {
         if let Err(error) = agents::retire_expired(self.pool).await {
             tracing::warn!(%error, "expired agents were not retired");
         }
-        let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
-        draft.chain = chain.uids();
-        // Ahead of every other refusal, so that a wider kind is flagged whatever else is wrong.
+        let read = agents::chain(self.pool, actor).await;
         let funded = self.funded(call).await;
-        draft.wider_kind =
-            kinds::wider(call, &chain, funded.as_ref().and_then(|f| f.as_ref().ok()));
+        let below = match &funded {
+            Some(read) => read.as_ref().ok().map(Chain::agents),
+            None => Some(&[][..]),
+        };
+        // Ahead of every other refusal, so that a wider kind is flagged whatever else is wrong.
+        draft.wider_kind = if let (Ok(chain), Some(below)) = (&read, below) {
+            kinds::wider(call, chain.agents(), below)
+        } else {
+            // The registry keeps the kind of an agent that may no longer act.
+            self.wider_kind(actor, call).await.unwrap_or(false)
+        };
+        let chain = read.map_err(registry)?;
+        draft.chain = chain.uids();
         // Ahead of the one write, so that no name is spent without a charter in force.
         let _ = self
             .policies
@@ -162,21 +171,23 @@ impl Records<'_> {
         })
     }
 
-    /// [`kinds::wider`] from the records as they are, and false where they cannot say, which
-    /// [`Records::gather`] refuses. [`Gateway::act`](crate::Gateway::act) asks it ahead of the
-    /// key, which could otherwise answer such a call without judging it.
-    pub(crate) async fn wider_kind(&self, actor: &EntityUid, call: &Call) -> bool {
-        if !matches!(
-            call,
-            Call::CreateSubordinate { .. } | Call::FundSubordinate { .. }
-        ) {
-            return false;
-        }
-        let Ok(chain) = agents::chain(self.pool, actor).await else {
-            return false;
+    /// [`kinds::wider`] from what the registry holds, whether or not the agents may still
+    /// act. An agent it does not hold has no kind to compare.
+    pub(crate) async fn wider_kind(
+        &self,
+        actor: &EntityUid,
+        call: &Call,
+    ) -> Result<bool, StoreError> {
+        let funded = match call {
+            Call::CreateSubordinate { .. } => Vec::new(),
+            Call::FundSubordinate { .. } => match call.resource() {
+                Ok(agent) => agents::registered(self.pool, &agent).await?,
+                Err(_) => Vec::new(),
+            },
+            _ => return Ok(false),
         };
-        let funded = self.funded(call).await.and_then(Result::ok);
-        kinds::wider(call, &chain, funded.as_ref())
+        let line = agents::registered(self.pool, actor).await?;
+        Ok(kinds::wider(call, &line, &funded))
     }
 
     /// The line of the agent a funding call names, and nothing for any other call.

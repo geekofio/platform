@@ -341,6 +341,24 @@ pub async fn lineage(pool: &PgPool, agent: &EntityUid) -> Result<Vec<EntityUid>,
     rows.into_iter().map(|row| parse(row.uid)).collect()
 }
 
+/// The agents from the root down to `agent` with their kinds, whatever state they are in, and
+/// none if it is not registered. It says nothing about who may act.
+pub async fn registered(
+    executor: impl PgExecutor<'_>,
+    agent: &EntityUid,
+) -> Result<Vec<Agent>, StoreError> {
+    let rows = line(executor, agent).await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(Agent {
+                kind: Kind::stored(row.kind, row.kind_actions, &row.uid)?,
+                orchestrator: row.orchestrator,
+                uid: parse(row.uid)?,
+            })
+        })
+        .collect()
+}
+
 /// The agent's row and those above it, from the top down.
 async fn line(executor: impl PgExecutor<'_>, agent: &EntityUid) -> Result<Vec<Row>, StoreError> {
     Ok(sqlx::query_as(LINE)

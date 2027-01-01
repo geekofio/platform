@@ -10,10 +10,11 @@ use common::any;
 use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_gateway::DenyReason;
-use geekofio_service::{Call, Kind, Tier};
-use geekofio_store::audit;
+use geekofio_gateway::{DenyReason, PolicyFiles};
+use geekofio_service::{Call, Kind, MAX_CALLS_PER_AGENT, Outcome, ServiceError, Tier};
+use geekofio_store::agents as registry;
 use geekofio_store::ledger::{self, Micros};
+use geekofio_store::{audit, lease, stop};
 use sqlx::PgPool;
 
 const CREATE: &str = "createSubordinate";
@@ -201,22 +202,199 @@ async fn only_the_actors_own_child_counts_as_its_wider_subordinate(pool: PgPool)
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_kind_that_cannot_be_read_is_still_refused(pool: PgPool) {
+async fn a_kind_that_cannot_be_read_is_refused_and_takes_no_key(pool: PgPool) {
     let world = World::new(pool).await;
     top(&world, &PARENTS).await;
     join(&world, "top", "child", &any::kind()).await;
+    let within = || create_of("same", kind("parents", &PARENTS));
+    done(act(&world, "top", "k", within()).await);
+    world.tally(2).await;
     world
         .sql("revoke select on geekofio.agent_kind_action from geekofio_gateway")
         .await;
 
-    for (key, call) in [("c", create_of("new", wider())), ("f", fund("child", 1))] {
-        let reason = denied(world.call("top", call.clone()).await);
+    for call in [create_of("new", wider()), fund("child", 1), within()] {
+        // Under a used key and under a new one.
+        for key in ["k", "new"] {
+            let failed = try_act(&world, "top", key, call.clone()).await;
+            assert!(
+                matches!(failed, Err(ServiceError::Registry(_))),
+                "{failed:?}"
+            );
+        }
+        let reason = denied(world.call("top", call).await);
         assert!(
             matches!(reason, DenyReason::RegistryUnreadable { .. }),
             "{reason:?}"
         );
-        let code = ReasonCode::RegistryUnreadable;
-        refused_under(&world, "top", key, call, code).await;
     }
+    assert_eq!(world.count("geekofio.action").await, 1);
+    assert_eq!(listed(&world).await, []);
     world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retired_or_expired_agents_wider_kind_is_flagged(pool: PgPool) {
+    let world = World::new(pool).await;
+    top(&world, &PARENTS).await;
+    join(&world, "top", "child", &any::kind()).await;
+    root(&world, "old", &kind("parents", &PARENTS)).await;
+    join(&world, "old", "heir", &any::kind()).await;
+    let within = || create_of("same", kind("parents", &PARENTS));
+    done(act(&world, "top", "k", within()).await);
+    world.tally(2).await;
+    let mut expected = Vec::new();
+
+    // The funded agent alone is retired, then its parent too. The other parent expires.
+    registry::retire(&world.books, &uid("child")).await.unwrap();
+    for (stage, agent, calls) in [
+        ("child retired", "top", vec![(FUND, fund("child", 1))]),
+        (
+            "actor retired",
+            "top",
+            vec![
+                (CREATE, create_of("new", wider())),
+                (FUND, fund("child", 1)),
+            ],
+        ),
+        (
+            "actor expired",
+            "old",
+            vec![(CREATE, create_of("new", wider())), (FUND, fund("heir", 1))],
+        ),
+    ] {
+        match stage {
+            "actor retired" => registry::retire(&world.steward, &uid("top")).await.unwrap(),
+            "actor expired" => world.expire_agent("old").await,
+            _ => {}
+        }
+        for (action, call) in calls {
+            let reason = denied(world.call(agent, call.clone()).await);
+            assert!(
+                matches!(reason, DenyReason::ForbiddenAction { .. }),
+                "{stage}: {reason:?}"
+            );
+            let code = ReasonCode::ForbiddenAction;
+            refused_under(&world, agent, "k", call, code).await;
+            expected.extend(vec![attempt(agent, action); 2]);
+        }
+    }
+    assert_eq!(listed(&world).await, expected);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_retired_agents_finished_requests_keep_their_answers(pool: PgPool) {
+    let world = World::new(pool).await;
+    let created = done(act(&world, "lead", "c", create("new", 1)).await);
+    let funded = done(act(&world, "lead", "f", fund("worker", 1)).await);
+    registry::retire(&world.books, &uid("lead")).await.unwrap();
+
+    let again = done(act(&world, "lead", "c", create("new", 1)).await);
+    assert_eq!(again, created);
+    let again = done(act(&world, "lead", "f", fund("worker", 1)).await);
+    assert_eq!(again, funded);
+    assert_eq!(listed(&world).await, []);
+}
+
+/// What a flagged call would have been refused as had it not been forbidden.
+fn beneath(outcome: Outcome) -> DenyReason {
+    match denied(outcome) {
+        DenyReason::ForbiddenAction { refusal, .. } => *refusal,
+        other => panic!("not flagged: {other:?}"),
+    }
+}
+
+/// What `top` is answered. A stop writes an entry of its own, so nothing is tallied.
+async fn ask(world: &World, call: Call) -> Outcome {
+    world.gateway.call(&uid("top"), call).await.unwrap()
+}
+
+/// A create within `PARENTS` or beyond it, of `budget_micros`.
+fn create_for(kind: Kind, budget_micros: i64) -> Call {
+    Call::CreateSubordinate {
+        agent: "new".to_owned(),
+        expires_at: soon(),
+        budget_micros,
+        kind,
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wider_kind_is_flagged_over_every_other_refusal(pool: PgPool) {
+    let world = World::unrecorded(pool).await;
+    top(&world, &PARENTS).await;
+    join(&world, "top", "child", &any::kind()).await;
+    let create = |micros| create_for(wider(), micros);
+
+    for call in [create(1), fund("child", 1)] {
+        let reason = beneath(ask(&world, call).await);
+        assert!(
+            matches!(reason, DenyReason::NoCharterInForce { .. }),
+            "{reason:?}"
+        );
+    }
+
+    world.record(PolicyFiles::CARRIED).await;
+    let reason = beneath(ask(&world, create(1)).await);
+    assert_eq!(reason, DenyReason::LeaseLapsed);
+    for call in [create(0), fund("child", 0)] {
+        let reason = beneath(ask(&world, call).await);
+        assert_eq!(reason, DenyReason::InvalidAmount { micros: 0 });
+    }
+
+    lease::check_in(&world.steward, DAY).await.unwrap();
+    stop::stop(&world.steward, None).await.unwrap();
+    let reason = beneath(ask(&world, create(1)).await);
+    assert_eq!(reason, DenyReason::Stopped);
+    let reason = beneath(ask(&world, fund("child", 1)).await);
+    assert_eq!(reason, not_permitted("top"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wider_claim_of_a_held_create_is_flagged_and_spends_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    top(&world, &PARENTS).await;
+    let within = || create_for(kind("parents", &PARENTS), THRESHOLD + 1);
+    let id = held(world.call("top", within()).await);
+    world.answer(id, true).await;
+
+    let claimed = world.claim("top", create_for(wider(), THRESHOLD + 1), id);
+    let reason = denied(claimed.await);
+
+    assert_eq!(reason, forbidden_for("top", not_permitted("top")));
+    assert_eq!(
+        world.last().await.reason.as_deref(),
+        Some("forbidden_action")
+    );
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    assert_eq!(listed(&world).await, [attempt("top", CREATE)]);
+    allowed(world.claim("top", within(), id).await);
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_a_wider_kind_waits_for_a_place_before_it_is_flagged(pool: PgPool) {
+    assert_eq!(MAX_CALLS_PER_AGENT, 2);
+    let world = World::new(pool).await;
+    top(&world, &PARENTS).await;
+    join(&world, "top", "same", &kind("parents", &PARENTS)).await;
+    let gateway = gateway_over(session(&world.owner, "set role geekofio_gateway", 6).await);
+    let ledger = world.hold_table("ledger_transaction", "share").await;
+
+    let (first, second, ()) = tokio::join!(
+        act_on(&gateway, "top", "a", fund("same", 1)),
+        act_on(&gateway, "top", "b", fund("same", 1)),
+        async {
+            world.until_waiting(2, "ledger_transaction").await;
+            let call = create_of("new", wider());
+            let third = gateway.act(&uid("top"), &key("c"), call).await;
+            assert!(matches!(third, Err(ServiceError::InFlight)), "{third:?}");
+            let core = act_on(&gateway, "top", "c", amend(1)).await;
+            assert_eq!(refusal(core), ReasonCode::ForbiddenAction);
+            ledger.commit().await.unwrap();
+        }
+    );
+    done(first);
+    done(second);
 }
