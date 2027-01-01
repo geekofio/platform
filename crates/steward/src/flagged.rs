@@ -54,6 +54,9 @@ fn attempt(out: &mut Report<'_>, one: &Attempt) {
     say!(out, "  time      {}", utc(one.time));
     asker(out, one.agent.as_deref());
     out.field("action", &escape(&one.action), Some(SHOWN));
+    if let Some(named) = &one.named_action {
+        out.field("named", &escape(named), Some(SHOWN));
+    }
     out.field("resource", &escape(&one.resource), Some(SHOWN));
     say!(out, "  reason    {}", one.reason.as_str());
 }

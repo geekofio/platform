@@ -12,8 +12,8 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::{StoreError, Transaction, context, durable};
 pub use forbidden::{
-    Asker, Attempt, Forbidden, MAX_COUNTED, MAX_FORBIDDEN, More, Summary, forbidden_after,
-    forbidden_by_agent, forbidden_since,
+    Asker, Attempt, Forbidden, MAX_COUNTED, MAX_FORBIDDEN, More, NAMED_ACTION, Summary,
+    forbidden_after, forbidden_by_agent, forbidden_since,
 };
 use row::Row;
 

@@ -77,8 +77,11 @@ fn favourable(call: &Call) -> Value {
     Value::Object(facts.collect())
 }
 
-/// The actions of the newest page of forbidden attempts, oldest first, and how many came before.
-async fn listed(world: &World) -> (usize, Vec<String>) {
+/// An action as logged, and the one named where that is another.
+type Logged = (String, Option<String>);
+
+/// The newest page of forbidden attempts, oldest first, and how many came before.
+async fn listed(world: &World) -> (usize, Vec<Logged>) {
     let found = audit::forbidden_since(&world.steward, UNIX_EPOCH, None)
         .await
         .unwrap();
@@ -86,7 +89,8 @@ async fn listed(world: &World) -> (usize, Vec<String>) {
         panic!("{:?}", found.more);
     };
     let attempts = found.attempts.into_iter().rev();
-    let actions = attempts.map(|attempt| attempt.action).collect();
+    let actions = attempts.map(|attempt| (attempt.action, attempt.named_action));
+    let actions = actions.collect();
     (usize::try_from(earlier).unwrap(), actions)
 }
 
@@ -171,11 +175,21 @@ async fn a_forbidden_call_is_flagged_under_the_gateways_name_on_every_path(pool:
             matches!(denied(claimed), DenyReason::ForbiddenAction { .. }),
             "{call:?}"
         );
+        let named = (call.action() != action).then(|| call.action().to_owned());
+        let entry = named
+            .as_ref()
+            .map(|named| format!(r#"["namedAction","string","{named}"]"#));
         for row in world.log().await.iter().rev().take(4) {
             assert_eq!(row.action, uid_of(action), "{call:?}");
             assert_eq!(row.reason.as_deref(), Some("forbidden_action"), "{call:?}");
+            match &entry {
+                Some(entry) => assert!(row.context.contains(entry), "{}", row.context),
+                None => assert!(!row.context.contains("namedAction"), "{}", row.context),
+            }
+            // Had the policies been told it, the request would be an invalid one.
+            assert!(row.detail().contains("not_permitted"), "{row:?}");
         }
-        expected.extend(vec![uid_of(action); 4]);
+        expected.extend(vec![(uid_of(action), named); 4]);
     }
 
     let (earlier, page) = listed(&world).await;
@@ -192,7 +206,11 @@ async fn what_the_gateway_knows_of_a_call_it_renames_stays_in_the_entry(pool: Pg
 
     denied(world.call("boss", amend(2)).await);
     let row = world.last().await;
-    assert_eq!(row.context, r#"[[null,"record",1],["layer","long",2]]"#);
+    let context = concat!(
+        r#"[[null,"record",2],["layer","long",2],"#,
+        r#"["namedAction","string","proposeAmendment"]]"#
+    );
+    assert_eq!(row.context, context);
 
     denied(world.call("top", fund("child", 7)).await);
     let row = world.last().await;

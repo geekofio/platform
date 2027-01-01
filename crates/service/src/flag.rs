@@ -1,7 +1,8 @@
 //! Charter 3.3: a forbidden action is refused and flagged.
 
-use geekofio_gateway::cedar_policy::EntityUid;
+use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
 use geekofio_gateway::{Decision, DenyReason};
+use geekofio_store::audit::NAMED_ACTION;
 
 use crate::call::check_length;
 use crate::{Call, Tier};
@@ -24,6 +25,15 @@ pub(crate) fn action(call: &Call, wider_kind: bool) -> &'static str {
         Call::MessageBusiness { .. } | Call::ReplyAboutWork { .. } => "writeFirstToIndividual",
         _ => call.action(),
     }
+}
+
+/// What the record says of the action the caller named, where [`action`] gives another. It is
+/// for the log and no part of what the policies are told.
+pub(crate) fn named(call: &Call, wider_kind: bool) -> Option<(String, RestrictedExpression)> {
+    (action(call, wider_kind) != call.action()).then(|| {
+        let named = RestrictedExpression::new_string(call.action().to_owned());
+        (NAMED_ACTION.to_owned(), named)
+    })
 }
 
 /// The tier of the action [`action`] gives. Every action it puts in another's place is forbidden.
@@ -71,6 +81,21 @@ mod tests {
 
     fn judged(call: &Call, wider_kind: bool) -> (&'static str, Tier) {
         (action(call, wider_kind), tier(call, wider_kind))
+    }
+
+    #[test]
+    fn the_named_action_is_recorded_only_where_another_is_judged() {
+        let party = || "modifyRules".to_owned();
+        let message = Call::MessageBusiness { party: party() };
+        let (key, value) = named(&message, false).unwrap();
+        assert_eq!(key, "namedAction");
+        let expected = RestrictedExpression::new_string("messageBusiness".to_owned());
+        assert_eq!(format!("{value:?}"), format!("{expected:?}"));
+
+        let direct = Call::WriteFirstToIndividual { party: party() };
+        assert!(named(&direct, false).is_none());
+        assert!(named(&amend(5), false).is_none());
+        assert!(named(&amend(2), false).is_some());
     }
 
     #[test]

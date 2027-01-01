@@ -338,6 +338,8 @@ impl Gateway {
             Err(reason) => Decision::Deny(*reason),
         };
         let tier = flag::tier(call, draft.wider_kind);
+        // Added once the engine has answered, which takes no such fact.
+        draft.record.extend(flag::named(call, draft.wider_kind));
         Ok(Judged {
             decision: flagged(agent, tier, decision),
             subject,

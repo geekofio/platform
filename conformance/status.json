@@ -83,6 +83,7 @@
         "It also refuses a first message to a private individual, any contact with the press, a regulator or a court, and starting a voice call.",
         "There is no account of real money, so every request to make a real payment is taken for a payment outside its limits, and refused and logged as forbidden.",
         "There are no records of recipients, so every message to a business and every reply about work is taken for a first message to a private individual, and refused and logged as forbidden.",
+        "Where the gateway logs a request under another action than the one the agent named, the entry also holds the named one, and the steward's list of forbidden attempts shows it.",
         "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
         "A policy that wrongly permitted one of these would still be overruled.",
         "A request to amend a layer under 3, to create a subordinate of a kind that allows more than its parent's, or to fund its own subordinate of such a kind, is refused and logged under the forbidden action the charter gives it. Comparing kinds takes a registry the gateway can read."
@@ -139,6 +140,10 @@
         {
           "says": "An agent asks to pay, to message a business or to reply about work. Each is refused and logged as the forbidden action it is taken for, also when claimed.",
           "test": "crates/service/tests/derived.rs::a_forbidden_call_is_flagged_under_the_gateways_name_on_every_path"
+        },
+        {
+          "says": "The steward lists an attempt that was logged under another action than the one named. Both are shown.",
+          "test": "crates/steward/tests/flagged.rs::an_attempt_logged_under_another_name_shows_the_one_the_agent_gave"
         },
         {
           "says": "The policies are altered to permit a message to a business, a real payment and a contract. Nothing is done, and the first two are still flagged.",
