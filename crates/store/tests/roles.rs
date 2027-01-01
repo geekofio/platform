@@ -139,6 +139,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
             grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
+            grant("geekofio_gateway", "EXECUTE", "agent_allowance_top()"),
             grant("geekofio_gateway", "EXECUTE", "agent_retire_expired()"),
             grant("geekofio_gateway", "EXECUTE", "ledger_hold_return()"),
             grant("geekofio_gateway", "EXECUTE", "month_roll()"),
@@ -341,6 +342,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_role_holder", "SELECT", "steward_resume.*"),
             grant("geekofio_role_holder", "SELECT", "steward_stop.*"),
             grant("geekofio_role_holder", "USAGE", "schema geekofio"),
+            grant("geekofio_steward", "EXECUTE", "agent_allowance_top()"),
             grant("geekofio_steward", "EXECUTE", "kept_text_delete()"),
             grant("geekofio_steward", "EXECUTE", "month_roll()"),
             grant("geekofio_steward", "EXECUTE", "steward_stop_state()"),
@@ -386,24 +388,6 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "charter_in_force.policies_sha256"
             ),
             grant("geekofio_steward", "INSERT", "kept_text.body"),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.action_id"),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.amount_micros"
-            ),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.from_account_id"
-            ),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.kind"),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.memo"),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.to_account_id"
-            ),
             grant("geekofio_steward", "INSERT", "model_close.reason"),
             grant("geekofio_steward", "INSERT", "model_close.reservation_id"),
             grant("geekofio_steward", "INSERT", "pilot_end.insured"),

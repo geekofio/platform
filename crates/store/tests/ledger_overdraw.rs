@@ -181,7 +181,7 @@ async fn exactly_one_of_two_racing_spends_commits(pool: PgPool) {
     let spenders = pool_of(&books.owner, AS_GATEWAY, 2).await;
 
     for round in 0..200 {
-        ledger::fund(&books.steward, "root", micros(100), "", None)
+        ledger::fund(&books.owner, "root", micros(100), "", None)
             .await
             .unwrap();
 

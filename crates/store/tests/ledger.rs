@@ -120,7 +120,7 @@ async fn a_name_with_no_account_is_an_error(pool: PgPool) {
     let one = micros(1);
 
     assert_unknown(ledger::balance(gateway, Account::Agent("nobody")).await);
-    assert_unknown(ledger::fund(&books.steward, "nobody", one, "", None).await);
+    assert_unknown(ledger::fund(&books.owner, "nobody", one, "", None).await);
     assert_unknown(ledger::delegate(gateway, "root", "nobody", one, "", None).await);
     assert_unknown(ledger::delegate(gateway, "nobody", "a", one, "", None).await);
     assert_unknown(ledger::give_back(gateway, "a", "nobody", one, "", None).await);

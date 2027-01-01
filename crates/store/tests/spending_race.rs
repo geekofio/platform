@@ -19,7 +19,7 @@ const SERIALIZATION_FAILURE: &str = "40001";
 async fn two_spenders(pool: PgPool) -> Books {
     let books = tree(pool).await;
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, micros(1_000_000), "", None)
+        ledger::fund(&books.owner, agent, micros(1_000_000), "", None)
             .await
             .unwrap();
     }

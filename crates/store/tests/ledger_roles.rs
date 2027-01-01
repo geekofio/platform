@@ -61,12 +61,12 @@ async fn the_gateway_cannot_mint(pool: PgPool) {
     }
     assert_eq!(budgets(&books.owner).await, before);
 
-    ok(&books.steward, insert("fund", "funding", "root", "1")).await;
+    ok(&books.owner, insert("fund", "funding", "root", "1")).await;
     assert_eq!(budgets(&books.owner).await, before + 1);
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_steward_records_funding_and_nothing_else(pool: PgPool) {
+async fn the_steward_records_nothing_in_the_ledger(pool: PgPool) {
     let books = funded(pool).await;
     ok(&books.gateway, insert("delegate", "root", "a", "40")).await;
 
@@ -84,7 +84,11 @@ async fn the_steward_records_funding_and_nothing_else(pool: PgPool) {
         "insert into geekofio.ledger_account (agent_uid) values ('x')",
     )
     .await;
-    ok(&books.steward, insert("fund", "funding", "root", "1")).await;
+    // Money reaches a top-level agent through an allowance, or by the tables' owner.
+    for role in [&books.steward, &books.gateway] {
+        denied(role, insert("fund", "funding", "root", "1")).await;
+    }
+    ok(&books.owner, insert("fund", "funding", "root", "1")).await;
 }
 
 #[sqlx::test(migrations = false)]

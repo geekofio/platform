@@ -110,14 +110,13 @@ const UNLOGGED: &str = r#"
                         and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
            union all
           -- A top-level agent's allowance is the steward's act. A subordinate's is its
-          -- parent's, logged with the call that made it.
+          -- parent's, logged with the call that made it. A left join, as below.
           select 'allowance'::pg_catalog.text, null, null, w.set_at, null,
                  null, null, null, true, null, null, g.uid, null, null, null, w.id,
                  w.monthly_micros
-            from geekofio.agent_allowance w
-            join geekofio.agent g on g.id operator(pg_catalog.=) w.agent_id
-           where w.top_level
-             and not exists (
+            from geekofio.agent_allowance_top() w
+            left join geekofio.agent g on g.id operator(pg_catalog.=) w.agent_id
+           where not exists (
                      select from geekofio.audit_entry e
                       where e.action operator(pg_catalog.=) 'Geekofio::Action::"setAllowance"'
                         and e.resource operator(pg_catalog.=)

@@ -50,13 +50,13 @@ async fn the_database_holds_an_action_to_one_movement_out_of_an_account(pool: Pg
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_stewards_funding_is_held_to_it_too(pool: PgPool) {
+async fn a_funding_is_held_to_it_too(pool: PgPool) {
     let books = funded(pool).await;
     let action = begun(&books.steward, Caller::Steward, "k").await;
     let fund = under("fund", "funding", "root", action);
 
-    ok(&books.steward, fund.clone()).await;
-    refused(&books.steward, fund, UNIQUE_VIOLATION, Some(ONCE)).await;
+    ok(&books.owner, fund.clone()).await;
+    refused(&books.owner, fund, UNIQUE_VIOLATION, Some(ONCE)).await;
 }
 
 #[sqlx::test(migrations = false)]

@@ -21,6 +21,8 @@ pub use pending::{Filed, Pending, pending};
 /// them and whoever shows a request reads them.
 pub const AMOUNT_MICROS: &str = "amountMicros";
 pub const BUDGET_MICROS: &str = "budgetMicros";
+/// The subordinate's monthly allowance once the request is carried out.
+pub const ALLOWANCE_AFTER_MICROS: &str = "allowanceAfterMicros";
 
 /// An action that needs a human decision.
 #[derive(Debug, Clone, Copy)]
@@ -369,6 +371,27 @@ pub async fn filed_flag(
     let context = context::decode(&filed, MAX_DEPTH + 1).ok_or(StoreError::Altered)?;
     Ok(match context.get(name) {
         Some(ContextValue::Bool(flag)) => Some(*flag),
+        _ => None,
+    })
+}
+
+/// The whole number that request `id` was filed with under `name`, or nothing if there is no
+/// such request or it holds none.
+pub async fn filed_number(
+    pool: &PgPool,
+    id: RequestId,
+    name: &str,
+) -> Result<Option<i64>, StoreError> {
+    let filed: Option<String> = sqlx::query_scalar(CONTEXT)
+        .bind(id.0)
+        .fetch_optional(pool)
+        .await?;
+    let Some(filed) = filed else {
+        return Ok(None);
+    };
+    let context = context::decode(&filed, MAX_DEPTH + 1).ok_or(StoreError::Altered)?;
+    Ok(match context.get(name) {
+        Some(ContextValue::Long(number)) => Some(*number),
         _ => None,
     })
 }

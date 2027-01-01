@@ -341,13 +341,13 @@ async fn a_reservation_held_over_a_month_is_paid_from_what_it_held(pool: PgPool)
 async fn with_no_allowance_a_late_settlement_takes_nothing_back(pool: PgPool) {
     let books = company(pool, 1000, &[("boss", None)]).await;
     roll(&books).await;
-    ledger::fund(&books.steward, "boss", micros(100), "", None)
+    ledger::fund(&books.owner, "boss", micros(100), "", None)
         .await
         .unwrap();
     let call = reserve(&books.gateway, "boss", 30).await.unwrap();
     at(&books, FEBRUARY).await;
     roll(&books).await;
-    ledger::fund(&books.steward, "boss", micros(50), "", None)
+    ledger::fund(&books.owner, "boss", micros(50), "", None)
         .await
         .unwrap();
 
@@ -541,7 +541,7 @@ async fn an_allowance_table_that_cannot_be_read_refuses(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn money_with_no_allowance_is_taken_back_with_the_month(pool: PgPool) {
     let books = company(pool, 1000, &[("boss", None), ("zed", Some("boss"))]).await;
-    ledger::fund(&books.steward, "boss", micros(100), "", None)
+    ledger::fund(&books.owner, "boss", micros(100), "", None)
         .await
         .unwrap();
     ledger::delegate(&books.gateway, "boss", "zed", micros(40), "", None)

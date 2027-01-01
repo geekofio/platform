@@ -35,8 +35,8 @@ const SHADOW: &str = "
 ";
 
 /// Spends through the Rust API and reads it back, with every refusal still in place.
-async fn assert_ledger_works(books: &Books, gateway: &PgPool, steward: &PgPool) {
-    ledger::fund(steward, "root", micros(100), "", None)
+async fn assert_ledger_works(books: &Books, gateway: &PgPool) {
+    ledger::fund(&books.owner, "root", micros(100), "", None)
         .await
         .unwrap();
     ledger::delegate(gateway, "root", "a", micros(40), "", None)
@@ -89,7 +89,7 @@ async fn names_planted_in_a_session_change_nothing(pool: PgPool) {
     ok(&gateway, SHADOW).await;
     ok(&steward, SHADOW).await;
 
-    assert_ledger_works(&books, &gateway, &steward).await;
+    assert_ledger_works(&books, &gateway).await;
 
     let untouched: (i64, i64) = sqlx::query_as(
         "select sum(balance_micros)::int8, (select count(*) from pg_temp.ledger_transaction)

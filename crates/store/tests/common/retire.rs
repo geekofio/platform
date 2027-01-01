@@ -16,7 +16,7 @@ pub async fn deep(pool: PgPool) -> Books {
         .await
         .unwrap();
     for (root, amount) in [("boss", 10_000), ("other", 500)] {
-        ledger::fund(&books.steward, &text(root), micros(amount), "", None)
+        ledger::fund(&books.owner, &text(root), micros(amount), "", None)
             .await
             .unwrap();
     }

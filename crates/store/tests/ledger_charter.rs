@@ -72,7 +72,7 @@ async fn funding_is_allowed_while_the_ledger_says_the_parent_holds_it(pool: PgPo
     let child = uid("Agent", "worker").to_string();
     register(&books.owner, &parent, None).await;
     register(&books.owner, &child, Some(&parent)).await;
-    ledger::fund(&books.steward, &parent, micros(100), "month", None)
+    ledger::fund(&books.owner, &parent, micros(100), "month", None)
         .await
         .unwrap();
     let (amount, threshold) = (micros(60), micros(80));

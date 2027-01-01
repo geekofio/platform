@@ -82,6 +82,7 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         "agent_allowance_apply",
         "agent_allowance_authorise",
         "agent_allowance_lock",
+        "agent_allowance_top",
         "agent_allowance_within_cap",
         "agent_authorise",
         "agent_is_final",
@@ -106,6 +107,7 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
     .map(|name| {
         let definer = [
             "agent_allowance_apply",
+            "agent_allowance_top",
             "agent_allowance_within_cap",
             "agent_open_account",
             "agent_retire_expired",
@@ -116,8 +118,12 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
             definer.contains(&name),
             path.clone(),
             true,
-            // The gateway runs the sweep.
-            i64::from(name == "agent_retire_expired"),
+            // The gateway runs the sweep, and it and the steward read the top allowances.
+            match name {
+                "agent_retire_expired" => 1,
+                "agent_allowance_top" => 2,
+                _ => 0,
+            },
         )
     });
     assert_eq!(functions, expected);

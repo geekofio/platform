@@ -34,6 +34,24 @@ create table geekofio.agent_allowance (
 
 create index agent_allowance_latest on geekofio.agent_allowance (agent_id, id);
 
+-- Every roll reads what each account has spent while it holds every account.
+create index ledger_transaction_spent
+    on geekofio.ledger_transaction (from_account_id, recorded_at);
+create index model_reservation_of_an_account
+    on geekofio.model_reservation (account_id, reserved_at);
+
+-- The top-level allowances, which the steward sets and the log records. Definer, so that the
+-- log can write a refusal while the gateway cannot read the table.
+create function geekofio.agent_allowance_top()
+    returns table (id pg_catalog.int8, agent_id pg_catalog.int8,
+                   monthly_micros pg_catalog.int8, set_at pg_catalog.timestamptz)
+    language sql stable security definer set search_path = pg_catalog, pg_temp
+as $$
+    select w.id, w.agent_id, w.monthly_micros, w.set_at
+      from geekofio.agent_allowance w
+     where w.top_level
+$$;
+
 -- The month whose balances have been made. The database holds no budget yet.
 alter table geekofio.spending_total add column rolled pg_catalog.timestamptz;
 update geekofio.spending_total
@@ -107,7 +125,9 @@ declare
 begin
     perform geekofio.allowance_lock();
     seen_at := pg_catalog.clock_timestamp();
-    month_start := pg_catalog.date_trunc('month', seen_at, 'UTC');
+    -- A clock that has stepped back does not bring back what the later month has spent.
+    select greatest(s.rolled, pg_catalog.date_trunc('month', seen_at, 'UTC')) into month_start
+      from geekofio.spending_total s;
     select a.id into source from geekofio.ledger_account a
      where a.kind operator(pg_catalog.=) 'funding';
 
@@ -168,7 +188,8 @@ begin
             select a.balance_micros operator(pg_catalog.-) a.reserved_micros into given
               from geekofio.ledger_account a where a.id operator(pg_catalog.=) due.above;
         end if;
-        given := least(due.monthly_micros operator(pg_catalog.-) spent, given);
+        -- `least` skips a null, which would leave the allowance unbounded.
+        given := least(due.monthly_micros operator(pg_catalog.-) spent, coalesce(given, 0));
         if given operator(pg_catalog.>) 0 then
             insert into geekofio.ledger_transaction
                 (kind, from_account_id, to_account_id, amount_micros, memo)
@@ -283,6 +304,7 @@ create function geekofio.agent_allowance_within_cap() returns pg_catalog.trigger
 as $$
 declare
     seen_at pg_catalog.timestamptz := pg_catalog.clock_timestamp();
+    month_start pg_catalog.timestamptz;
     cap pg_catalog.int8;
     previous pg_catalog.int8;
     others pg_catalog.numeric;
@@ -299,7 +321,9 @@ begin
     if new.monthly_micros operator(pg_catalog.<=) coalesce(previous, 0) then
         return new;
     end if;
-    select s.cap_micros into cap from geekofio.spending_total s;
+    select s.cap_micros, greatest(s.rolled, pg_catalog.date_trunc('month', seen_at, 'UTC'))
+      into cap, month_start
+      from geekofio.spending_total s;
     if cap is null then
         raise exception using
             errcode = 'check_violation',
@@ -332,8 +356,7 @@ begin
                          join geekofio.ledger_account c
                            on c.parent_id operator(pg_catalog.=) b.id
                    )
-                   select pg_catalog.sum(geekofio.allowance_spent(
-                              b.id, pg_catalog.date_trunc('month', seen_at, 'UTC')))
+                   select pg_catalog.sum(geekofio.allowance_spent(b.id, month_start))
                      from below b) end)), 0)
       into others
       from roots r;
@@ -414,9 +437,12 @@ begin
     this_month := pg_catalog.date_trunc('month', written, 'UTC');
 
     -- A settlement is money already spent: neither a full cap nor the clock refuses it. Behind
-    -- the month being spent, it counts in that month.
+    -- the month being spent or made, it counts in that month.
     if new.reservation_id is not null then
-        this_month := greatest(held.month, this_month);
+        this_month := greatest(held.month, held.rolled, this_month);
+    else
+        -- A table of allowances that cannot be read refuses.
+        perform from geekofio.agent_allowance w limit 1;
     end if;
     if held.cap_micros is null then
         raise exception using
@@ -451,6 +477,32 @@ begin
     update geekofio.spending_total
        set month = this_month,
            total_micros = spent operator(pg_catalog.+) new.amount_micros;
+    -- Never behind the month made, whose allowances it comes out of.
+    new.recorded_at := greatest(written, held.rolled);
+    return new;
+end
+$$;
+
+-- Simulated pay is spent from a month's balance as a cost is, so the same month is made first
+-- and the same clock refuses. It is not counted against the cap.
+create function geekofio.simulated_pay_month() returns pg_catalog.trigger
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+declare
+    written pg_catalog.timestamptz;
+begin
+    perform geekofio.month_roll();
+    perform from geekofio.agent_allowance w limit 1;
+    written := pg_catalog.clock_timestamp();
+    if (select s.rolled operator(pg_catalog.<=)
+               pg_catalog.date_trunc('month', written, 'UTC')
+          from geekofio.spending_total s) is not true
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'spending_month_not_past',
+            message = 'the database clock is behind the month already being spent';
+    end if;
     new.recorded_at := written;
     return new;
 end
@@ -467,6 +519,7 @@ declare
     spent pg_catalog.int8;
 begin
     perform geekofio.month_roll();
+    perform from geekofio.agent_allowance w limit 1;
     select * into held from geekofio.spending_total t for no key update;
     written := pg_catalog.clock_timestamp();
     this_month := pg_catalog.date_trunc('month', written, 'UTC');
@@ -536,8 +589,10 @@ begin
       join geekofio.ledger_account l on l.id operator(pg_catalog.=) m.account_id
       join geekofio.agent g on g.uid operator(pg_catalog.=) l.agent_uid
      where m.id operator(pg_catalog.=) new.reservation_id;
-    if reserved operator(pg_catalog.<)
-        pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
+    if reserved operator(pg_catalog.<) (
+        select greatest(s.rolled,
+                   pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC'))
+          from geekofio.spending_total s)
     then
         perform geekofio.allowance_lock();
     elsif exists (
@@ -553,26 +608,24 @@ $$;
 create function geekofio.model_settlement_unspent() returns pg_catalog.trigger
     language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$
-declare
-    this_month pg_catalog.timestamptz;
 begin
-    this_month := pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
     if exists (
-            select from geekofio.model_reservation m
-             where m.id operator(pg_catalog.=) new.reservation_id
-               and m.reserved_at operator(pg_catalog.<) this_month)
-        and exists (select from geekofio.agent_allowance)
-        and (select s.rolled from geekofio.spending_total s)
-            operator(pg_catalog.=) this_month
+        select from geekofio.model_reservation m, geekofio.spending_total s
+         where m.id operator(pg_catalog.=) new.reservation_id
+           and m.reserved_at operator(pg_catalog.<) greatest(s.rolled,
+                   pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')))
     then
-        perform geekofio.allowance_apply();
+        -- A statement of its own, which only a reservation of an earlier month reaches.
+        if exists (select from geekofio.agent_allowance) then
+            perform geekofio.allowance_apply();
+        end if;
     end if;
     return null;
 end
 $$;
 
--- As in 0029, but the owner, as which `allowance_apply` inserts, may also record a `fund` and a
--- `delegate`, and may return the money of any top-level agent to the funding source.
+-- As in 0029, but only the owner, as which `allowance_apply` inserts, may record a `fund`. It may
+-- also record a `delegate`, and return the money of any top-level agent to the funding source.
 create or replace function geekofio.ledger_authorise() returns pg_catalog.trigger
     language plpgsql security invoker set search_path = pg_catalog, pg_temp
 as $$
@@ -586,12 +639,11 @@ begin
       into owned
       from pg_catalog.pg_class c
      where c.oid operator(pg_catalog.=) tg_relid;
-    if not pg_catalog.pg_has_role(
-        case when new.kind operator(pg_catalog.=) 'fund'
-             then 'geekofio_steward' else 'geekofio_gateway' end::pg_catalog.name,
-        'usage')
-        and not (owned and new.kind operator(pg_catalog.=) any
-                     (array['fund', 'delegate', 'return', 'cover']::pg_catalog.text[]))
+    -- Money reaches a top-level agent only through an allowance.
+    if not (owned and new.kind operator(pg_catalog.=) any
+                (array['fund', 'delegate', 'return', 'cover']::pg_catalog.text[]))
+        and not (new.kind operator(pg_catalog.<>) 'fund'
+            and pg_catalog.pg_has_role('geekofio_gateway'::pg_catalog.name, 'usage'))
     then
         raise exception using
             errcode = 'insufficient_privilege',
@@ -666,6 +718,9 @@ create trigger agent_allowance_is_final
 create trigger spending_cap_cover after insert on geekofio.spending_cap
     for each row execute function geekofio.spending_cap_allowances();
 -- Follows the charge and a retired agent's return, by name order.
+create trigger simulated_pay_month before insert on geekofio.ledger_transaction
+    for each row when (new.kind operator(pg_catalog.=) 'simulated_pay')
+    execute function geekofio.simulated_pay_month();
 create trigger model_settlement_unspent after insert on geekofio.model_settlement
     for each row execute function geekofio.model_settlement_unspent();
 
@@ -677,6 +732,7 @@ alter table geekofio.agent_allowance enable always trigger agent_allowance_apply
 alter table geekofio.agent_allowance enable always trigger agent_allowance_is_final;
 alter table geekofio.spending_cap enable always trigger spending_cap_cover;
 alter table geekofio.model_settlement enable always trigger model_settlement_unspent;
+alter table geekofio.ledger_transaction enable always trigger simulated_pay_month;
 
 -- The log holds one entry for each of the steward's allowances.
 create unique index audit_entry_one_allowance on geekofio.audit_entry (resource)
@@ -696,6 +752,8 @@ revoke all on function geekofio.agent_allowance_within_cap() from public;
 revoke all on function geekofio.agent_allowance_apply() from public;
 revoke all on function geekofio.spending_cap_allowances() from public;
 revoke all on function geekofio.model_settlement_unspent() from public;
+revoke all on function geekofio.agent_allowance_top() from public;
+revoke all on function geekofio.simulated_pay_month() from public;
 
 do $$
 declare
@@ -731,7 +789,9 @@ begin
                          'geekofio.agent_allowance_within_cap()'::pg_catalog.regprocedure,
                          'geekofio.agent_allowance_apply()'::pg_catalog.regprocedure,
                          'geekofio.spending_cap_allowances()'::pg_catalog.regprocedure,
-                         'geekofio.model_settlement_unspent()'::pg_catalog.regprocedure
+                         'geekofio.model_settlement_unspent()'::pg_catalog.regprocedure,
+                         'geekofio.agent_allowance_top()'::pg_catalog.regprocedure,
+                         'geekofio.simulated_pay_month()'::pg_catalog.regprocedure
                      ]::pg_catalog.oid[])
           ) granted
          cross join lateral pg_catalog.aclexplode(granted.acl) a
@@ -747,3 +807,7 @@ grant select on geekofio.agent_allowance to geekofio_gateway, geekofio_steward;
 grant insert (agent_id, monthly_micros) on geekofio.agent_allowance
     to geekofio_gateway, geekofio_steward;
 grant execute on function geekofio.month_roll() to geekofio_gateway, geekofio_steward;
+grant execute on function geekofio.agent_allowance_top() to geekofio_gateway, geekofio_steward;
+
+revoke insert (kind, from_account_id, to_account_id, amount_micros, memo, action_id)
+    on geekofio.ledger_transaction from geekofio_steward;

@@ -59,8 +59,8 @@ const WHOLE_BOUND: &str = "select pg_catalog.set_config('transaction_timeout', $
 /// them, or send its own `commit` or `rollback`, and nothing here guards against that.
 ///
 /// Every wait for a lock is made with other locks held, so write in this order: the approval
-/// being claimed, then the agent registry, then the ledger's costs, then its other money, then
-/// the audit log. A retirement is a registry write that also moves money, and holds the
+/// being claimed, then the agent registry, then the ledger's costs and simulated pay, then its
+/// other money, then the audit log. A retirement is a registry write that also moves money, and holds the
 /// accounts it moves it through, so a transaction that retires records no cost. The first ledger `*_in` call given an action also takes that action's lock,
 /// ahead of the movement's row locks, and holds it to the end of the transaction. A
 /// transaction uses one action.

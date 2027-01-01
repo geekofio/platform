@@ -201,8 +201,8 @@ pub enum Written {
     Before,
 }
 
-/// Moves the steward's money to a root agent that may act, until the month ends or an allowance
-/// is set. The pool must hold the steward's role.
+/// Moves money from the funding source to a root agent that may act, until the month ends or an
+/// allowance is set. No role may: the pool must be the tables' owner's.
 ///
 /// Here and in [`delegate`], [`give_back`] and [`record_simulated_pay`], a repeat under one
 /// `action` moves the money once. Without one, every call moves it.
@@ -292,7 +292,9 @@ pub async fn record_simulated_pay(
         memo,
         action,
     };
-    transfer.once(pool, write(pool, transfer.insert())).await
+    transfer
+        .once(pool, write_or_give_up(pool, transfer.insert()))
+        .await
 }
 
 /// [`fund`] inside `transaction`.

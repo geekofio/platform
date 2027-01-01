@@ -77,13 +77,13 @@ async fn a_repeat_moves_nothing_in_the_same_transaction_or_a_later_one(pool: PgP
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_stewards_funding_repeats_the_same_way(pool: PgPool) {
+async fn a_funding_repeats_the_same_way(pool: PgPool) {
     let books = tree(pool).await;
     let action = begun(&books.steward, Caller::Steward, "k").await;
     let mut answers = Vec::new();
 
     for _ in 0..2 {
-        let mut open = open(&books.steward).await;
+        let mut open = open(&books.owner).await;
         for _ in 0..2 {
             let funded = ledger::fund_in(&mut open, "root", micros(10), "", Some(action)).await;
             answers.push(funded.unwrap());
@@ -207,7 +207,7 @@ async fn a_second_transaction_moves_the_money_if_the_first_rolls_back(pool: PgPo
 #[sqlx::test(migrations = false)]
 async fn two_transactions_racing_one_funding_leave_one_movement(pool: PgPool) {
     let books = tree(pool).await;
-    let callers = pool_of(&books.owner, AS_STEWARD, 2).await;
+    let callers = pool_of(&books.owner, "reset role", 2).await;
     let action = begun(&books.steward, Caller::Steward, "k").await;
     let fund = async |open: &mut Transaction| {
         ledger::fund_in(open, "root", micros(1), "", Some(action)).await
