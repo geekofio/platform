@@ -111,7 +111,7 @@ pub enum DenyReason {
         held: i64,
     },
     /// After the decision was logged, the lease or an agent stopped being current, or the
-    /// lease could not be read.
+    /// lease could not be read. Also a stop that had not committed at any look.
     Overtaken {
         message: String,
     },

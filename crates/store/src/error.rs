@@ -66,6 +66,8 @@ pub enum StoreError {
     NoCheckIn,
     #[error("the system is stopped by the steward")]
     Stopped,
+    #[error("a stop is being written")]
+    StopInFlight,
     #[error("another writer held the lease for too long")]
     LeaseBusy,
     #[error("the period does not fit the database's clock")]

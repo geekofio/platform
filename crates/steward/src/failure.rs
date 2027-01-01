@@ -113,7 +113,7 @@ pub(crate) fn stopped() -> Failure {
 }
 
 /// For a write that gave up waiting for a lock and was rolled back. A read says its own.
-fn busy() -> Failure {
+pub(crate) fn busy() -> Failure {
     Failure::Refused("the database is busy: nothing was written, run it again".to_owned())
 }
 

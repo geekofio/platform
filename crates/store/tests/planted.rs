@@ -189,13 +189,18 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
          where p.pronamespace operator(pg_catalog.=)
                    'geekofio'::pg_catalog.regnamespace::pg_catalog.oid
            and a.grantee operator(pg_catalog.<>) p.proowner
-          order by 1",
+          order by 1, 2",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    let granted = ["agent_retire_expired", "ledger_hold_return"]
-        .map(|name| (name.to_owned(), "geekofio_gateway".to_owned()));
+    let granted = [
+        ("agent_retire_expired", "geekofio_gateway"),
+        ("ledger_hold_return", "geekofio_gateway"),
+        ("steward_no_stop_in_flight", "geekofio_gateway"),
+        ("steward_no_stop_in_flight", "geekofio_steward"),
+    ]
+    .map(|(name, role)| (name.to_owned(), role.to_owned()));
     assert_eq!(open, granted);
     let stranger = session(&pool, "set role pg_monitor").await;
     assert_eq!(

@@ -28,6 +28,8 @@ pub enum LeaseState<'a> {
     Lapsed,
     /// The steward has stopped the system, whatever the last check-in says.
     Stopped,
+    /// A stop has been begun and not committed, so the system is taken for stopped.
+    StopInFlight,
     NeverCheckedIn,
     /// The lease or the stop record could not be read.
     Unreadable(&'a StoreError),
@@ -37,6 +39,7 @@ impl LeaseReading {
     pub fn state(&self) -> LeaseState<'_> {
         match &self.error {
             Some(StoreError::Stopped) => LeaseState::Stopped,
+            Some(StoreError::StopInFlight) => LeaseState::StopInFlight,
             Some(StoreError::NoCheckIn) => LeaseState::NeverCheckedIn,
             Some(error) => LeaseState::Unreadable(error),
             None if self.now < self.expires_at => LeaseState::Current,
@@ -104,7 +107,8 @@ const READ: &str = "
             check_in.after_stop_id operator(pg_catalog.=) stop.id,
             check_in.after_stop_id is null and stop.id is null),
         (pg_catalog.extract('epoch', check_in.expires_at)
-            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
+            operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+        geekofio.steward_no_stop_in_flight()
       from (select) as one
       left join lateral (
                select s.id from geekofio.steward_stop s order by s.id desc limit 1
@@ -117,12 +121,12 @@ const READ: &str = "
            ) as check_in on true
 ";
 
-/// Reads the current lease. A stop in force, or anything short of a readable check-in and stop
-/// record, gives a reading the engine refuses.
+/// Reads the current lease. A stop in force, a stop that has not committed, or anything short of
+/// a readable check-in and stop record, gives a reading the engine refuses.
 pub async fn read(executor: impl PgExecutor<'_>) -> LeaseReading {
-    type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>);
+    type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>, bool);
     let row = sqlx::query_as::<_, Columns>(READ).fetch_one(executor).await;
-    let (now, stop, stopped, checked_in, since_the_stop, expires_at) = match row {
+    let (now, stop, stopped, checked_in, since_the_stop, expires_at, quiet) = match row {
         Ok(row) => row,
         Err(error) => return LeaseReading::refusing(SystemTime::now(), error.into()),
     };
@@ -131,6 +135,9 @@ pub async fn read(executor: impl PgExecutor<'_>) -> LeaseReading {
     };
     if stopped {
         return LeaseReading::refusing(now, StoreError::Stopped);
+    }
+    if !quiet {
+        return LeaseReading::refusing(now, StoreError::StopInFlight);
     }
     if !checked_in {
         return LeaseReading::refusing(now, StoreError::NoCheckIn);

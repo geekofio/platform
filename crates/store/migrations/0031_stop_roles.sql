@@ -151,7 +151,58 @@ create constraint trigger kept_text_named_by_stop after insert on geekofio.kept_
 
 alter table geekofio.kept_text enable always trigger kept_text_named_by_stop;
 
--- PostgreSQL will not prepare a transaction that has run `notify`, so no lock on the gate
+-- A stop holds this until it commits, and takes no other lock that a writer could hold. Nothing
+-- is stored in it, and with no grant on it no role can lock it. Others only ever try it and let
+-- go, so nothing queues on it, and no stop waits for another session.
+create table geekofio.steward_stopping ();
+
+-- Whether no stop is being written. The lock goes with the block that took it, so no caller
+-- keeps it. No wait, which would queue ahead of a stop.
+create function geekofio.steward_no_stop_in_flight() returns pg_catalog.bool
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+    begin
+        lock table geekofio.steward_stopping in share mode nowait;
+        raise exception using errcode = 'GK001';
+    exception
+        when sqlstate 'GK001' then
+            return true;
+        when lock_not_available then
+            return false;
+    end;
+end
+$$;
+
+-- Waits for the stops in flight, so that the next statement sees them, for as long as
+-- `lock_timeout` allows. It polls, since a queued lock request would hold up the next stop.
+create function geekofio.steward_await_stops() returns pg_catalog.void
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+declare
+    patience pg_catalog.float8 := (
+        select s.setting::pg_catalog.float8 from pg_catalog.pg_settings s
+         where s.name operator(pg_catalog.=) 'lock_timeout');
+    until pg_catalog.timestamptz := pg_catalog.clock_timestamp()
+        operator(pg_catalog.+) pg_catalog.make_interval(
+            secs => patience operator(pg_catalog./) 1000);
+begin
+    while not geekofio.steward_no_stop_in_flight() loop
+        if patience operator(pg_catalog.>) 0
+            and pg_catalog.clock_timestamp() operator(pg_catalog.>=) until
+        then
+            raise exception using
+                errcode = 'lock_not_available',
+                message = 'canceling statement due to lock timeout';
+        end if;
+        perform pg_catalog.pg_sleep(0.01);
+    end loop;
+end
+$$;
+
+-- Check-ins and resumes take turns on the gate, and wait out the stops in flight, so that a
+-- resume cannot name a stop that an earlier one is still behind. Stops take no turn.
+-- PostgreSQL will not prepare a transaction that has run `notify`, so none of these locks
 -- outlives its session. Where nothing can be prepared, no stop depends on the notify queue.
 create or replace function geekofio.steward_take_turn() returns pg_catalog.trigger
     language plpgsql security definer set search_path = pg_catalog, pg_temp
@@ -165,8 +216,14 @@ begin
             constraint = 'steward_write_read_committed',
             message = 'the lease and the stop record are written at read committed';
     end if;
-    lock table geekofio.steward_gate in exclusive mode;
+    if tg_table_name operator(pg_catalog.=) 'steward_stop' then
+        lock table geekofio.steward_stopping in row exclusive mode;
+    else
+        lock table geekofio.steward_gate in exclusive mode;
+        perform geekofio.steward_await_stops();
+    end if;
     perform pg_catalog.set_config('idle_in_transaction_session_timeout', '3s', true);
+    perform pg_catalog.set_config('transaction_timeout', '10s', true);
     if pg_catalog.current_setting('max_prepared_transactions') operator(pg_catalog.<>) '0' then
         perform pg_catalog.pg_notify('geekofio_steward_gate', '');
     end if;
@@ -174,10 +231,34 @@ begin
 end
 $$;
 
+-- As in 0022, for a resume in flight, and then for the stops.
+create or replace function geekofio.approval_awaits_stop() returns pg_catalog.trigger
+    language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+    begin
+        lock table geekofio.steward_gate in share mode;
+        raise exception using errcode = 'GK001';
+    exception when sqlstate 'GK001' then
+        null;
+    end;
+    perform geekofio.steward_await_stops();
+    return new;
+end
+$$;
+
+-- A kind's approval records the latest stop. Stops commit in any order, so it waits for those
+-- in flight. The name sorts ahead of the trigger that reads the latest stop.
+create trigger agent_kind_approval_after_stops before insert on geekofio.agent_kind_approval
+    for each row execute function geekofio.approval_awaits_stop();
+alter table geekofio.agent_kind_approval enable always trigger agent_kind_approval_after_stops;
+
 -- A role that could execute a trigger function could attach it to a table of its own.
 revoke all on function geekofio.steward_stop_by_role() from public;
 revoke all on function geekofio.steward_stop_one_a_statement() from public;
 revoke all on function geekofio.kept_text_named_by_stop() from public;
+revoke all on function geekofio.steward_no_stop_in_flight() from public;
+revoke all on function geekofio.steward_await_stops() from public;
 
 do $$
 declare
@@ -185,19 +266,32 @@ declare
     grantee pg_catalog.text;
 begin
     for target, grantee in
-        select p.oid::pg_catalog.regprocedure::pg_catalog.text,
+        select granted.target,
                coalesce(pg_catalog.quote_ident(r.rolname::pg_catalog.text), 'public')
-          from pg_catalog.pg_proc p
-         cross join lateral pg_catalog.aclexplode(p.proacl) a
+          from (
+              select 'table geekofio.steward_stopping'::pg_catalog.text as target,
+                     c.relacl as acl, c.relowner as owner
+                from pg_catalog.pg_class c
+               where c.oid operator(pg_catalog.=)
+                         'geekofio.steward_stopping'::pg_catalog.regclass::pg_catalog.oid
+              union all
+              select 'function ' operator(pg_catalog.||)
+                         p.oid::pg_catalog.regprocedure::pg_catalog.text,
+                     p.proacl, p.proowner
+                from pg_catalog.pg_proc p
+               where p.oid operator(pg_catalog.=) any (array[
+                         'geekofio.steward_stop_by_role()'::pg_catalog.regprocedure,
+                         'geekofio.steward_stop_one_a_statement()'::pg_catalog.regprocedure,
+                         'geekofio.kept_text_named_by_stop()'::pg_catalog.regprocedure,
+                         'geekofio.steward_no_stop_in_flight()'::pg_catalog.regprocedure,
+                         'geekofio.steward_await_stops()'::pg_catalog.regprocedure
+                     ]::pg_catalog.oid[])
+          ) granted
+         cross join lateral pg_catalog.aclexplode(granted.acl) a
           left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
-         where p.oid operator(pg_catalog.=) any (array[
-                   'geekofio.steward_stop_by_role()'::pg_catalog.regprocedure,
-                   'geekofio.steward_stop_one_a_statement()'::pg_catalog.regprocedure,
-                   'geekofio.kept_text_named_by_stop()'::pg_catalog.regprocedure
-               ]::pg_catalog.oid[])
-           and a.grantee operator(pg_catalog.<>) p.proowner
+         where a.grantee operator(pg_catalog.<>) granted.owner
     loop
-        execute pg_catalog.format('revoke all on function %s from %s', target, grantee);
+        execute pg_catalog.format('revoke all on %s from %s', target, grantee);
     end loop;
 end
 $$;
@@ -207,6 +301,9 @@ revoke all on schema geekofio from geekofio_role_holder;
 revoke all on all tables in schema geekofio from geekofio_role_holder;
 revoke all on all sequences in schema geekofio from geekofio_role_holder;
 revoke all on all functions in schema geekofio from geekofio_role_holder;
+
+grant execute on function geekofio.steward_no_stop_in_flight()
+    to geekofio_gateway, geekofio_steward;
 
 grant usage on schema geekofio to geekofio_role_holder;
 grant select on geekofio.steward_stop, geekofio.steward_resume to geekofio_role_holder;

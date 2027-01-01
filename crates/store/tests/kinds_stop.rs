@@ -222,7 +222,7 @@ async fn a_first_creation_waits_for_a_stop_in_flight(pool: PgPool) {
 async fn until_waiting(owner: &PgPool, what: &str) {
     let sql = format!(
         "select count(*) from pg_stat_activity where datname = current_database()
-           and wait_event_type = 'Lock' and query like '%{what}%'"
+           and (wait_event_type = 'Lock' or wait_event = 'PgSleep') and query like '%{what}%'"
     );
     let waiting = async {
         loop {

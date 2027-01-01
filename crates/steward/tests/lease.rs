@@ -317,7 +317,7 @@ fn assert_not_stopped(output: &Output, why: &str) {
 async fn a_stop_the_server_turns_down_did_not_stop(pool: PgPool) {
     migrate(&pool).await;
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("lock table geekofio.steward_gate in exclusive mode")
+    sqlx::query("lock table geekofio.steward_stopping in exclusive mode")
         .execute(&mut *holder)
         .await
         .unwrap();

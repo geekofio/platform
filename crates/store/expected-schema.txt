@@ -784,7 +784,7 @@ function	geekofio.approval_awaits_stop()	owner	(migrator)
 function	geekofio.approval_awaits_stop()	security	definer
 function	geekofio.approval_awaits_stop()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.approval_awaits_stop()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.approval_awaits_stop()	source	13ffa07ad24bc936f5fa6eac213bfe54fb5187710a6da5a7de7b102f19681d7f
+function	geekofio.approval_awaits_stop()	source	4d8c14a96aaf75dbd23e44ae0704098f016f701086577a562af26944d1a8f844
 function	geekofio.approval_before_stop()	owner	(migrator)
 function	geekofio.approval_before_stop()	security	invoker
 function	geekofio.approval_before_stop()	settings	search_path=pg_catalog, pg_temp
@@ -945,11 +945,21 @@ function	geekofio.spending_enforce()	security	definer
 function	geekofio.spending_enforce()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.spending_enforce()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.spending_enforce()	source	d68d12697f3049723f547ac32b7f15f6910fb82f35cb5cf14c417b3280c4c714
+function	geekofio.steward_await_stops()	owner	(migrator)
+function	geekofio.steward_await_stops()	security	invoker
+function	geekofio.steward_await_stops()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.steward_await_stops()	signature	kind f () returns void language plpgsql volatility v parallel u
+function	geekofio.steward_await_stops()	source	47f2eab2d6f90a4c5bc2410fbc738d2bdd8281720ce5c525edcd25b5c8c0c3a4
 function	geekofio.steward_check_in_allowed()	owner	(migrator)
 function	geekofio.steward_check_in_allowed()	security	invoker
 function	geekofio.steward_check_in_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_check_in_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_check_in_allowed()	source	cc564a5c6db1a489f9f2b9dbee57c483cbb0beaf8964545af7f902dda485f275
+function	geekofio.steward_no_stop_in_flight()	owner	(migrator)
+function	geekofio.steward_no_stop_in_flight()	security	definer
+function	geekofio.steward_no_stop_in_flight()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.steward_no_stop_in_flight()	signature	kind f () returns boolean language plpgsql volatility v parallel u
+function	geekofio.steward_no_stop_in_flight()	source	a9808030567c5045a9dfde43d6f8d8e8d351b83616b8b92fe97e4615cce86a20
 function	geekofio.steward_record_is_final()	owner	(migrator)
 function	geekofio.steward_record_is_final()	security	invoker
 function	geekofio.steward_record_is_final()	settings	search_path=pg_catalog, pg_temp
@@ -974,7 +984,7 @@ function	geekofio.steward_take_turn()	owner	(migrator)
 function	geekofio.steward_take_turn()	security	definer
 function	geekofio.steward_take_turn()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_take_turn()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.steward_take_turn()	source	9077b007a41025e368acde6a6c079d5f3e2abddf0439fd884029bebc36dca6ed
+function	geekofio.steward_take_turn()	source	a869a8739851465fbe0d2f36abc08162a14a126a16d00f010e18af1da5ce4673
 function	geekofio.steward_text_allowed()	owner	(migrator)
 function	geekofio.steward_text_allowed()	security	invoker
 function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_temp
@@ -983,6 +993,8 @@ function	geekofio.steward_text_allowed()	source	eec288c2742ab78225dbcefa13dfff6c
 grant	DELETE on table geekofio.kept_text to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.ledger_hold_return(child text) to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.steward_no_stop_in_flight() to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.steward_no_stop_in_flight() to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.action.key to geekofio_gateway	granted	yes
@@ -1489,6 +1501,10 @@ table	geekofio.steward_stop	options	none
 table	geekofio.steward_stop	owner	(migrator)
 table	geekofio.steward_stop	persistence	logged
 table	geekofio.steward_stop	row security	off
+table	geekofio.steward_stopping	options	none
+table	geekofio.steward_stopping	owner	(migrator)
+table	geekofio.steward_stopping	persistence	logged
+table	geekofio.steward_stopping	row security	off
 table	geekofio_migrations._sqlx_migrations	options	none
 table	geekofio_migrations._sqlx_migrations	owner	(migrator)
 table	geekofio_migrations._sqlx_migrations	persistence	logged
@@ -1529,6 +1545,8 @@ trigger	agent_is_final on geekofio.agent_retirement	definition	CREATE TRIGGER ag
 trigger	agent_is_final on geekofio.agent_retirement	state	always
 trigger	agent_kind_action_allowed on geekofio.agent_kind_action	definition	CREATE TRIGGER agent_kind_action_allowed BEFORE INSERT ON geekofio.agent_kind_action FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_action_allowed()
 trigger	agent_kind_action_allowed on geekofio.agent_kind_action	state	always
+trigger	agent_kind_approval_after_stops on geekofio.agent_kind_approval	definition	CREATE TRIGGER agent_kind_approval_after_stops BEFORE INSERT ON geekofio.agent_kind_approval FOR EACH ROW EXECUTE FUNCTION geekofio.approval_awaits_stop()
+trigger	agent_kind_approval_after_stops on geekofio.agent_kind_approval	state	always
 trigger	agent_kind_approval_allowed on geekofio.agent_kind_approval	definition	CREATE TRIGGER agent_kind_approval_allowed BEFORE INSERT ON geekofio.agent_kind_approval FOR EACH ROW EXECUTE FUNCTION geekofio.agent_kind_approval_allowed()
 trigger	agent_kind_approval_allowed on geekofio.agent_kind_approval	state	always
 trigger	agent_kind_approval_awaits_stop on geekofio.agent_activation	definition	CREATE TRIGGER agent_kind_approval_awaits_stop BEFORE INSERT ON geekofio.agent_activation FOR EACH ROW EXECUTE FUNCTION geekofio.approval_awaits_stop()

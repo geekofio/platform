@@ -608,12 +608,13 @@ async fn uncommitted(steward: &PgPool, sql: &str) -> Transaction<'static, Postgr
     transaction
 }
 
-/// Returns once `count` sessions wait for a lock.
+/// Returns once `count` sessions wait for a lock, or poll for a stop in flight.
 async fn until_waiting(owner: &PgPool, count: i64) {
     for _ in 0..400 {
         let waiting: i64 = sqlx::query_scalar(
             "select count(*) from pg_stat_activity
-              where datname = current_database() and wait_event_type = 'Lock'",
+              where datname = current_database()
+                and (wait_event_type = 'Lock' or wait_event = 'PgSleep')",
         )
         .fetch_one(owner)
         .await
@@ -659,12 +660,13 @@ async fn a_check_in_behind_an_uncommitted_stop_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_behind_an_uncommitted_check_in_ends_that_lease(pool: PgPool) {
+async fn a_stop_beside_an_uncommitted_check_in_ends_that_lease(pool: PgPool) {
     let roles = roles(pool).await;
     let other = session(&roles.owner, AS_STEWARD).await;
 
     let held = uncommitted(&roles.steward, RAW_CHECK_IN).await;
-    let id = after(&roles.owner, held, halt(&other)).await;
+    let id = halt(&other).await;
+    held.commit().await.unwrap();
 
     assert_stopped(&lease::read(&roles.gateway).await);
     stop::resume(&other, id, "x").await.unwrap();
@@ -689,37 +691,37 @@ async fn a_resume_behind_an_uncommitted_stop_ends_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_behind_an_uncommitted_resume_holds(pool: PgPool) {
+async fn a_stop_beside_an_uncommitted_resume_holds(pool: PgPool) {
     let roles = roles(pool).await;
     let other = session(&roles.owner, AS_STEWARD).await;
     let first = halt(&roles.steward).await;
 
     let resume = raw_resume(&roles.steward, first.0, "reviewed").await;
     let held = uncommitted(&roles.steward, &resume).await;
-    let second = after(&roles.owner, held, halt(&other)).await;
+    let second = halt(&other).await;
+    held.commit().await.unwrap();
 
     assert_stopped(&lease::read(&roles.gateway).await);
     assert_eq!(latest(&other).await.id, second);
 }
 
-/// Stops while a session that has run `insert` sits idle, and returns what the session then
-/// makes of its commit.
-async fn stop_past_an_idle_writer(roles: &Roles, insert: &str) -> Result<(), sqlx::Error> {
-    let other = session(&roles.owner, AS_STEWARD).await;
-    let held = uncommitted(&roles.steward, insert).await;
-    halt(&other).await;
-    held.commit().await
-}
-
 #[sqlx::test(migrations = false)]
-async fn a_writer_that_sits_idle_is_dropped_and_the_stop_gets_through(pool: PgPool) {
+async fn a_writer_that_sits_idle_is_dropped_and_the_next_gets_through(pool: PgPool) {
     let roles = roles(pool).await;
+    let other = session(&roles.owner, AS_STEWARD).await;
 
-    let committed = stop_past_an_idle_writer(&roles, RAW_CHECK_IN).await;
+    for (insert, table) in [
+        (RAW_CHECK_IN, "steward_check_in"),
+        (RAW_STOP, "steward_stop"),
+    ] {
+        let before = count(&roles.owner, table).await;
+        let held = uncommitted(&roles.steward, insert).await;
+        lease::check_in(&other, DAY).await.unwrap();
 
-    committed.unwrap_err();
-    assert_eq!(count(&roles.owner, "steward_check_in").await, 0);
-    assert_stopped(&lease::read(&roles.gateway).await);
+        held.commit().await.unwrap_err();
+        let made = i64::from(table == "steward_check_in");
+        assert_eq!(count(&roles.owner, table).await, before + made);
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -788,7 +790,8 @@ async fn a_write_gives_up_on_a_lock_held_too_long(pool: PgPool) {
     let third = session(&roles.owner, AS_STEWARD).await;
     let stopper = session(&roles.owner, AS_STEWARD).await;
     let id = halt(&roles.steward).await;
-    let held = uncommitted(&roles.owner, "lock table geekofio.steward_gate").await;
+    let locks = "lock table geekofio.steward_gate, geekofio.steward_stopping";
+    let held = uncommitted(&roles.owner, locks).await;
 
     let writes = async {
         tokio::join!(

@@ -481,3 +481,29 @@ async fn a_sweep_that_cannot_finish_fails_no_model_call(pool: PgPool) {
     assert_eq!(retired, 0);
     held.commit().await.unwrap();
 }
+
+/// A stop begun and not committed, even one that writes no row.
+#[sqlx::test(migrations = false)]
+async fn a_stop_in_flight_reserves_and_sends_nothing(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    for role in ["geekofio_role_holder", "geekofio_steward"] {
+        let mut open = pool.begin().await.unwrap();
+        let held = format!(
+            "set local role {role};
+             insert into geekofio.steward_stop (text_id) select 1 where false;
+             set local idle_in_transaction_session_timeout = 0;
+             set local transaction_timeout = 0"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(held))
+            .execute(&mut *open)
+            .await
+            .unwrap();
+
+        let why = refused(&billing, "worker", ask_for()).await;
+
+        assert!(matches!(why, Refusal::Busy), "{why:?}");
+        assert_untouched(&pool, &server).await;
+        open.rollback().await.unwrap();
+    }
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
+}

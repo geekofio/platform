@@ -194,6 +194,9 @@ async fn charter_and_lease(
         LeaseState::Current => {}
         LeaseState::Lapsed => return Err(RedeemRefusal::LeaseLapsed),
         LeaseState::Stopped => return Err(RedeemRefusal::Stopped),
+        LeaseState::StopInFlight => {
+            return Err(RedeemRefusal::unreadable(StoreError::StopInFlight));
+        }
         LeaseState::NeverCheckedIn => return Err(RedeemRefusal::NeverCheckedIn),
         LeaseState::Unreadable(error) => {
             let why = format!("the lease could not be read: {error}");
