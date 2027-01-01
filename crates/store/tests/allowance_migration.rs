@@ -10,6 +10,7 @@ use agent::*;
 use books::*;
 use common::any::{self, agents};
 use common::{code, migrate, session};
+use geekofio_store::schema::{self, Inventory};
 use geekofio_store::{StoreError, ledger};
 use sqlx::migrate::MigrateError;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -41,6 +42,22 @@ async fn a_database_that_holds_a_budget_is_refused(pool: PgPool) {
              the database"
         )
     );
+}
+
+/// A database that took a later migration before 0030 was shipped takes 0030 afterwards.
+#[sqlx::test(migrations = false)]
+async fn a_database_already_past_this_migration_takes_it(pool: PgPool) {
+    ok(&pool, "create schema geekofio_migrations").await;
+    let mut without = sqlx::migrate!();
+    without.dangerous_set_table_name("geekofio_migrations._sqlx_migrations");
+    let others = without.migrations.iter().filter(|one| one.version != 30);
+    without.migrations = others.cloned().collect::<Vec<_>>().into();
+    without.run(&pool).await.unwrap();
+
+    migrate(&pool).await;
+
+    let live = schema::inventory(&pool).await.unwrap();
+    assert_eq!(Inventory::expected().unwrap().differences(&live), []);
 }
 
 /// A migrator need be no superuser and hold neither role, and the definer functions run as it.

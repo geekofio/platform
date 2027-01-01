@@ -573,6 +573,17 @@ async fn each_role_sets_only_its_own_and_no_row_changes(pool: PgPool) {
             Some("agent_allowance_by_its_role")
         );
     }
+    // A role holder stops the system, and reaches nothing here.
+    let holder = common::session(&books.owner, "set role geekofio_role_holder").await;
+    for sql in [
+        "select from geekofio.agent_allowance",
+        "insert into geekofio.agent_allowance (agent_id, monthly_micros) values (1, 1)",
+        "select * from geekofio.agent_allowance_top()",
+        "select geekofio.month_roll()",
+        "select rolled from geekofio.spending_total",
+    ] {
+        denied(&holder, sql).await;
+    }
     // Only the owner returns a top-level agent's money to the funding source.
     for role in [&books.gateway, &books.steward] {
         let back = insert("return", "boss", "funding", "1");
