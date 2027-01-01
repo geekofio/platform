@@ -4,15 +4,13 @@
 //! Only the steward's approval waits between two transactions. A held action keeps its approval
 //! unused until the one that carries it out.
 
-use std::time::Duration;
-
 use geekofio_audit::{Outcome, ReasonCode};
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::action::{
     self, ActionError, ActionId, Begun, Caller, Ending, Entered, Key, State,
 };
-use geekofio_store::approval::{self, Claim, RequestId, Standing};
+use geekofio_store::approval::{self, ALLOWANCE_AFTER_MICROS, Claim, RequestId, Standing};
 use geekofio_store::ledger::LedgerError;
 use geekofio_store::{StoreError, Transaction, lease, transaction};
 
@@ -23,14 +21,7 @@ use crate::flag;
 use crate::logged::{Judged, Subject, approval_named, completed};
 use crate::recheck::{Subordinate, current};
 use crate::request::{Stage, to_context};
-use crate::{ApprovalRefusal, Call, Gateway, ServiceError, Tier};
-
-/// Another session writing the agent registry turns funding away at once.
-const BUSY_PAUSES: [Duration; 3] = [
-    Duration::from_millis(50),
-    Duration::from_millis(100),
-    Duration::from_millis(200),
-];
+use crate::{ApprovalRefusal, BUSY_PAUSES, Call, Gateway, ServiceError, Tier};
 
 /// What an action has come to. `Done` and `Refused` are final, and the same key gets the same
 /// answer again, unless the call is forbidden.
@@ -60,6 +51,8 @@ pub(crate) struct Acting<'a> {
 enum Step {
     Ready(Transaction, u64),
     Overtaken(String),
+    /// The allowance under the lock is not what may be carried out.
+    Moved,
     Unclaimed(Claim),
 }
 
@@ -263,6 +256,14 @@ impl Gateway {
         if let Decision::Deny(reason) = &judged.decision {
             return self.wait(&judged, request, reason.clone()).await;
         }
+        if let Some(after) = judged.allowance_after {
+            let filed = approval::filed_number(&self.pool, request, ALLOWANCE_AFTER_MICROS)
+                .await
+                .map_err(ServiceError::Approval)?;
+            if filed != Some(after) {
+                return self.end_moved(acting, judged, request).await;
+            }
+        }
         self.carry_out(acting, judged, effect).await
     }
 
@@ -280,6 +281,25 @@ impl Gateway {
             why: over.to_string(),
         };
         // A held create's name was registered by this action and by nothing else.
+        let doomed = matches!(acting.call, Call::CreateSubordinate { .. })
+            .then(|| judged.subject.resource.clone());
+        self.refuse(acting, &judged, denied(reason), doomed.as_ref())
+            .await
+    }
+
+    /// Ends a held action whose subordinate's allowance is no longer what was filed, and
+    /// leaves its approval unused: it is to be asked again, so that a person sees the new sum.
+    async fn end_moved(
+        &self,
+        acting: Acting<'_>,
+        mut judged: Judged,
+        request: RequestId,
+    ) -> Result<Acted, ServiceError> {
+        judged.record.push(approval_named(request));
+        let message = "the subordinate's allowance has changed since the request was filed";
+        let reason = DenyReason::Overtaken {
+            message: message.to_owned(),
+        };
         let doomed = matches!(acting.call, Call::CreateSubordinate { .. })
             .then(|| judged.subject.resource.clone());
         self.refuse(acting, &judged, denied(reason), doomed.as_ref())
@@ -391,6 +411,19 @@ impl Gateway {
                         }
                     };
                 }
+                Ok(Step::Moved) => {
+                    return match acting.held {
+                        Some(request) => self.end_moved(acting, judged, request).await,
+                        None => {
+                            let message = "the subordinate's allowance passed the approval line";
+                            let reason = DenyReason::Overtaken {
+                                message: message.to_owned(),
+                            };
+                            self.refuse(acting, &judged, denied(reason), registered)
+                                .await
+                        }
+                    };
+                }
                 Ok(Step::Unclaimed(answer)) => {
                     return self.unclaimed(acting, judged, answer).await;
                 }
@@ -470,10 +503,22 @@ impl Gateway {
             }
         }
         let child = &judged.subject.resource;
-        effect
+        let allowance = effect
             .make(&mut transaction, acting.id, acting.agent, child)
             .await
             .map_err(ServiceError::Effect)?;
+        // The allowance was judged before its lock was held, and another call may have changed
+        // it since. A person approved one figure, and without a person it stays under the line.
+        let stands = allowance.is_none_or(|total| {
+            if acting.held.is_some() {
+                judged.allowance_after == Some(total)
+            } else {
+                total <= self.config.approval_threshold_micros
+            }
+        });
+        if !stands {
+            return Ok(Step::Moved);
+        }
         let allow = judged
             .subject
             .append_in(&mut transaction, &record, &Outcome::Allow)

@@ -45,7 +45,7 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         .unwrap();
     agents::activate(&books, &uid("lead")).await.unwrap();
     let held_by_boss = Micros::new(9_000_000_000).unwrap();
-    ledger::fund(&steward, &uid("boss").to_string(), held_by_boss, "", None)
+    ledger::fund(&pool, &uid("boss").to_string(), held_by_boss, "", None)
         .await
         .unwrap();
     let config = Config {
@@ -71,9 +71,17 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         budget_micros: 25_000_001,
         kind: any::kind(),
     };
-    for (call, sum) in [
-        (fund, "$2500.00 is amountMicros 2500000000 millionths"),
-        (create, "$25.000001 is budgetMicros 25000001 millionths"),
+    for (call, sum, monthly) in [
+        (
+            fund,
+            "$2500.00 is amountMicros 2500000000 millionths",
+            "$2500.00 a month is allowanceAfterMicros 2500000000 millionths",
+        ),
+        (
+            create,
+            "$25.000001 is budgetMicros 25000001 millionths",
+            "$25.000001 a month is allowanceAfterMicros 25000001 millionths",
+        ),
     ] {
         let id = held(&gateway, call).await;
         let out = done(&pool, &["show", &id]).await;
@@ -81,7 +89,10 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         let line = format!("  money     | {sum}\n");
         assert!(fields.contains(&line), "{out}");
         assert!(again.contains(&line), "{out}");
-        assert_eq!(out.matches("  money     |").count(), 2, "{out}");
+        let line = format!("  money     | {monthly}\n");
+        assert!(fields.contains(&line), "{out}");
+        assert!(again.contains(&line), "{out}");
+        assert_eq!(out.matches("  money     |").count(), 4, "{out}");
         let digest = value(&out, "  digest    ");
         done(&pool, &["approve", &id, "--digest", digest, "--yes"]).await;
     }
@@ -136,6 +147,7 @@ async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
         "--actions=readTask",
     ];
     done(&pool, &[&root[..], &["--yes"]].concat()).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
     // A retirement that lands between the tool's look at the agent and its transfer. The
     // trigger's name sorts ahead of the ledger's own.
     run(
@@ -152,7 +164,7 @@ async fn a_receiver_that_may_not_act_is_a_refusal_of_its_own(pool: PgPool) {
     .await;
     let before = rows(&pool).await;
 
-    let output = tool(&pool, &["fund", "boss", "1", "--yes"]).await;
+    let output = tool(&pool, &["allowance", "set", "boss", "1", "--yes"]).await;
 
     assert_eq!(output.code, REFUSED, "{output:?}");
     assert_eq!(

@@ -139,8 +139,10 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_auditor", "SELECT", "steward_resume.*"),
             grant("geekofio_auditor", "SELECT", "steward_stop.*"),
             grant("geekofio_auditor", "USAGE", "schema geekofio"),
+            grant("geekofio_gateway", "EXECUTE", "agent_allowance_top()"),
             grant("geekofio_gateway", "EXECUTE", "agent_retire_expired()"),
             grant("geekofio_gateway", "EXECUTE", "ledger_hold_return()"),
+            grant("geekofio_gateway", "EXECUTE", "month_roll()"),
             grant("geekofio_gateway", "EXECUTE", "steward_stop_state()"),
             grant("geekofio_gateway", "INSERT", "action.caller"),
             grant("geekofio_gateway", "INSERT", "action.key"),
@@ -162,6 +164,12 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "INSERT", "agent.parent_id"),
             grant("geekofio_gateway", "INSERT", "agent.uid"),
             grant("geekofio_gateway", "INSERT", "agent_activation.agent_id"),
+            grant("geekofio_gateway", "INSERT", "agent_allowance.agent_id"),
+            grant(
+                "geekofio_gateway",
+                "INSERT",
+                "agent_allowance.monthly_micros"
+            ),
             grant("geekofio_gateway", "INSERT", "agent_kind.name"),
             grant("geekofio_gateway", "INSERT", "agent_kind_action.action"),
             grant("geekofio_gateway", "INSERT", "agent_kind_action.kind_id"),
@@ -272,6 +280,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "action_held.*"),
             grant("geekofio_gateway", "SELECT", "agent.*"),
             grant("geekofio_gateway", "SELECT", "agent_activation.*"),
+            grant("geekofio_gateway", "SELECT", "agent_allowance.*"),
             grant("geekofio_gateway", "SELECT", "agent_kind.*"),
             grant("geekofio_gateway", "SELECT", "agent_kind_action.*"),
             grant("geekofio_gateway", "SELECT", "agent_kind_approval.*"),
@@ -333,7 +342,9 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_role_holder", "SELECT", "steward_resume.*"),
             grant("geekofio_role_holder", "SELECT", "steward_stop.*"),
             grant("geekofio_role_holder", "USAGE", "schema geekofio"),
+            grant("geekofio_steward", "EXECUTE", "agent_allowance_top()"),
             grant("geekofio_steward", "EXECUTE", "kept_text_delete()"),
+            grant("geekofio_steward", "EXECUTE", "month_roll()"),
             grant("geekofio_steward", "EXECUTE", "steward_stop_state()"),
             grant("geekofio_steward", "INSERT", "action.caller"),
             grant("geekofio_steward", "INSERT", "action.key"),
@@ -342,6 +353,12 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "INSERT", "agent.kind_id"),
             grant("geekofio_steward", "INSERT", "agent.orchestrator"),
             grant("geekofio_steward", "INSERT", "agent.uid"),
+            grant("geekofio_steward", "INSERT", "agent_allowance.agent_id"),
+            grant(
+                "geekofio_steward",
+                "INSERT",
+                "agent_allowance.monthly_micros"
+            ),
             grant("geekofio_steward", "INSERT", "agent_kind.name"),
             grant("geekofio_steward", "INSERT", "agent_kind_action.action"),
             grant("geekofio_steward", "INSERT", "agent_kind_action.kind_id"),
@@ -371,24 +388,6 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
                 "charter_in_force.policies_sha256"
             ),
             grant("geekofio_steward", "INSERT", "kept_text.body"),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.action_id"),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.amount_micros"
-            ),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.from_account_id"
-            ),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.kind"),
-            grant("geekofio_steward", "INSERT", "ledger_transaction.memo"),
-            grant(
-                "geekofio_steward",
-                "INSERT",
-                "ledger_transaction.to_account_id"
-            ),
             grant("geekofio_steward", "INSERT", "model_close.reason"),
             grant("geekofio_steward", "INSERT", "model_close.reservation_id"),
             grant("geekofio_steward", "INSERT", "pilot_end.insured"),
@@ -421,6 +420,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "action_held.*"),
             grant("geekofio_steward", "SELECT", "agent.*"),
             grant("geekofio_steward", "SELECT", "agent_activation.*"),
+            grant("geekofio_steward", "SELECT", "agent_allowance.*"),
             grant("geekofio_steward", "SELECT", "agent_kind.*"),
             grant("geekofio_steward", "SELECT", "agent_kind_action.*"),
             grant("geekofio_steward", "SELECT", "agent_kind_approval.*"),

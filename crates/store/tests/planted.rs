@@ -172,12 +172,13 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     use_registry_and_ledger(&pool, &gateway, &steward).await;
     use_audit_log(&gateway, &auditor).await;
     use_stop(&gateway, &steward, &auditor).await;
-    use_transaction(&gateway, &steward).await;
-    use_actions(&gateway, &steward).await;
+    use_transaction(&owner, &gateway, &steward).await;
+    use_actions(&owner, &gateway, &steward).await;
     use_text(&gateway, &steward).await;
     use_pilot(&gateway, &steward, &auditor).await;
     use_acting(&gateway).await;
     use_charter(&gateway, &steward, &auditor).await;
+    use_allowances(&pool, &gateway, &steward, &auditor).await;
 
     assert!(!called(&pool).await, "a module called a planted name");
     let bound: Vec<String> = sqlx::query_scalar(BOUND).fetch_all(&pool).await.unwrap();
@@ -195,9 +196,13 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     .await
     .unwrap();
     let granted = [
+        ("agent_allowance_top", "geekofio_gateway"),
+        ("agent_allowance_top", "geekofio_steward"),
         ("agent_retire_expired", "geekofio_gateway"),
         ("kept_text_delete", "geekofio_steward"),
         ("ledger_hold_return", "geekofio_gateway"),
+        ("month_roll", "geekofio_gateway"),
+        ("month_roll", "geekofio_steward"),
         ("steward_stop_state", "geekofio_gateway"),
         ("steward_stop_state", "geekofio_steward"),
     ]
@@ -307,7 +312,7 @@ async fn a_planted_name_that_is_used_is_seen(pool: PgPool) {
 
 /// A key begun, seen and in conflict, and money moved under it once. It comes after
 /// `use_registry_and_ledger`, whose second root `use_actions` funds.
-async fn use_actions(gateway: &PgPool, steward: &PgPool) {
+async fn use_actions(owner: &PgPool, gateway: &PgPool, steward: &PgPool) {
     agents::create_root(steward, &uid("payee"), false, tomorrow())
         .await
         .unwrap();
@@ -324,11 +329,11 @@ async fn use_actions(gateway: &PgPool, steward: &PgPool) {
 
     let payee = agent::text("payee");
     for expected in [Written::Now, Written::Before] {
-        let funded = ledger::fund(steward, &payee, micros(1), "", Some(id)).await;
+        let funded = ledger::fund(owner, &payee, micros(1), "", Some(id)).await;
         assert_eq!(funded.unwrap(), expected);
     }
     // The same movement, looked up under the action's lock.
-    let mut open = transaction(steward).await.unwrap();
+    let mut open = transaction(owner).await.unwrap();
     let funded = ledger::fund_in(&mut open, &payee, micros(1), "", Some(id)).await;
     assert_eq!(funded.unwrap(), Written::Before);
     open.commit().await.unwrap();
@@ -468,7 +473,7 @@ async fn use_approvals(gateway: &PgPool, steward: &PgPool) {
 }
 
 /// Every write a caller's transaction takes, after the others, whose counts these would move.
-async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
+async fn use_transaction(owner: &PgPool, gateway: &PgPool, steward: &PgPool) {
     let (top, under) = (uid("top"), uid("under"));
     agents::create_root(steward, &top, false, tomorrow())
         .await
@@ -478,7 +483,7 @@ async fn use_transaction(gateway: &PgPool, steward: &PgPool) {
         .await
         .unwrap();
     let (top_text, under_text) = (agent::text("top"), agent::text("under"));
-    let mut open = transaction(steward).await.unwrap();
+    let mut open = transaction(owner).await.unwrap();
     ledger::fund_in(&mut open, &top_text, micros(20), "", None)
         .await
         .unwrap();
@@ -552,7 +557,7 @@ async fn use_registry_and_ledger(owner: &PgPool, gateway: &PgPool, steward: &PgP
     let (boss_text, lead_text) = (agent::text("boss"), agent::text("lead"));
     let peer_text = agent::text("peer");
     ledger::set_cap(steward, micros(100)).await.unwrap();
-    ledger::fund(steward, &boss_text, micros(100), "", None)
+    ledger::fund(owner, &boss_text, micros(100), "", None)
         .await
         .unwrap();
     ledger::delegate(gateway, &boss_text, &lead_text, micros(40), "", None)
@@ -669,4 +674,54 @@ async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
         !called(&pool).await,
         "a role holder's stop called a planted name"
     );
+}
+
+/// An allowance set, raised, read and rolled into a new month, and a reservation of an earlier
+/// month settled.
+async fn use_allowances(owner: &PgPool, gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
+    let (waged, hand) = (uid("waged"), uid("hand"));
+    let (waged_text, hand_text) = (agent::text("waged"), agent::text("hand"));
+    agents::create_root(steward, &waged, false, tomorrow())
+        .await
+        .unwrap();
+    ledger::set_cap(steward, micros(1_000_000)).await.unwrap();
+    ledger::set_allowance(steward, &waged_text, 100)
+        .await
+        .unwrap();
+    // A cap with an allowance to cover makes the balances again.
+    ledger::set_cap(steward, micros(2_000_000)).await.unwrap();
+    let expires = tomorrow() - Duration::from_secs(60);
+    agents::propose_subordinate(gateway, &waged, &hand, expires)
+        .await
+        .unwrap();
+    agents::activate(gateway, &hand).await.unwrap();
+    let mut open = transaction(gateway).await.unwrap();
+    ledger::delegate_in(&mut open, &waged_text, &hand_text, micros(40), "", None)
+        .await
+        .unwrap();
+    let total = ledger::raise_allowance_in(&mut open, &hand_text, micros(40)).await;
+    assert_eq!(total.unwrap(), 40);
+    open.commit().await.unwrap();
+    assert_eq!(ledger::allowance(gateway, &hand_text).await.unwrap(), 40);
+
+    let held = reservation::reserve(gateway, &hand_text, Token([9; 16]), micros(10))
+        .await
+        .unwrap();
+    backdate(owner, held.0, DAY * 40).await;
+    run(
+        owner,
+        "update geekofio.spending_total set rolled = '-infinity'",
+    )
+    .await;
+    ledger::roll_month(gateway).await.unwrap();
+    let charge = Charge {
+        micro_usd: 4,
+        model: None,
+        tokens: None,
+    };
+    reservation::settle(gateway, held, &charge).await.unwrap();
+    let free = ledger::balance(gateway, Account::Agent(&hand_text)).await;
+    assert_eq!(free.unwrap(), 40);
+    append(gateway).await;
+    assert_sound(auditor).await;
 }

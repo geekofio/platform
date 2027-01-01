@@ -97,7 +97,7 @@ pub async fn unopened(owner: &PgPool, sql: impl Into<String>) {
 /// `tree`, with 100 millionths held by `root`.
 pub async fn funded(pool: PgPool) -> Books {
     let books = tree(pool).await;
-    ledger::fund(&books.steward, "root", micros(100), "month", None)
+    ledger::fund(&books.owner, "root", micros(100), "month", None)
         .await
         .unwrap();
     books
@@ -228,4 +228,14 @@ pub async fn cap(books: &Books, amount: i64) {
 /// What the current month has spent, by the gateway's reader.
 pub async fn spent(books: &Books) -> i64 {
     ledger::spending(&books.gateway).await.unwrap().spent_micros
+}
+
+/// Keeps balances across months, for tests about what else a new month does.
+pub async fn keep_balances(owner: &PgPool) {
+    ok(
+        owner,
+        "create or replace function geekofio.month_roll() returns void
+           language sql as 'select'",
+    )
+    .await;
 }

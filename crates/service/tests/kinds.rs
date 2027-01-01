@@ -120,7 +120,7 @@ async fn a_subordinates_kind_is_within_its_parents(pool: PgPool) {
     let parents = all_but("most", "readTask");
     root(&world, "top", &parents).await;
     let micros = geekofio_store::ledger::Micros::new(1_000).unwrap();
-    geekofio_store::ledger::fund(&world.steward, &text("top"), micros, "", None)
+    geekofio_store::ledger::fund(&world.owner, &text("top"), micros, "", None)
         .await
         .unwrap();
     let before = kinds_and_agents(&world).await;
@@ -288,7 +288,7 @@ async fn a_subordinates_kind_lists_only_actions_this_build_knows(pool: PgPool) {
         )
         .await;
     let micros = geekofio_store::ledger::Micros::new(10).unwrap();
-    geekofio_store::ledger::fund(&world.steward, &text("elder"), micros, "", None)
+    geekofio_store::ledger::fund(&world.owner, &text("elder"), micros, "", None)
         .await
         .unwrap();
     let before = kinds_and_agents(&world).await;

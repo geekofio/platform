@@ -36,7 +36,7 @@ async fn at_once<T>(work: impl Future<Output = T>) -> T {
 }
 
 async fn fund(books: &Books, to: &str) -> Result<(), LedgerError> {
-    let given = ledger::fund(&books.steward, &text(to), micros(10), "", None).await;
+    let given = ledger::fund(&books.owner, &text(to), micros(10), "", None).await;
     given.map(drop)
 }
 
@@ -57,7 +57,7 @@ async fn moneyed(pool: PgPool) -> Books {
         .await
         .unwrap();
     for root in ["boss", "other"] {
-        ledger::fund(&books.steward, &text(root), micros(100), "", None)
+        ledger::fund(&books.owner, &text(root), micros(100), "", None)
             .await
             .unwrap();
     }
@@ -255,15 +255,9 @@ async fn raw_inserts_and_replica_sessions_are_asked_too(pool: PgPool) {
         refused(owner, down.clone(), CHECK_VIOLATION, Some(MAY_ACT)).await;
         refused(owner, fund("other"), CHECK_VIOLATION, Some(MAY_ACT)).await;
     }
-    refused(
-        &books.steward,
-        fund("other"),
-        CHECK_VIOLATION,
-        Some(MAY_ACT),
-    )
-    .await;
+    refused(&books.owner, fund("other"), CHECK_VIOLATION, Some(MAY_ACT)).await;
     refused(&books.gateway, down, CHECK_VIOLATION, Some(MAY_ACT)).await;
-    ok(&books.steward, fund("boss")).await;
+    ok(&books.owner, fund("boss")).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -275,10 +269,7 @@ async fn money_is_given_at_read_committed_only(pool: PgPool) {
         };
         let fund = insert("fund", "funding", &text("boss"), "1");
         let down = insert("delegate", &text("boss"), &text("lead"), "1");
-        for sql in [
-            strict("geekofio_steward", fund),
-            strict("geekofio_gateway", down),
-        ] {
+        for sql in [strict("none", fund), strict("geekofio_gateway", down)] {
             let own = pool_of(&books.owner, "reset role", 1).await;
             refused(&own, sql, UNSUPPORTED, None).await;
         }
@@ -361,7 +352,7 @@ async fn a_cost_does_not_queue_behind_a_delegation_that_meets_the_registry_held(
 async fn a_retirement_that_waits_on_a_funding_leaves_it_made(pool: PgPool) {
     let books = moneyed(pool).await;
     let owner = &books.owner;
-    let mut funding = books.steward.begin().await.unwrap();
+    let mut funding = books.owner.begin().await.unwrap();
     sqlx::raw_sql(AssertSqlSafe(insert(
         "fund",
         "funding",
@@ -559,7 +550,7 @@ async fn an_agent_that_expires_during_the_wait_for_its_account_takes_nothing(poo
         .execute(&mut *holder)
         .await
         .unwrap();
-    let steward = pool_of(owner, AS_STEWARD, 1).await;
+    let funder = pool_of(owner, "select 1", 1).await;
     let brief = text("brief");
     let release = async {
         until_blocked(owner).await;
@@ -572,7 +563,7 @@ async fn an_agent_that_expires_during_the_wait_for_its_account_takes_nothing(poo
         holder.commit().await.unwrap();
     };
 
-    let (funding, ()) = tokio::join!(ledger::fund(&steward, &brief, micros(1), "", None), release);
+    let (funding, ()) = tokio::join!(ledger::fund(&funder, &brief, micros(1), "", None), release);
 
     assert_inactive(funding);
 }

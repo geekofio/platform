@@ -6,10 +6,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::agents;
 use geekofio_store::kinds::Kind;
-use geekofio_store::ledger::{self, Account, LedgerError, Micros};
+use geekofio_store::ledger::{self, Account, LedgerError};
 use sqlx::PgPool;
 
-use crate::cli::{Funding, NewRoot};
+use crate::cli::NewRoot;
 use crate::failure::{Failure, confirmed, unsure};
 use crate::kinds;
 use crate::report::Report;
@@ -194,16 +194,21 @@ pub(crate) async fn create_root(
         .map_err(unsure)?;
     out.written();
     say!(out, "created {agent}");
+    say!(
+        out,
+        "it has nothing until a spending cap is set and `allowance set` gives it an allowance"
+    );
     Ok(())
 }
 
-pub(crate) async fn fund(
+pub(crate) async fn set_allowance(
     pool: &PgPool,
-    funding: &Funding,
+    name: &str,
+    amount: i64,
+    yes: bool,
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
-    let agent = uid(&funding.agent)?.to_string();
-    let amount = Micros::new(funding.amount)?;
+    let agent = uid(name)?.to_string();
     let registered = all(pool)
         .await?
         .into_iter()
@@ -211,7 +216,7 @@ pub(crate) async fn fund(
         .ok_or_else(|| Failure::Refused(format!("no agent is registered as {agent}")))?;
     if registered.parent_id.is_some() {
         return Err(Failure::Refused(format!(
-            "{agent} is not a root agent: its parent funds it"
+            "{agent} is not a root agent: its parent sets its allowance"
         )));
     }
     let status = registered.own_status();
@@ -221,22 +226,39 @@ pub(crate) async fn fund(
     let Some(before) = balance(pool, &agent).await? else {
         return Err(Failure::Refused(format!("{agent} has no ledger account")));
     };
-    say!(out, "fund {agent} with {}", money(amount.get()));
+    let allowance = ledger::allowance(pool, &agent).await?;
+    say!(
+        out,
+        "set the monthly allowance of {agent} to {}",
+        money(amount)
+    );
+    say!(out, "allowance before: {}", money(allowance));
     say!(out, "balance before: {}", money(before));
-    confirmed(funding.yes)?;
+    if amount == 0 {
+        say!(
+            out,
+            "THIS WITHDRAWS the allowance, from it and all below it"
+        );
+    } else if amount < allowance {
+        say!(
+            out,
+            "THIS LOWERS the allowance: it and all below it can lose money at once"
+        );
+    }
+    confirmed(yes)?;
     out.sending();
-    ledger::fund(pool, &agent, amount, &funding.memo, None)
+    ledger::set_allowance(pool, &agent, amount)
         .await
         .map_err(unsure)?;
     out.written();
     match balance(pool, &agent).await {
         Ok(after) => say!(
             out,
-            "funded. balance after: {}",
+            "set. balance after: {}",
             after.map_or_else(|| "no account".to_owned(), money)
         ),
         Err(failure) => {
-            say!(out, "funded.");
+            say!(out, "set.");
             out.unconfirmed(failure);
         }
     }

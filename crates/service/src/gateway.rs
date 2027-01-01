@@ -264,6 +264,7 @@ impl Gateway {
             mut record,
             registered,
             decision,
+            ..
         } = self.judge(agent, call, stage).await?;
         let decision = match (stage, decision) {
             // Logged as `allow`, it would stand for a permit that no claim gives.
@@ -298,6 +299,7 @@ impl Gateway {
             record: call.parameters(),
             registered: None,
             wider_kind: false,
+            allowance_after: None,
         };
         let asked = records.gather(agent, call, stage, &mut draft).await;
         let reading = lease::read(&self.pool).await;
@@ -341,6 +343,7 @@ impl Gateway {
             subject,
             record: draft.record,
             registered: draft.registered,
+            allowance_after: draft.allowance_after,
         })
     }
 

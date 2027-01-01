@@ -81,6 +81,12 @@ pub(crate) async fn set(
             say!(out, "spent: {}", sum(before.spent_micros));
             say!(out, "old cap: {}", sum(before.cap_micros));
             say!(out, "new cap: {}", sum(micros));
+            if micros < before.cap_micros {
+                say!(
+                    out,
+                    "balances the allowances no longer fit under the cap are taken back at once"
+                );
+            }
             // A cost is at least a millionth, so a cap that is all spent stops them too.
             if micros <= before.spent_micros {
                 say!(

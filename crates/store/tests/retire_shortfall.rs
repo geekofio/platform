@@ -153,7 +153,7 @@ async fn a_survivor_that_cannot_cover_is_left_short_as_any_overrun_is(pool: PgPo
         "{refused:?}"
     );
     // Money that arrives pays the shortfall first.
-    ledger::fund(&books.steward, &boss, micros(600), "", None)
+    ledger::fund(&books.owner, &boss, micros(600), "", None)
         .await
         .unwrap();
     assert_eq!(free(&books, ["boss"]).await, [100]);

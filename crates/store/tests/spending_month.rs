@@ -29,12 +29,13 @@ const FEBRUARY: u64 = JANUARY + 31 * 24 * 60 * 60;
 async fn january(pool: PgPool) -> Books {
     let books = tree(pool).await;
     for agent in ["root", "other"] {
-        ledger::fund(&books.steward, agent, micros(1000), "", None)
+        ledger::fund(&books.owner, agent, micros(1000), "", None)
             .await
             .unwrap();
     }
     cap(&books, 100).await;
     ok(&books.owner, CLOCK).await;
+    keep_balances(&books.owner).await;
     books
 }
 
@@ -207,7 +208,8 @@ const REPAIR: &str = "
        set month = date_trunc('month', clock_timestamp(), 'UTC'),
            total_micros = (select coalesce(sum(amount_micros), 0) from geekofio.ledger_transaction
                            where kind = 'cost'
-                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC'))
+                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC')),
+           rolled = '-infinity'
 ";
 
 #[sqlx::test(migrations = false)]

@@ -182,7 +182,7 @@ async fn a_token_makes_one_reservation_and_an_agent_needs_an_account(pool: PgPoo
 #[sqlx::test(migrations = false)]
 async fn nothing_is_reserved_without_a_cap(pool: PgPool) {
     let books = uncapped(pool).await;
-    ledger::fund(&books.steward, "root", micros(100), "", None)
+    ledger::fund(&books.owner, "root", micros(100), "", None)
         .await
         .unwrap();
 
@@ -249,12 +249,12 @@ async fn a_charge_above_everything_is_recorded_in_full(pool: PgPool) {
     assert_overdraws(ledger::delegate(gateway, "root", "a", micros(1), "", None).await);
 
     // Money given to a short account pays off what is short and no more.
-    ledger::fund(&books.steward, "root", micros(30), "", None)
+    ledger::fund(&books.owner, "root", micros(30), "", None)
         .await
         .unwrap();
     assert_eq!(held(gateway, "root").await, -20);
     assert_overdraws(ledger::record_cost(gateway, "root", micros(1), "").await);
-    ledger::fund(&books.steward, "root", micros(30), "", None)
+    ledger::fund(&books.owner, "root", micros(30), "", None)
         .await
         .unwrap();
     assert_over_balance(reserve(gateway, "root", 11).await);

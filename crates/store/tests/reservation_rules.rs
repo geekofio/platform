@@ -61,6 +61,7 @@ async fn at(books: &Books, time: &str) {
 async fn january(pool: PgPool) -> Books {
     let books = two(tree(pool).await, 1000, 100).await;
     ok(&books.owner, CLOCK).await;
+    keep_balances(&books.owner).await;
     books
 }
 
@@ -466,6 +467,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             ("model_settlement_allowed", true),
             ("model_settlement_charge", false),
             ("model_settlement_release", true),
+            ("model_settlement_unspent", true),
             ("settlement_asks", false),
         ]
         .map(|(name, definer)| (name.to_owned(), definer, path.clone(), 0))
@@ -500,6 +502,7 @@ async fn the_functions_and_triggers_are_fixed(pool: PgPool) {
             "model_settlement_charge",
             "model_settlement_is_final",
             "model_settlement_return",
+            "model_settlement_unspent",
             "settlement_asks",
         ]
         .map(|name| (name.to_owned(), "A".to_owned()))

@@ -41,7 +41,7 @@ fn attempt(agent: &str, action: &str) -> (Option<String>, String) {
 async fn top(world: &World, actions: &[&str]) {
     root(world, "top", &kind("parents", actions)).await;
     let micros = Micros::new(1_000).unwrap();
-    ledger::fund(&world.steward, &text("top"), micros, "", None)
+    ledger::fund(&world.owner, &text("top"), micros, "", None)
         .await
         .unwrap();
 }

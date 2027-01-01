@@ -149,7 +149,7 @@ async fn each_kind_of_write_takes_part(pool: PgPool) {
         .await
         .unwrap();
     open.commit().await.unwrap();
-    let mut open = begin(&books.steward).await;
+    let mut open = begin(&books.owner).await;
     ledger::fund_in(&mut open, &boss, micros(5), "", None)
         .await
         .unwrap();

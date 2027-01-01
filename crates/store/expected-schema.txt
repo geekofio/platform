@@ -23,6 +23,11 @@ column	geekofio.agent.uid	definition	text not null
 column	geekofio.agent_activation.activated_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.agent_activation.agent_id	definition	bigint not null
 column	geekofio.agent_activation.made_in	definition	xid8 not null default pg_current_xact_id()
+column	geekofio.agent_allowance.agent_id	definition	bigint not null
+column	geekofio.agent_allowance.id	definition	bigint not null identity always
+column	geekofio.agent_allowance.monthly_micros	definition	bigint not null
+column	geekofio.agent_allowance.set_at	definition	timestamp with time zone not null default clock_timestamp()
+column	geekofio.agent_allowance.top_level	definition	boolean not null
 column	geekofio.agent_kind.id	definition	bigint not null identity always
 column	geekofio.agent_kind.made_in	definition	xid8 not null
 column	geekofio.agent_kind.name	definition	text not null
@@ -139,7 +144,9 @@ column	geekofio.spending_cap.set_at	definition	timestamp with time zone not null
 column	geekofio.spending_total.cap_micros	definition	bigint
 column	geekofio.spending_total.month	definition	timestamp with time zone not null
 column	geekofio.spending_total.only_row	definition	boolean not null default true
+column	geekofio.spending_total.redo	definition	boolean not null default false
 column	geekofio.spending_total.reserved_micros	definition	bigint not null default 0
+column	geekofio.spending_total.rolled	definition	timestamp with time zone not null
 column	geekofio.spending_total.total_micros	definition	bigint not null
 column	geekofio.steward_check_in.after_stop_id	definition	bigint
 column	geekofio.steward_check_in.checked_in_at	definition	timestamp with time zone not null default clock_timestamp()
@@ -202,6 +209,14 @@ constraint	agent_activation_agent_id_not_null on geekofio.agent_activation	defin
 constraint	agent_activation_made_in_not_null on geekofio.agent_activation	definition	NOT NULL made_in
 constraint	agent_activation_of_an_agent on geekofio.agent_activation	definition	FOREIGN KEY (agent_id) REFERENCES geekofio.agent(id)
 constraint	agent_activation_once on geekofio.agent_activation	definition	PRIMARY KEY (agent_id)
+constraint	agent_allowance_agent_id_not_null on geekofio.agent_allowance	definition	NOT NULL agent_id
+constraint	agent_allowance_id_not_null on geekofio.agent_allowance	definition	NOT NULL id
+constraint	agent_allowance_monthly_micros_not_null on geekofio.agent_allowance	definition	NOT NULL monthly_micros
+constraint	agent_allowance_not_negative on geekofio.agent_allowance	definition	CHECK ((monthly_micros >= 0))
+constraint	agent_allowance_of_an_agent on geekofio.agent_allowance	definition	FOREIGN KEY (agent_id) REFERENCES geekofio.agent(id)
+constraint	agent_allowance_pkey on geekofio.agent_allowance	definition	PRIMARY KEY (id)
+constraint	agent_allowance_set_at_not_null on geekofio.agent_allowance	definition	NOT NULL set_at
+constraint	agent_allowance_top_level_not_null on geekofio.agent_allowance	definition	NOT NULL top_level
 constraint	agent_created_at_not_null on geekofio.agent	definition	NOT NULL created_at
 constraint	agent_depth_bounded on geekofio.agent	definition	CHECK (((depth >= 0) AND (depth <= 7)))
 constraint	agent_depth_not_null on geekofio.agent	definition	NOT NULL depth
@@ -423,8 +438,10 @@ constraint	spending_total_month_not_null on geekofio.spending_total	definition	N
 constraint	spending_total_one_row on geekofio.spending_total	definition	CHECK (only_row)
 constraint	spending_total_only_row_not_null on geekofio.spending_total	definition	NOT NULL only_row
 constraint	spending_total_pkey on geekofio.spending_total	definition	PRIMARY KEY (only_row)
+constraint	spending_total_redo_not_null on geekofio.spending_total	definition	NOT NULL redo
 constraint	spending_total_reserved_micros_not_null on geekofio.spending_total	definition	NOT NULL reserved_micros
 constraint	spending_total_reserved_not_negative on geekofio.spending_total	definition	CHECK ((reserved_micros >= 0))
+constraint	spending_total_rolled_not_null on geekofio.spending_total	definition	NOT NULL rolled
 constraint	spending_total_total_cents_not_null on geekofio.spending_total	definition	NOT NULL total_micros
 constraint	steward_check_in_checked_in_at_not_null on geekofio.steward_check_in	definition	NOT NULL checked_in_at
 constraint	steward_check_in_expires_after_check_in on geekofio.steward_check_in	definition	CHECK ((expires_at > checked_in_at))
@@ -485,6 +502,14 @@ constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_del on 
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_del on geekofio.agent	state	origin
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	definition	events 17
 constraint trigger	agent_activation_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	state	origin
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_check_ins on geekofio.agent_allowance	definition	events 5
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_check_ins on geekofio.agent_allowance	state	origin
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_check_upd on geekofio.agent_allowance	definition	events 17
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_check_upd on geekofio.agent_allowance	state	origin
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_noaction_del on geekofio.agent	definition	events 9
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_noaction_del on geekofio.agent	state	origin
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	definition	events 17
+constraint trigger	agent_allowance_of_an_agent running RI_FKey_noaction_upd on geekofio.agent	state	origin
 constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_action	definition	events 5
 constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_ins on geekofio.agent_kind_action	state	origin
 constraint trigger	agent_kind_action_of_a_kind running RI_FKey_check_upd on geekofio.agent_kind_action	definition	events 17
@@ -691,6 +716,31 @@ function	geekofio.agent_activation_allowed()	security	invoker
 function	geekofio.agent_activation_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.agent_activation_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.agent_activation_allowed()	source	d7e72c62268503bcd0a49b44b9daf5fcb4c873c8492f0ce1ef311c4d572a9b33
+function	geekofio.agent_allowance_apply()	owner	(migrator)
+function	geekofio.agent_allowance_apply()	security	definer
+function	geekofio.agent_allowance_apply()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_allowance_apply()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_allowance_apply()	source	336f6f8c6e131fd3a6a0736ab07c7ff3cb18eb9b6d6b33ac2963625a1e74e9ac
+function	geekofio.agent_allowance_authorise()	owner	(migrator)
+function	geekofio.agent_allowance_authorise()	security	invoker
+function	geekofio.agent_allowance_authorise()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_allowance_authorise()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_allowance_authorise()	source	710f88f83d88259023c6c7a2a5e558cb9ddb804e907ea3d3d5921fe2f7cde755
+function	geekofio.agent_allowance_lock()	owner	(migrator)
+function	geekofio.agent_allowance_lock()	security	invoker
+function	geekofio.agent_allowance_lock()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_allowance_lock()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_allowance_lock()	source	7f0622948d372c1f9b3309123557d1055574e91f908bea235232921ed2159e1c
+function	geekofio.agent_allowance_top()	owner	(migrator)
+function	geekofio.agent_allowance_top()	security	definer
+function	geekofio.agent_allowance_top()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_allowance_top()	signature	kind f () returns TABLE(id bigint, agent_id bigint, monthly_micros bigint, set_at timestamp with time zone) language sql volatility s parallel u
+function	geekofio.agent_allowance_top()	source	41753e7693c4a7ad28ae49eb2986491a26bc5744ad8a3c1460776e04352e4f1b
+function	geekofio.agent_allowance_within_cap()	owner	(migrator)
+function	geekofio.agent_allowance_within_cap()	security	definer
+function	geekofio.agent_allowance_within_cap()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.agent_allowance_within_cap()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.agent_allowance_within_cap()	source	397316b5de8e9cab384ae55df90a7dd94d3ca0e0207bf35307ecef38bc9260fe
 function	geekofio.agent_authorise()	owner	(migrator)
 function	geekofio.agent_authorise()	security	invoker
 function	geekofio.agent_authorise()	settings	search_path=pg_catalog, pg_temp
@@ -781,6 +831,26 @@ function	geekofio.agent_serialise()	security	invoker
 function	geekofio.agent_serialise()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.agent_serialise()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.agent_serialise()	source	3b4a4492652b96a401f55b639fca57beabc2f4f92f57dc5d0942c73b49d6d45c
+function	geekofio.allowance_apply(read_month timestamp with time zone)	owner	(migrator)
+function	geekofio.allowance_apply(read_month timestamp with time zone)	security	invoker
+function	geekofio.allowance_apply(read_month timestamp with time zone)	settings	search_path=pg_catalog, pg_temp
+function	geekofio.allowance_apply(read_month timestamp with time zone)	signature	kind f (read_month timestamp with time zone) returns void language plpgsql volatility v parallel u
+function	geekofio.allowance_apply(read_month timestamp with time zone)	source	fa2aff82791409f10a132d2ffb58f6d1fe02874c8e6344830b87d4fa45fa6d1e
+function	geekofio.allowance_carried(since timestamp with time zone)	owner	(migrator)
+function	geekofio.allowance_carried(since timestamp with time zone)	security	invoker
+function	geekofio.allowance_carried(since timestamp with time zone)	settings	search_path=pg_catalog, pg_temp
+function	geekofio.allowance_carried(since timestamp with time zone)	signature	kind f (since timestamp with time zone) returns numeric language sql volatility s parallel u
+function	geekofio.allowance_carried(since timestamp with time zone)	source	be150c0a8ca7159afabaab4441c191626e11049bd2f5ee387747b10c881c951a
+function	geekofio.allowance_lock()	owner	(migrator)
+function	geekofio.allowance_lock()	security	invoker
+function	geekofio.allowance_lock()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.allowance_lock()	signature	kind f () returns void language plpgsql volatility v parallel u
+function	geekofio.allowance_lock()	source	076d81e66bec0c45dc58a24571c5b243122ca4df98755d8b9679ae5a1e951bac
+function	geekofio.allowance_spent(account bigint, since timestamp with time zone)	owner	(migrator)
+function	geekofio.allowance_spent(account bigint, since timestamp with time zone)	security	invoker
+function	geekofio.allowance_spent(account bigint, since timestamp with time zone)	settings	search_path=pg_catalog, pg_temp
+function	geekofio.allowance_spent(account bigint, since timestamp with time zone)	signature	kind f (account bigint, since timestamp with time zone) returns numeric language sql volatility s parallel u
+function	geekofio.allowance_spent(account bigint, since timestamp with time zone)	source	8f0d9c30f36bf36b0245be67a382a721c76979ba01ff359eae8ee801415e8f8b
 function	geekofio.approval_awaits_stop()	owner	(migrator)
 function	geekofio.approval_awaits_stop()	security	definer
 function	geekofio.approval_awaits_stop()	settings	search_path=pg_catalog, pg_temp
@@ -860,7 +930,7 @@ function	geekofio.ledger_authorise()	owner	(migrator)
 function	geekofio.ledger_authorise()	security	invoker
 function	geekofio.ledger_authorise()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.ledger_authorise()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.ledger_authorise()	source	e375d77f590dd876103859f44ee66423b890ca0daeef3e5de379116d36a4d1d7
+function	geekofio.ledger_authorise()	source	63c941a45ae64758ec6f932a9ffc9d3d022815bb35cbc2e5b7a3660614c887c0
 function	geekofio.ledger_hold_return(child text)	owner	(migrator)
 function	geekofio.ledger_hold_return(child text)	security	definer
 function	geekofio.ledger_hold_return(child text)	settings	search_path=pg_catalog, pg_temp
@@ -875,7 +945,7 @@ function	geekofio.model_await_retirements()	owner	(migrator)
 function	geekofio.model_await_retirements()	security	definer
 function	geekofio.model_await_retirements()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.model_await_retirements()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.model_await_retirements()	source	ae30073da35eb2d0643f02611a13f768b6ce3c5c534c08a94e5e6367e7d73d24
+function	geekofio.model_await_retirements()	source	bc81bb5124c6288c4487c6a574b94385e9846a80bc388764b29a86a4f532b0bd
 function	geekofio.model_close_allowed()	owner	(migrator)
 function	geekofio.model_close_allowed()	security	definer
 function	geekofio.model_close_allowed()	settings	search_path=pg_catalog, pg_temp
@@ -900,7 +970,7 @@ function	geekofio.model_reservation_allowed()	owner	(migrator)
 function	geekofio.model_reservation_allowed()	security	definer
 function	geekofio.model_reservation_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.model_reservation_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.model_reservation_allowed()	source	be48fea1c26af9a5d28cab153a2be2b33c178360b654c18b8e2c75e791a2c405
+function	geekofio.model_reservation_allowed()	source	aa8f9c340cf0e16115c31c10bef133ca24737e7529084f98a53b488e24d1c832
 function	geekofio.model_reservation_hold()	owner	(migrator)
 function	geekofio.model_reservation_hold()	security	definer
 function	geekofio.model_reservation_hold()	settings	search_path=pg_catalog, pg_temp
@@ -926,6 +996,16 @@ function	geekofio.model_settlement_release()	security	definer
 function	geekofio.model_settlement_release()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.model_settlement_release()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.model_settlement_release()	source	9a110a1ea1f1c3fb617c1328e3b9c19e70e2d3b1fcfae5af7a1cbe34c9128852
+function	geekofio.model_settlement_unspent()	owner	(migrator)
+function	geekofio.model_settlement_unspent()	security	definer
+function	geekofio.model_settlement_unspent()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.model_settlement_unspent()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.model_settlement_unspent()	source	e80a2c5bdd04d9e182b03c42394ef0b30e0d3302998886b936b8aeb6058a5886
+function	geekofio.month_roll()	owner	(migrator)
+function	geekofio.month_roll()	security	definer
+function	geekofio.month_roll()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.month_roll()	signature	kind f () returns void language plpgsql volatility v parallel u
+function	geekofio.month_roll()	source	1252d39229472671c97fbd06f9f033f4081f23c965df50ba4eb34f7d0ef570d9
 function	geekofio.pilot_end_allowed()	owner	(migrator)
 function	geekofio.pilot_end_allowed()	security	invoker
 function	geekofio.pilot_end_allowed()	settings	search_path=pg_catalog, pg_temp
@@ -936,6 +1016,16 @@ function	geekofio.settlement_asks()	security	invoker
 function	geekofio.settlement_asks()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.settlement_asks()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.settlement_asks()	source	0f31a5d73f50a9cf50ee4347725f2e7ddb57882f310f99386b5198e519f63f63
+function	geekofio.simulated_pay_month()	owner	(migrator)
+function	geekofio.simulated_pay_month()	security	definer
+function	geekofio.simulated_pay_month()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.simulated_pay_month()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.simulated_pay_month()	source	bd785a6e86904ffbfe7543de86d72bc2ffc65205963e905fbf337b669a9dea6a
+function	geekofio.spending_cap_allowances()	owner	(migrator)
+function	geekofio.spending_cap_allowances()	security	definer
+function	geekofio.spending_cap_allowances()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.spending_cap_allowances()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.spending_cap_allowances()	source	e5286c2ba3edd39fda7753545a75f7b5014626450376bf51039a1fb80be4c395
 function	geekofio.spending_cap_apply()	owner	(migrator)
 function	geekofio.spending_cap_apply()	security	definer
 function	geekofio.spending_cap_apply()	settings	search_path=pg_catalog, pg_temp
@@ -945,12 +1035,12 @@ function	geekofio.spending_cap_lock()	owner	(migrator)
 function	geekofio.spending_cap_lock()	security	definer
 function	geekofio.spending_cap_lock()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.spending_cap_lock()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.spending_cap_lock()	source	01c41fe8949f392b38f95884e21cccf442a1707bea4fdf540807881ec000f305
+function	geekofio.spending_cap_lock()	source	22b62283a653833d669a11e01081012bde45961c5af92174875c8db919bc90e0
 function	geekofio.spending_enforce()	owner	(migrator)
 function	geekofio.spending_enforce()	security	definer
 function	geekofio.spending_enforce()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.spending_enforce()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.spending_enforce()	source	d68d12697f3049723f547ac32b7f15f6910fb82f35cb5cf14c417b3280c4c714
+function	geekofio.spending_enforce()	source	05c84b4d690b749b7d89f4e6c2d4327887580e87638f4622c3bcc1b13e098348
 function	geekofio.steward_await_stops()	owner	(migrator)
 function	geekofio.steward_await_stops()	security	invoker
 function	geekofio.steward_await_stops()	settings	search_path=pg_catalog, pg_temp
@@ -1001,9 +1091,13 @@ function	geekofio.steward_text_allowed()	security	invoker
 function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_text_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_text_allowed()	source	eec288c2742ab78225dbcefa13dfff6ce31f51634285e7580eff117d1ab0324d
+grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.kept_text_delete(kept bigint) to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.ledger_hold_return(child text) to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.month_roll() to geekofio_gateway	granted	yes
+grant	EXECUTE on function geekofio.month_roll() to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.steward_stop_state() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.steward_stop_state() to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.action.caller to geekofio_gateway	granted	yes
@@ -1029,6 +1123,10 @@ grant	INSERT on column geekofio.agent.parent_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.uid to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent.uid to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_activation.agent_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_allowance.agent_id to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_allowance.agent_id to geekofio_steward	granted	yes
+grant	INSERT on column geekofio.agent_allowance.monthly_micros to geekofio_gateway	granted	yes
+grant	INSERT on column geekofio.agent_allowance.monthly_micros to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_kind.name to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.agent_kind.name to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.agent_kind_action.action to geekofio_gateway	granted	yes
@@ -1056,19 +1154,13 @@ grant	INSERT on column geekofio.kept_text.body to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.kept_text.body to geekofio_role_holder	granted	yes
 grant	INSERT on column geekofio.kept_text.body to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.action_id to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.action_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.amount_micros to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.amount_micros to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.excess_billed_micros to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.from_account_id to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.from_account_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.kind to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.kind to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.memo to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.memo to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.reservation_id to geekofio_gateway	granted	yes
 grant	INSERT on column geekofio.ledger_transaction.to_account_id to geekofio_gateway	granted	yes
-grant	INSERT on column geekofio.ledger_transaction.to_account_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.model_close.reason to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.model_close.reservation_id to geekofio_steward	granted	yes
 grant	INSERT on column geekofio.model_excess.billed_micros to geekofio_gateway	granted	yes
@@ -1131,6 +1223,8 @@ grant	SELECT on table geekofio.agent to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.agent_activation to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent_activation to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.agent_allowance to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.agent_allowance to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.agent_kind to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.agent_kind to geekofio_steward	granted	yes
 grant	SELECT on table geekofio.agent_kind_action to geekofio_gateway	granted	yes
@@ -1204,6 +1298,10 @@ index	geekofio.action_pkey	definition	CREATE UNIQUE INDEX action_pkey ON geekofi
 index	geekofio.action_pkey	state	valid, ready, live, immediate
 index	geekofio.agent_activation_once	definition	CREATE UNIQUE INDEX agent_activation_once ON geekofio.agent_activation USING btree (agent_id)
 index	geekofio.agent_activation_once	state	valid, ready, live, immediate
+index	geekofio.agent_allowance_latest	definition	CREATE INDEX agent_allowance_latest ON geekofio.agent_allowance USING btree (agent_id, id)
+index	geekofio.agent_allowance_latest	state	valid, ready, live, immediate
+index	geekofio.agent_allowance_pkey	definition	CREATE UNIQUE INDEX agent_allowance_pkey ON geekofio.agent_allowance USING btree (id)
+index	geekofio.agent_allowance_pkey	state	valid, ready, live, immediate
 index	geekofio.agent_kind_action_once	definition	CREATE UNIQUE INDEX agent_kind_action_once ON geekofio.agent_kind_action USING btree (kind_id, action)
 index	geekofio.agent_kind_action_once	state	valid, ready, live, immediate
 index	geekofio.agent_kind_approval_once	definition	CREATE UNIQUE INDEX agent_kind_approval_once ON geekofio.agent_kind_approval USING btree (kind_id, after_stop_id)
@@ -1234,6 +1332,8 @@ index	geekofio.audit_entry_forbidden_time	definition	CREATE INDEX audit_entry_fo
 index	geekofio.audit_entry_forbidden_time	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_agent_retirement	definition	CREATE UNIQUE INDEX audit_entry_one_agent_retirement ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"retireAgent"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
 index	geekofio.audit_entry_one_agent_retirement	state	valid, ready, live, immediate
+index	geekofio.audit_entry_one_allowance	definition	CREATE UNIQUE INDEX audit_entry_one_allowance ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"setAllowance"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
+index	geekofio.audit_entry_one_allowance	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_charter_adoption	definition	CREATE UNIQUE INDEX audit_entry_one_charter_adoption ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"adoptCharterVersion"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
 index	geekofio.audit_entry_one_charter_adoption	state	valid, ready, live, immediate
 index	geekofio.audit_entry_one_kind_retirement	definition	CREATE UNIQUE INDEX audit_entry_one_kind_retirement ON geekofio.audit_entry USING btree (resource) WHERE ((action = 'Geekofio::Action::"retireKind"'::text) AND (outcome = 'allow'::text) AND (cardinality(chain) = 0))
@@ -1266,10 +1366,14 @@ index	geekofio.ledger_transaction_pkey	definition	CREATE UNIQUE INDEX ledger_tra
 index	geekofio.ledger_transaction_pkey	state	valid, ready, live, immediate
 index	geekofio.ledger_transaction_settles_once	definition	CREATE UNIQUE INDEX ledger_transaction_settles_once ON geekofio.ledger_transaction USING btree (reservation_id) WHERE (excess_billed_micros IS NULL)
 index	geekofio.ledger_transaction_settles_once	state	valid, ready, live, immediate
+index	geekofio.ledger_transaction_spent	definition	CREATE INDEX ledger_transaction_spent ON geekofio.ledger_transaction USING btree (from_account_id, recorded_at)
+index	geekofio.ledger_transaction_spent	state	valid, ready, live, immediate
 index	geekofio.model_close_once	definition	CREATE UNIQUE INDEX model_close_once ON geekofio.model_close USING btree (reservation_id)
 index	geekofio.model_close_once	state	valid, ready, live, immediate
 index	geekofio.model_excess_once	definition	CREATE UNIQUE INDEX model_excess_once ON geekofio.model_excess USING btree (reservation_id, billed_micros)
 index	geekofio.model_excess_once	state	valid, ready, live, immediate
+index	geekofio.model_reservation_of_an_account	definition	CREATE INDEX model_reservation_of_an_account ON geekofio.model_reservation USING btree (account_id, reserved_at)
+index	geekofio.model_reservation_of_an_account	state	valid, ready, live, immediate
 index	geekofio.model_reservation_pkey	definition	CREATE UNIQUE INDEX model_reservation_pkey ON geekofio.model_reservation USING btree (id)
 index	geekofio.model_reservation_pkey	state	valid, ready, live, immediate
 index	geekofio.model_reservation_token_once	definition	CREATE UNIQUE INDEX model_reservation_token_once ON geekofio.model_reservation USING btree (token)
@@ -1334,6 +1438,11 @@ sequence	geekofio.action_id_seq	owner	(migrator)
 sequence	geekofio.action_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
 sequence	geekofio.action_id_seq	persistence	logged
 sequence	geekofio.action_id_seq	row security	off
+sequence	geekofio.agent_allowance_id_seq	options	none
+sequence	geekofio.agent_allowance_id_seq	owner	(migrator)
+sequence	geekofio.agent_allowance_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
+sequence	geekofio.agent_allowance_id_seq	persistence	logged
+sequence	geekofio.agent_allowance_id_seq	row security	off
 sequence	geekofio.agent_id_seq	options	none
 sequence	geekofio.agent_id_seq	owner	(migrator)
 sequence	geekofio.agent_id_seq	parameters	bigint start 1 increment 1 from 1 to 9223372036854775807 cache 1 no cycle
@@ -1413,6 +1522,10 @@ table	geekofio.agent_activation	options	none
 table	geekofio.agent_activation	owner	(migrator)
 table	geekofio.agent_activation	persistence	logged
 table	geekofio.agent_activation	row security	off
+table	geekofio.agent_allowance	options	none
+table	geekofio.agent_allowance	owner	(migrator)
+table	geekofio.agent_allowance	persistence	logged
+table	geekofio.agent_allowance	row security	off
 table	geekofio.agent_kind	options	none
 table	geekofio.agent_kind	owner	(migrator)
 table	geekofio.agent_kind	persistence	logged
@@ -1547,6 +1660,16 @@ trigger	action_open on geekofio.action_held	definition	CREATE TRIGGER action_ope
 trigger	action_open on geekofio.action_held	state	always
 trigger	agent_activation_allowed on geekofio.agent_activation	definition	CREATE TRIGGER agent_activation_allowed BEFORE INSERT ON geekofio.agent_activation FOR EACH ROW EXECUTE FUNCTION geekofio.agent_activation_allowed()
 trigger	agent_activation_allowed on geekofio.agent_activation	state	always
+trigger	agent_allowance_apply on geekofio.agent_allowance	definition	CREATE TRIGGER agent_allowance_apply AFTER INSERT ON geekofio.agent_allowance FOR EACH ROW EXECUTE FUNCTION geekofio.agent_allowance_apply()
+trigger	agent_allowance_apply on geekofio.agent_allowance	state	always
+trigger	agent_allowance_authorise on geekofio.agent_allowance	definition	CREATE TRIGGER agent_allowance_authorise BEFORE INSERT ON geekofio.agent_allowance FOR EACH ROW EXECUTE FUNCTION geekofio.agent_allowance_authorise()
+trigger	agent_allowance_authorise on geekofio.agent_allowance	state	always
+trigger	agent_allowance_is_final on geekofio.agent_allowance	definition	CREATE TRIGGER agent_allowance_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent_allowance FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	agent_allowance_is_final on geekofio.agent_allowance	state	always
+trigger	agent_allowance_lock on geekofio.agent_allowance	definition	CREATE TRIGGER agent_allowance_lock BEFORE INSERT ON geekofio.agent_allowance FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_allowance_lock()
+trigger	agent_allowance_lock on geekofio.agent_allowance	state	always
+trigger	agent_allowance_within_cap on geekofio.agent_allowance	definition	CREATE TRIGGER agent_allowance_within_cap BEFORE INSERT ON geekofio.agent_allowance FOR EACH ROW EXECUTE FUNCTION geekofio.agent_allowance_within_cap()
+trigger	agent_allowance_within_cap on geekofio.agent_allowance	state	always
 trigger	agent_authorise on geekofio.agent	definition	CREATE TRIGGER agent_authorise BEFORE INSERT ON geekofio.agent FOR EACH ROW EXECUTE FUNCTION geekofio.agent_authorise()
 trigger	agent_authorise on geekofio.agent	state	always
 trigger	agent_is_final on geekofio.agent	definition	CREATE TRIGGER agent_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.agent FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
@@ -1693,14 +1816,20 @@ trigger	model_settlement_is_final on geekofio.model_settlement	definition	CREATE
 trigger	model_settlement_is_final on geekofio.model_settlement	state	always
 trigger	model_settlement_return on geekofio.model_settlement	definition	CREATE TRIGGER model_settlement_return AFTER INSERT ON geekofio.model_settlement FOR EACH ROW EXECUTE FUNCTION geekofio.model_send_up()
 trigger	model_settlement_return on geekofio.model_settlement	state	always
+trigger	model_settlement_unspent on geekofio.model_settlement	definition	CREATE TRIGGER model_settlement_unspent AFTER INSERT ON geekofio.model_settlement FOR EACH ROW EXECUTE FUNCTION geekofio.model_settlement_unspent()
+trigger	model_settlement_unspent on geekofio.model_settlement	state	always
 trigger	pilot_end_allowed on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_allowed BEFORE INSERT ON geekofio.pilot_end FOR EACH ROW EXECUTE FUNCTION geekofio.pilot_end_allowed()
 trigger	pilot_end_allowed on geekofio.pilot_end	state	always
 trigger	pilot_end_is_final on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.pilot_end FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
 trigger	pilot_end_is_final on geekofio.pilot_end	state	always
 trigger	settlement_asks on geekofio.ledger_transaction	definition	CREATE TRIGGER settlement_asks BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.reservation_id IS NOT NULL)) EXECUTE FUNCTION geekofio.settlement_asks()
 trigger	settlement_asks on geekofio.ledger_transaction	state	always
+trigger	simulated_pay_month on geekofio.ledger_transaction	definition	CREATE TRIGGER simulated_pay_month BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.kind = 'simulated_pay'::text)) EXECUTE FUNCTION geekofio.simulated_pay_month()
+trigger	simulated_pay_month on geekofio.ledger_transaction	state	always
 trigger	spending_cap_apply on geekofio.spending_cap	definition	CREATE TRIGGER spending_cap_apply AFTER INSERT ON geekofio.spending_cap FOR EACH ROW EXECUTE FUNCTION geekofio.spending_cap_apply()
 trigger	spending_cap_apply on geekofio.spending_cap	state	always
+trigger	spending_cap_cover on geekofio.spending_cap	definition	CREATE TRIGGER spending_cap_cover AFTER INSERT ON geekofio.spending_cap FOR EACH ROW EXECUTE FUNCTION geekofio.spending_cap_allowances()
+trigger	spending_cap_cover on geekofio.spending_cap	state	always
 trigger	spending_cap_lock on geekofio.spending_cap	definition	CREATE TRIGGER spending_cap_lock BEFORE INSERT ON geekofio.spending_cap FOR EACH STATEMENT EXECUTE FUNCTION geekofio.spending_cap_lock()
 trigger	spending_cap_lock on geekofio.spending_cap	state	always
 trigger	spending_enforce on geekofio.ledger_transaction	definition	CREATE TRIGGER spending_enforce BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN (((new.kind = 'cost'::text) AND (new.amount_micros IS NOT NULL))) EXECUTE FUNCTION geekofio.spending_enforce()

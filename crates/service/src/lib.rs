@@ -36,6 +36,13 @@ mod outcome;
 mod recheck;
 mod request;
 
+/// Another session writing the agent registry turns funding away at once.
+const BUSY_PAUSES: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(200),
+];
+
 pub use act::Acted;
 pub use admission::{MAX_CALLS_PER_AGENT, MIN_KEY_CONNECTIONS, TooFewKeyConnections};
 pub use call::{Call, MAX_AGENT_UID_CHARS, MAX_ID_BYTES, Tier};

@@ -79,7 +79,7 @@ async fn the_cascade_and_the_sweep_need_no_role_of_their_owners(pool: PgPool) {
     join(&gateway, "lead", "worker").await;
     for (account, amount) in [("boss", 100), ("other", 100)] {
         let (to, amount) = (text(account), micros(amount));
-        geekofio_store::ledger::fund(&steward, &to, amount, "", None)
+        geekofio_store::ledger::fund(&migrator, &to, amount, "", None)
             .await
             .unwrap();
     }

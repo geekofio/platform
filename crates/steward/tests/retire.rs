@@ -36,7 +36,8 @@ async fn reasons(pool: &PgPool) -> Vec<String> {
 async fn a_root_is_retired_once_and_its_money_goes_back(pool: PgPool) {
     migrate(&pool).await;
     create(&pool, "boss").await;
-    done(&pool, &["fund", "boss", "1", "--yes"]).await;
+    done(&pool, &["cap", "set", "300", "--yes"]).await;
+    done(&pool, &["allowance", "set", "boss", "1", "--yes"]).await;
     let held = async |account| ledger::balance(&pool, account).await.unwrap();
     assert_eq!(held(Account::Funding).await, -1_000_000);
 

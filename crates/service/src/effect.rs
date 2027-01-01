@@ -3,7 +3,7 @@
 
 use geekofio_gateway::cedar_policy::EntityUid;
 use geekofio_store::action::ActionId;
-use geekofio_store::ledger::{self, LedgerError, Micros};
+use geekofio_store::ledger::{self, LedgerError, Micros, Written};
 use geekofio_store::{StoreError, Transaction, agents};
 
 use crate::Call;
@@ -81,33 +81,37 @@ impl Effect {
         }
     }
 
+    /// Returns the subordinate's monthly allowance after a budget was added to it.
     pub(crate) async fn make(
         self,
         transaction: &mut Transaction,
         action: ActionId,
         parent: &EntityUid,
         child: &EntityUid,
-    ) -> Result<(), EffectError> {
+    ) -> Result<Option<i64>, EffectError> {
         let (parent, account) = (parent.to_string(), child.to_string());
-        match self {
+        let (amount, memo) = match self {
             Self::Create(budget) => {
                 agents::activate_in(transaction, child).await?;
-                let budget = Micros::new(budget)?;
-                let memo = "budget of a new subordinate";
-                ledger::delegate_in(transaction, &parent, &account, budget, memo, Some(action))
-                    .await?;
+                (budget, "budget of a new subordinate")
             }
-            Self::Fund(amount) => {
-                let amount = Micros::new(amount)?;
-                let memo = "funding of a subordinate";
-                ledger::delegate_in(transaction, &parent, &account, amount, memo, Some(action))
-                    .await?;
-            }
+            Self::Fund(amount) => (amount, "funding of a subordinate"),
             // The database retires all below and returns the money, under no action.
-            Self::Retire => agents::retire_in(transaction, child)
-                .await
-                .map_err(cascaded)?,
+            Self::Retire => {
+                agents::retire_in(transaction, child)
+                    .await
+                    .map_err(cascaded)?;
+                return Ok(None);
+            }
+        };
+        let amount = Micros::new(amount)?;
+        let moved =
+            ledger::delegate_in(transaction, &parent, &account, amount, memo, Some(action)).await?;
+        // The allowance was written with the movement this action already made.
+        if moved == Written::Before {
+            return Ok(None);
         }
-        Ok(())
+        let total = ledger::raise_allowance_in(transaction, &account, amount).await?;
+        Ok(Some(total))
     }
 }

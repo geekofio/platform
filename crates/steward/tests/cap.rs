@@ -24,7 +24,8 @@ async fn migrated_with_boss(pool: &PgPool) {
         "--actions=readTask",
     ];
     done(pool, &[&root[..], &["--yes"]].concat()).await;
-    done(pool, &["fund", "boss", "100", "--yes"]).await;
+    let budget = Micros::new(100_000_000).unwrap();
+    ledger::fund(pool, BOSS, budget, "", None).await.unwrap();
 }
 
 async fn spend(pool: &PgPool, micros: i64) {
@@ -105,6 +106,7 @@ async fn spending_above_the_cap_leaves_nothing_and_says_by_how_much(pool: PgPool
 
 #[sqlx::test(migrations = false)]
 async fn a_cap_that_stops_spending_says_so_before_the_write(pool: PgPool) {
+    const LOWER: &str = "taken back at once";
     const STOPS: &str = "THIS STOPS all further model and paid actions this month";
     migrated_with_boss(&pool).await;
     set(&pool, "20").await;
@@ -118,6 +120,8 @@ async fn a_cap_that_stops_spending_says_so_before_the_write(pool: PgPool) {
     assert_eq!(caps(&pool).await, [20_000_000]);
 
     let out = set(&pool, "4").await;
+    assert!(out.contains(LOWER), "{out}");
+    assert!(!set(&pool, "4").await.contains(LOWER), "{out}");
     let (before, after) = out.split_once("sending\n").unwrap();
     assert!(before.contains(STOPS), "{out}");
     assert!(after.starts_with("done.\n"), "{out}");

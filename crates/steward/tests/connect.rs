@@ -106,6 +106,7 @@ async fn busy(pool: &PgPool) -> Vec<Vec<String>> {
     agents::create_root(&steward, &root, false, tomorrow)
         .await
         .unwrap();
+    done(pool, &["cap", "set", "300", "--yes"]).await;
     let first = file(&gateway, &publish()).await.0.to_string();
     let second = file(&gateway, &publish()).await.0.to_string();
     let shown = done(pool, &["show", &first]).await;
@@ -130,7 +131,7 @@ async fn busy(pool: &PgPool) -> Vec<Vec<String>> {
             "--actions=readTask",
             "--yes",
         ],
-        &["fund", "boss", "1", "--yes"],
+        &["allowance", "set", "boss", "1", "--yes"],
     ];
     lines
         .iter()

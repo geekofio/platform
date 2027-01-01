@@ -24,7 +24,7 @@ async fn each_kind_moves_exactly_its_amount(pool: PgPool) {
 
     for (kind, from, to, steward) in HAPPY {
         let role = if steward {
-            &books.steward
+            &books.owner
         } else {
             &books.gateway
         };
@@ -46,7 +46,7 @@ async fn a_transaction_missing_a_side_or_an_amount_cannot_commit(pool: PgPool) {
 
     for (kind, from, to, steward) in HAPPY {
         let role = if steward {
-            &books.steward
+            &books.owner
         } else {
             &books.gateway
         };
@@ -82,7 +82,7 @@ async fn amounts_below_one_millionth_are_refused(pool: PgPool) {
 
     for (kind, from, to, steward) in HAPPY {
         let role = if steward {
-            &books.steward
+            &books.owner
         } else {
             &books.gateway
         };
@@ -106,16 +106,16 @@ async fn the_edges_of_bigint_error_and_do_not_wrap(pool: PgPool) {
     let max = "9223372036854775807";
     let fund = |amount| insert("fund", "funding", "root", amount);
 
-    ok(&books.steward, fund(max)).await;
+    ok(&books.owner, fund(max)).await;
     // The agent is full.
-    refused(&books.steward, fund("1"), OUT_OF_RANGE, None).await;
+    refused(&books.owner, fund("1"), OUT_OF_RANGE, None).await;
     ok(&books.gateway, insert("cost", "root", "cost", max)).await;
     // The funding source can reach -2^63 and no further, and the cost sink 2^63 - 1.
-    refused(&books.steward, fund("2"), OUT_OF_RANGE, None).await;
-    ok(&books.steward, fund("1")).await;
-    refused(&books.steward, fund("1"), OUT_OF_RANGE, None).await;
+    refused(&books.owner, fund("2"), OUT_OF_RANGE, None).await;
+    ok(&books.owner, fund("1")).await;
+    refused(&books.owner, fund("1"), OUT_OF_RANGE, None).await;
     refused(
-        &books.steward,
+        &books.owner,
         fund("9223372036854775808"),
         OUT_OF_RANGE,
         None,
@@ -148,7 +148,7 @@ async fn only_these_routes_exist(pool: PgPool) {
     // Every account holds money, so no refusal below can come from an empty one.
     for (root, amount) in [("root", 100), ("other", 100)] {
         ok(
-            &books.steward,
+            &books.owner,
             insert("fund", "funding", root, &amount.to_string()),
         )
         .await;
@@ -172,6 +172,9 @@ async fn only_these_routes_exist(pool: PgPool) {
         ("return", "a", "root"),
         ("return", "b", "a"),
         ("return", "c", "root"),
+        // The owner's alone, at a month's end.
+        ("return", "root", "funding"),
+        ("return", "other", "funding"),
     ];
     for agent in AGENTS {
         routes.push(("cost", agent, "cost"));
@@ -208,7 +211,7 @@ async fn an_account_that_does_not_exist_takes_and_gives_nothing(pool: PgPool) {
 
     for (kind, from, to, steward) in HAPPY {
         let role = if steward {
-            &books.steward
+            &books.owner
         } else {
             &books.gateway
         };

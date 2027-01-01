@@ -1,5 +1,6 @@
 //! The entries for the stops, the steward's resumes, end of the pilot, adoptions of a charter
-//! version and retirements of kinds, and for every retirement of an agent, whoever made it.
+//! version, retirements of kinds and allowances of top-level agents, and for every retirement
+//! of an agent, whoever made it.
 //! The steward cannot write the log, so they go in ahead of the gateway's next entry.
 
 use std::time::SystemTime;
@@ -14,18 +15,19 @@ use crate::time::from_micros;
 use crate::{StoreError, charter};
 
 // Every act the log has no entry for: the stops and resumes in the order they happened, then the
-// end of the pilot, the adoptions in the order recorded, and the retirements of kinds and agents
-// in the order made. The uids are the ones `entry` writes, and the indexes
+// end of the pilot and the allowances by time, an allowance first on a tie, the adoptions in the
+// order recorded, and the retirements of kinds and agents in the order made. The uids are the
+// ones `entry` writes, and the indexes
 // `audit_entry_one_per_steward_act`, `audit_entry_one_pilot_end`,
-// `audit_entry_one_charter_adoption`, `audit_entry_one_kind_retirement` and
-// `audit_entry_one_agent_retirement` name the actions.
+// `audit_entry_one_charter_adoption`, `audit_entry_one_kind_retirement`,
+// `audit_entry_one_agent_retirement` and `audit_entry_one_allowance` name the actions.
 const UNLOGGED: &str = r#"
     select act.kind, act.stop_id, act.adoption_id,
            (pg_catalog.extract('epoch', act.at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as at_micros,
            act.fingerprint, act.charter_version, act.charter_commit, act.policies_sha256,
            act.sound, act.retired_kind, act.retired_agent, act.retired_reason, act.by_role,
-           act.stops_reviewed
+           act.stops_reviewed, act.allowance_id, act.monthly_micros
       from (
           select 'stop'::pg_catalog.text as kind, s.id as stop_id,
                  null::pg_catalog.int8 as adoption_id, s.stopped_at as at, s.fingerprint,
@@ -36,7 +38,9 @@ const UNLOGGED: &str = r#"
                  null::pg_catalog.int8 as agent_id,
                  null::pg_catalog.text as retired_agent,
                  null::pg_catalog.text as retired_reason, s.by_role,
-                 null::pg_catalog.int8 as stops_reviewed
+                 null::pg_catalog.int8 as stops_reviewed,
+                 null::pg_catalog.int8 as allowance_id,
+                 null::pg_catalog.int8 as monthly_micros
             from geekofio.steward_stop s
            where not exists (
                      select from geekofio.audit_entry e
@@ -46,7 +50,7 @@ const UNLOGGED: &str = r#"
                              s.id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
           select 'resume'::pg_catalog.text, r.stop_id, null, r.resumed_at, r.fingerprint,
-                 null, null, null, true, null, null, null, null, null, r.stops_reviewed
+                 null, null, null, true, null, null, null, null, null, r.stops_reviewed, null, null
             from geekofio.steward_resume r
            where not exists (
                      select from geekofio.audit_entry e
@@ -59,7 +63,7 @@ const UNLOGGED: &str = r#"
                  null::pg_catalog.bytea, null, null, null,
                  p.legal_entity_exists and p.insured and p.may_lawfully_employ
                      and p.results_published,
-                 null, null, null, null, null, null
+                 null, null, null, null, null, null, null, null
             from geekofio.pilot_end p
            where not exists (
                      select from geekofio.audit_entry e
@@ -69,7 +73,7 @@ const UNLOGGED: &str = r#"
            union all
           select 'adoption'::pg_catalog.text, null, c.id, c.recorded_at, null,
                  c.charter_version, c.charter_commit, c.policies_sha256, true, null,
-                 null, null, null, null, null
+                 null, null, null, null, null, null, null
             from geekofio.charter_in_force c
            where not exists (
                      select from geekofio.audit_entry e
@@ -82,7 +86,7 @@ const UNLOGGED: &str = r#"
                         and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
            union all
           select 'retirement'::pg_catalog.text, null, null, t.retired_at, null,
-                 null, null, null, true, k.name, null, null, null, null, null
+                 null, null, null, true, k.name, null, null, null, null, null, null, null
             from geekofio.agent_kind_retirement t
             join geekofio.agent_kind k on k.id operator(pg_catalog.=) t.kind_id
            where not exists (
@@ -96,7 +100,7 @@ const UNLOGGED: &str = r#"
            union all
           -- A left join, so that a retirement whose agent cannot be read fails the append.
           select 'agentRetirement'::pg_catalog.text, null, null, t.retired_at, null,
-                 null, null, null, true, null, t.agent_id, a.uid, t.reason, null, null
+                 null, null, null, true, null, t.agent_id, a.uid, t.reason, null, null, null, null
             from geekofio.agent_retirement t
             left join geekofio.agent a on a.id operator(pg_catalog.=) t.agent_id
            where not exists (
@@ -105,10 +109,27 @@ const UNLOGGED: &str = r#"
                         and e.resource operator(pg_catalog.=) a.uid
                         and e.outcome operator(pg_catalog.=) 'allow'
                         and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
+           union all
+          -- A top-level agent's allowance is the steward's act. A subordinate's is its
+          -- parent's, logged with the call that made it. A left join, as below.
+          select 'allowance'::pg_catalog.text, null, null, w.set_at, null,
+                 null, null, null, true, null, null, g.uid, null, null, null, w.id,
+                 w.monthly_micros
+            from geekofio.agent_allowance_top() w
+            left join geekofio.agent g on g.id operator(pg_catalog.=) w.agent_id
+           where not exists (
+                     select from geekofio.audit_entry e
+                      where e.action operator(pg_catalog.=) 'Geekofio::Action::"setAllowance"'
+                        and e.resource operator(pg_catalog.=)
+                            ('Geekofio::Allowance::"' operator(pg_catalog.||)
+                             w.id::pg_catalog.text operator(pg_catalog.||) '"')
+                        and e.outcome operator(pg_catalog.=) 'allow'
+                        and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
       ) act
      order by act.kind operator(pg_catalog.=) any (array['retirement', 'agentRetirement']),
               act.kind operator(pg_catalog.=) 'adoption', act.stop_id nulls last,
-              act.adoption_id, act.kind operator(pg_catalog.=) 'resume', act.at, act.agent_id
+              act.adoption_id, act.kind operator(pg_catalog.=) 'resume', act.at, act.agent_id,
+              act.allowance_id
 "#;
 
 #[derive(sqlx::FromRow)]
@@ -127,6 +148,8 @@ pub(super) struct Act {
     retired_reason: Option<String>,
     by_role: Option<String>,
     stops_reviewed: Option<i64>,
+    allowance_id: Option<i64>,
+    monthly_micros: Option<i64>,
 }
 
 pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>, StoreError> {
@@ -216,6 +239,25 @@ impl Act {
                 let reason = RestrictedExpression::new_string(reason);
                 record.push(("reason".to_owned(), reason));
                 (r#"Geekofio::Action::"retireAgent""#, agent, record)
+            }
+            "allowance" => {
+                let id = self.allowance_id;
+                let id = id.ok_or_else(|| self.unreadable("resource"))?;
+                let agent = self.retired_agent.take();
+                let agent = agent.ok_or_else(|| self.unreadable("context"))?;
+                let monthly = self.monthly_micros;
+                let monthly = monthly.ok_or_else(|| self.unreadable("context"))?;
+                from_micros(self.at_micros).ok_or(StoreError::Time)?;
+                let mut record = self.timed("")?;
+                let agent = RestrictedExpression::new_string(agent);
+                record.push(("agent".to_owned(), agent));
+                let monthly = RestrictedExpression::new_long(monthly);
+                record.push(("monthlyMicros".to_owned(), monthly));
+                (
+                    r#"Geekofio::Action::"setAllowance""#,
+                    format!(r#"Geekofio::Allowance::"{id}""#),
+                    record,
+                )
             }
             _ => return Err(self.unreadable("action")),
         };

@@ -49,7 +49,7 @@ async fn until_one_waits(pool: &PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_return_is_told_what_the_child_has_free(pool: PgPool) {
     let books = tree(pool).await;
-    ledger::fund(&books.steward, "root", micros(1_000), "", None)
+    ledger::fund(&books.owner, "root", micros(1_000), "", None)
         .await
         .unwrap();
     for (child, held) in [("a", 250), ("c", 90)] {

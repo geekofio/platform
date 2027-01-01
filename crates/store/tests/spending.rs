@@ -20,7 +20,7 @@ const EXCEEDED: &str = "spending_cap_not_exceeded";
 /// `root` holds 100 micros and no cap is set.
 async fn funded_uncapped(pool: PgPool) -> Books {
     let books = uncapped(pool).await;
-    ledger::fund(&books.steward, "root", micros(100), "", None)
+    ledger::fund(&books.owner, "root", micros(100), "", None)
         .await
         .unwrap();
     books
@@ -64,7 +64,7 @@ async fn with_no_cap_every_cost_is_refused(pool: PgPool) {
 async fn costs_reach_the_cap_exactly_and_not_a_millionth_more(pool: PgPool) {
     let books = uncapped(pool).await;
     let gateway = &books.gateway;
-    ledger::fund(&books.steward, "root", micros(1000), "month", None)
+    ledger::fund(&books.owner, "root", micros(1000), "month", None)
         .await
         .unwrap();
     ledger::set_cap(&books.steward, micros(250)).await.unwrap();
@@ -228,7 +228,7 @@ async fn only_costs_count_and_only_costs_are_capped(pool: PgPool) {
     let books = uncapped(pool).await;
     let gateway = &books.gateway;
     let everything_else = async || {
-        ledger::fund(&books.steward, "root", micros(100), "", None)
+        ledger::fund(&books.owner, "root", micros(100), "", None)
             .await
             .unwrap();
         ledger::delegate(gateway, "root", "a", micros(60), "", None)

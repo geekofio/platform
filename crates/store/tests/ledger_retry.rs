@@ -44,7 +44,8 @@ async fn a_repeat_under_one_action_moves_the_money_once(pool: PgPool) {
     let (down, back, pay) = (ids[0], ids[1], ids[2]);
 
     for expected in [Written::Now, Written::Before, Written::Before] {
-        let funded = ledger::fund(steward, "root", micros(100), "month", funding).await;
+        let owner = &books.owner;
+        let funded = ledger::fund(owner, "root", micros(100), "month", funding).await;
         assert_eq!(funded.unwrap(), expected);
         // All that the account holds, so a repeat could not be paid for twice.
         let given = ledger::delegate(gateway, "root", "a", micros(100), "task", down).await;
@@ -150,7 +151,7 @@ async fn one_action_moves_money_out_of_each_account_once(pool: PgPool) {
         assert_eq!(down.unwrap(), expected);
         let lower = ledger::delegate(gateway, "a", "b", micros(10), "", action).await;
         assert_eq!(lower.unwrap(), expected);
-        let funded = ledger::fund(&books.steward, "other", micros(10), "", action).await;
+        let funded = ledger::fund(&books.owner, "other", micros(10), "", action).await;
         assert_eq!(funded.unwrap(), expected);
     }
 
@@ -215,7 +216,7 @@ async fn a_call_beside_one_that_writes_something_else_is_refused(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn two_calls_racing_under_one_action_move_the_money_once(pool: PgPool) {
     let books = tree(pool).await;
-    ledger::fund(&books.steward, "root", micros(100), "", None)
+    ledger::fund(&books.owner, "root", micros(100), "", None)
         .await
         .unwrap();
     let callers = pool_of(&books.owner, AS_GATEWAY, 2).await;

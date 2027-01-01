@@ -4,16 +4,16 @@
 use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{Context, Entity, EntityUid, RestrictedExpression};
 use geekofio_store::agents::Chain;
-use geekofio_store::approval::RequestId;
+use geekofio_store::approval::{ALLOWANCE_AFTER_MICROS, RequestId};
 use geekofio_store::lease::{LeaseReading, LeaseState};
-use geekofio_store::ledger::{self, Account};
+use geekofio_store::ledger::{self, Account, LedgerError};
 use geekofio_store::{StoreError, agents, lease};
 use sqlx::PgPool;
 
 use crate::call::check_actor;
 use crate::charter::Policies;
 use crate::error::{ledger as ledger_refusal, registry, registry_refused};
-use crate::{Call, kind as kinds};
+use crate::{BUSY_PAUSES, Call, kind as kinds};
 
 /// Whether a proposed subordinate is registered now or was by the call that is claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub(crate) struct Draft {
     pub(crate) registered: Option<EntityUid>,
     /// Whether the call is about a subordinate of a kind wider than the actor's.
     pub(crate) wider_kind: bool,
+    /// The subordinate's monthly allowance if a create or a fund is carried out.
+    pub(crate) allowance_after: Option<i64>,
 }
 
 /// What the engine is asked about, apart from the lease.
@@ -108,7 +110,8 @@ impl Records<'_> {
                 }
                 // Before anything is written, so that a refused kind takes no name.
                 kinds::within_parent(Some(kind), &chain, actor, draft)?;
-                let (held, flags) = self.budget(actor, *budget_micros).await?;
+                let (held, flags) = self.budget(actor, *budget_micros, *budget_micros).await?;
+                draft.allowance_after = Some(*budget_micros);
                 context = flags;
                 if stage == Stage::Call {
                     let micros = *budget_micros;
@@ -143,7 +146,9 @@ impl Records<'_> {
                 let kind = child.agents().last().map(|agent| &agent.kind);
                 let kind = kinds::within_parent(kind, &chain, actor, draft)?;
                 unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
-                context = self.budget(actor, *amount_micros).await?.1;
+                let after = self.allowance_after(&resource, *amount_micros).await?;
+                context = self.budget(actor, *amount_micros, after).await?.1;
+                draft.allowance_after = Some(after);
             }
             Call::RetireSubordinate { .. } => {
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
@@ -161,6 +166,11 @@ impl Records<'_> {
             Call::CreateSubordinate { .. } | Call::FundSubordinate { .. }
         ) {
             draft.record.extend(context.iter().cloned());
+            // Filed with the request, so that an approval is of this allowance and no other.
+            draft.record.extend(draft.allowance_after.map(|after| {
+                let after = RestrictedExpression::new_long(after);
+                (ALLOWANCE_AFTER_MICROS.to_owned(), after)
+            }));
         }
         // For the log and the steward. The schema gives the engine no such key.
         draft.record.extend(parentage);
@@ -228,14 +238,44 @@ impl Records<'_> {
         Err(DenyReason::ForeignSubordinate { agent }.into())
     }
 
+    /// Makes the month's balances if they are due, trying again while another writer is in the
+    /// way, since a refusal here ends the action under its key.
+    async fn roll(&self) -> Result<(), Box<DenyReason>> {
+        let mut pauses = BUSY_PAUSES.into_iter();
+        loop {
+            match ledger::roll_month(self.pool).await {
+                Ok(()) => return Ok(()),
+                Err(LedgerError::Busy) => match pauses.next() {
+                    Some(pause) => tokio::time::sleep(pause).await,
+                    None => return Err(ledger_refusal(&LedgerError::Busy)),
+                },
+                Err(error) => return Err(ledger_refusal(&error)),
+            }
+        }
+    }
+
+    /// The subordinate's monthly allowance with `micros` added.
+    async fn allowance_after(
+        &self,
+        child: &EntityUid,
+        micros: i64,
+    ) -> Result<i64, Box<DenyReason>> {
+        let before = ledger::allowance(self.pool, &child.to_string())
+            .await
+            .map_err(|error| ledger_refusal(&error))?;
+        Ok(before.saturating_add(micros))
+    }
+
     /// What the actor holds, and the two facts about money, from the ledger and the
-    /// configuration.
+    /// configuration. `after` is the subordinate's monthly allowance if the call is made.
     async fn budget(
         &self,
         actor: &EntityUid,
         micros: i64,
+        after: i64,
     ) -> Result<(i64, Vec<(String, RestrictedExpression)>), Box<DenyReason>> {
         let account = actor.to_string();
+        self.roll().await?;
         let held = ledger::balance(self.pool, Account::Agent(&account))
             .await
             .map_err(|error| ledger_refusal(&error))?;
@@ -244,7 +284,7 @@ impl Records<'_> {
             flag("withinParentBudget", micros <= held),
             flag(
                 "aboveApprovalBudget",
-                micros > self.approval_threshold_micros,
+                after > self.approval_threshold_micros,
             ),
         ];
         Ok((held, flags))
