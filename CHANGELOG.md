@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.0](https://github.com/geekofio/platform/compare/v0.6.0...v0.7.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **store:** `steward fund <agent> <amount>` is replaced by `steward allowance set <agent> <amount>`, which needs a spending cap and sets a monthly amount. The steward's database role loses its insert on the ledger. Migration 0030 refuses a database that already holds a `fund` or `delegate` row.
+
+### Features
+
+* **service:** refuse everything unless the charter in force matches ([#77](https://github.com/geekofio/platform/issues/77)) ([ae8fbd4](https://github.com/geekofio/platform/commit/ae8fbd49a6cacc119ca2d725061c53683f796f8b)), refs [#68](https://github.com/geekofio/platform/issues/68)
+* **store:** give every agent a kind ([#66](https://github.com/geekofio/platform/issues/66)) ([a830080](https://github.com/geekofio/platform/commit/a830080d139aa3b55cf24622af5877160465e322))
+* **store:** let any role holder stop the system ([#84](https://github.com/geekofio/platform/issues/84)) ([a0b6db5](https://github.com/geekofio/platform/commit/a0b6db5027418899ff5c1b0d80b220461dc3c777))
+* **store:** make every budget a monthly allowance ([#86](https://github.com/geekofio/platform/issues/86)) ([2e9cb7b](https://github.com/geekofio/platform/commit/2e9cb7b44c3eef4b26e71a58070861b67a6a1983))
+* **store:** retire everything below a retired agent and return what it had left ([#80](https://github.com/geekofio/platform/issues/80)) ([fe6ef0c](https://github.com/geekofio/platform/commit/fe6ef0c7e9f7f81e4a26e185be3cfc7f6845c4a1)), refs [#70](https://github.com/geekofio/platform/issues/70)
+
+
+### Bug Fixes
+
+* **service:** check a permit when it is redeemed ([#83](https://github.com/geekofio/platform/issues/83)) ([3861f4e](https://github.com/geekofio/platform/commit/3861f4e630117d1bdb74f78141d69c90e3addcab))
+* **service:** flag core amendments and wider kinds ([#88](https://github.com/geekofio/platform/issues/88)) ([b6dd07e](https://github.com/geekofio/platform/commit/b6dd07ec5b97103332c61af1ae85c3e99342ccc2))
+
 ## [0.6.0](https://github.com/geekofio/platform/compare/v0.5.0...v0.6.0) (2026-12-31)
 
 
