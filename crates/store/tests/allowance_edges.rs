@@ -222,6 +222,8 @@ async fn takes_accounts_in_order<T>(books: &Books, work: impl Future<Output = T>
 #[sqlx::test(migrations = false)]
 async fn a_roll_locks_the_accounts_in_id_order(pool: PgPool) {
     let books = alone(pool).await;
+    // Withdrawing writes the funding source's row last, so a scan comes to it last.
+    top(&books, "boss", 0).await;
     at(&books, FEBRUARY).await;
 
     takes_accounts_in_order(&books, roll(&books)).await;
@@ -279,15 +281,39 @@ async fn a_new_cap_in_a_new_month_makes_it_once(pool: PgPool) {
     assert_eq!(free(&books, ["boss"]).await, [100]);
 }
 
+/// With nothing to grant, no other check stands between the roll and a registry being written.
+#[sqlx::test(migrations = false)]
+async fn a_month_with_nothing_to_grant_is_not_made_past_the_registry(pool: PgPool) {
+    let books = alone(pool).await;
+    top(&books, "boss", 0).await;
+    let registry = hold(&books, REGISTRY.to_owned()).await;
+    let total = hold(
+        &books,
+        "select from geekofio.spending_total for update".to_owned(),
+    )
+    .await;
+
+    let turn = async {
+        until_blocked(&books.owner).await;
+        at(&books, FEBRUARY).await;
+        total.commit().await.unwrap();
+    };
+    let (written, ()) = tokio::join!(spend(&books, "boss", 1), turn);
+
+    assert!(matches!(written, Err(LedgerError::Busy)), "{written:?}");
+    registry.commit().await.unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn an_allowance_is_set_at_read_committed_only(pool: PgPool) {
-    let books = alone(pool).await;
+    let books = company(pool, 1000, &[("boss", None), ("zed", Some("boss"))]).await;
+    // A subordinate's allowance moves no money, so nothing else asks for the level.
     let sql = format!(
         "begin isolation level repeatable read; {}; commit",
-        allowance_of("boss", 1)
+        allowance_of("zed", 1)
     );
 
-    refused(&books.owner, sql, "0A000", None).await;
+    refused(&books.gateway, sql, "0A000", None).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -342,8 +368,8 @@ const LINE: [(&str, Option<&str>); 4] = [
 ];
 
 /// `boss` has 100 a month, `zed` under it 60 and `tot` under that 25, and it is February.
-async fn three_deep(pool: PgPool) -> Books {
-    let books = company(pool, 100, &LINE).await;
+async fn three_deep(pool: PgPool, limit: i64) -> Books {
+    let books = company(pool, limit, &LINE).await;
     top(&books, "boss", 100).await;
     under(&books, "zed", 60).await;
     under(&books, "tot", 25).await;
@@ -354,7 +380,8 @@ async fn three_deep(pool: PgPool) -> Books {
 
 #[sqlx::test(migrations = false)]
 async fn money_goes_up_from_the_deepest_and_down_from_the_top(pool: PgPool) {
-    let books = three_deep(pool).await;
+    // A cap with room to spare, so that it hides nothing a grant leaves out.
+    let books = three_deep(pool, 1000).await;
     let line = ["boss", "zed", "tot", "funding"];
     assert_eq!(free(&books, line).await, [40, 35, 25, -100]);
 
@@ -370,7 +397,7 @@ async fn money_goes_up_from_the_deepest_and_down_from_the_top(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn what_a_grandchild_spent_stays_off_the_cap(pool: PgPool) {
-    let books = three_deep(pool).await;
+    let books = three_deep(pool, 100).await;
     spend(&books, "tot", 20).await.unwrap();
     top(&books, "boss", 0).await;
 
