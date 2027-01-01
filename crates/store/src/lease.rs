@@ -2,8 +2,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgPool};
 
+pub use crate::durable::Source;
 use crate::stop::StopId;
 use crate::time::{from_micros, interval};
 use crate::{StoreError, durable};
@@ -28,6 +29,8 @@ pub enum LeaseState<'a> {
     Lapsed,
     /// The steward has stopped the system, whatever the last check-in says.
     Stopped,
+    /// A stop has been begun and not committed, so the system is taken for stopped.
+    StopInFlight,
     NeverCheckedIn,
     /// The lease or the stop record could not be read.
     Unreadable(&'a StoreError),
@@ -37,6 +40,7 @@ impl LeaseReading {
     pub fn state(&self) -> LeaseState<'_> {
         match &self.error {
             Some(StoreError::Stopped) => LeaseState::Stopped,
+            Some(StoreError::StopInFlight) => LeaseState::StopInFlight,
             Some(StoreError::NoCheckIn) => LeaseState::NeverCheckedIn,
             Some(error) => LeaseState::Unreadable(error),
             None if self.now < self.expires_at => LeaseState::Current,
@@ -117,20 +121,36 @@ const READ: &str = "
            ) as check_in on true
 ";
 
-/// Reads the current lease. A stop in force, or anything short of a readable check-in and stop
-/// record, gives a reading the engine refuses.
-pub async fn read(executor: impl PgExecutor<'_>) -> LeaseReading {
-    type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>);
-    let row = sqlx::query_as::<_, Columns>(READ).fetch_one(executor).await;
-    let (now, stop, stopped, checked_in, since_the_stop, expires_at) = match row {
-        Ok(row) => row,
+// Its own statement, ahead of the read: a stop that commits after it is in the read's snapshot,
+// and one in flight before it is found by it.
+const STOP_STATE: &str = "select geekofio.steward_stop_state()";
+
+type Columns = (i64, Option<i64>, bool, bool, bool, Option<i64>);
+
+/// Reads the current lease. A stop in force, a stop that has not committed, a server that can
+/// prepare a transaction, or anything short of a readable check-in and stop record, gives a
+/// reading the engine refuses.
+pub async fn read<'a>(from: impl Into<Source<'a>>) -> LeaseReading {
+    let from = from.into();
+    let row = async {
+        let mut connection = durable::reader(from).await?;
+        look(&mut connection).await
+    };
+    let (state, row) = match row.await {
+        Ok(found) => found,
         Err(error) => return LeaseReading::refusing(SystemTime::now(), error.into()),
     };
+    let (now, stop, stopped, checked_in, since_the_stop, expires_at) = row;
     let Some(now) = from_micros(now) else {
         return LeaseReading::refusing(SystemTime::now(), StoreError::Time);
     };
     if stopped {
         return LeaseReading::refusing(now, StoreError::Stopped);
+    }
+    match state {
+        0 => {}
+        1 => return LeaseReading::refusing(now, StoreError::StopInFlight),
+        _ => return LeaseReading::refusing(now, StoreError::PreparedTransactions),
     }
     if !checked_in {
         return LeaseReading::refusing(now, StoreError::NoCheckIn);
@@ -154,6 +174,14 @@ pub async fn read(executor: impl PgExecutor<'_>) -> LeaseReading {
         },
         None => LeaseReading::refusing(now, StoreError::Time),
     }
+}
+
+async fn look(connection: &mut PgConnection) -> Result<(i32, Columns), sqlx::Error> {
+    let state = sqlx::query_scalar(STOP_STATE)
+        .fetch_one(&mut *connection)
+        .await?;
+    let row = sqlx::query_as(READ).fetch_one(connection).await?;
+    Ok((state, row))
 }
 
 const LAST_CHECK_IN: &str = "

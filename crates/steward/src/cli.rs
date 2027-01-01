@@ -10,7 +10,8 @@ use crate::{parse, pilot};
 ///
 /// The database URL is read from GEEKOFIO_STEWARD_DATABASE_URL or from --url-file, never from
 /// an argument. The login must be allowed to `set role geekofio_steward`, or for `schema` to
-/// `set role geekofio_auditor`. Its password comes only from the URL: .pgpass and PGPASSWORD
+/// `set role geekofio_auditor`. `stop` also takes a login that can only
+/// `set role geekofio_role_holder`. Its password comes only from the URL: .pgpass and PGPASSWORD
 /// are ignored.
 ///
 /// A database on another machine is reached only with full TLS verification.
@@ -79,6 +80,9 @@ pub(crate) enum Command {
     Resume {
         /// The number `status` gives the stop.
         id: i64,
+        /// The count of stops recorded that `status` gave with it.
+        #[arg(long)]
+        seen: i64,
         /// What the review found, on one line of at most 1000 characters.
         #[arg(long)]
         reason: String,

@@ -196,7 +196,10 @@ async fn analyze_keeps_no_sample_of_a_key_or_a_body(pool: PgPool) {
     .unwrap();
 
     // The other columns show that `analyze` ran.
-    assert_eq!(sampled, ["by_steward", "id", "written_at"]);
+    assert_eq!(
+        sampled,
+        ["by_holder", "by_steward", "id", "written_at", "written_in"]
+    );
 }
 
 #[sqlx::test(migrations = false)]

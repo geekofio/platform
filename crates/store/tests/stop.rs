@@ -70,8 +70,8 @@ async fn note(steward: &PgPool, stop: &Stop) -> String {
 async fn raw_resume(steward: &PgPool, id: i64, reason: &str) -> String {
     let (text, fingerprint) = text::keep(steward, reason).await.unwrap();
     format!(
-        "insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
-         values ({id}, {}, '\\x{fingerprint}')",
+        "insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+         values ({id}, (select pg_catalog.count(*) from geekofio.steward_stop), {}, '\\x{fingerprint}')",
         text.0
     )
 }
@@ -124,7 +124,7 @@ async fn a_stop_refuses_a_lease_that_is_in_date_and_a_resume_renews_nothing(pool
     assert!(matches!(refused, Err(StoreError::Stopped)), "{refused:?}");
     assert_eq!(count(&roles.owner, "steward_check_in").await, 1);
 
-    stop::resume(&roles.steward, id, "read the log, spending was expected")
+    common::resume(&roles.steward, id, "read the log, spending was expected")
         .await
         .unwrap();
     let resumed = latest(&roles.steward).await;
@@ -153,18 +153,18 @@ async fn a_stop_refuses_a_lease_that_is_in_date_and_a_resume_renews_nothing(pool
 async fn a_check_in_between_two_stops_is_not_current_after_the_second(pool: PgPool) {
     let roles = roles(pool).await;
     let first = halt(&roles.steward).await;
-    stop::resume(&roles.steward, first, "x").await.unwrap();
+    common::resume(&roles.steward, first, "x").await.unwrap();
     check_in(&roles.steward, DAY).await;
     assert_eq!(decide(&lease::read(&roles.gateway).await), Decision::Allow);
 
     let second = halt(&roles.steward).await;
     // A resume of the first stop, reviewed before the second, ends nothing.
     assert!(matches!(
-        stop::resume(&roles.steward, first, "stale").await,
+        common::resume(&roles.steward, first, "stale").await,
         Err(ResumeError::Superseded)
     ));
     assert_stopped(&lease::read(&roles.gateway).await);
-    stop::resume(&roles.steward, second, "x").await.unwrap();
+    common::resume(&roles.steward, second, "x").await.unwrap();
 
     let reading = lease::read(&roles.gateway).await;
     assert!(matches!(reading.state(), LeaseState::Lapsed), "{reading:?}");
@@ -182,7 +182,7 @@ async fn each_state_of_the_lease_is_told_apart(pool: PgPool) {
 
     let id = halt(&roles.steward).await;
     assert_stopped(&lease::read(&roles.gateway).await);
-    stop::resume(&roles.steward, id, "a drill").await.unwrap();
+    common::resume(&roles.steward, id, "a drill").await.unwrap();
     let state = lease::read(&roles.gateway).await;
     assert!(
         matches!(state.state(), LeaseState::NeverCheckedIn),
@@ -245,7 +245,7 @@ async fn only_the_steward_can_stop_and_resume(pool: PgPool) {
             matches!(&refused, Err(StopError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
             "{refused:?}"
         );
-        let refused = stop::resume(pool, id, "because").await;
+        let refused = common::resume(pool, id, "because").await;
         assert!(
             matches!(&refused, Err(ResumeError::Database(e)) if code(e).as_deref() == Some(PERMISSION_DENIED)),
             "{refused:?}"
@@ -288,14 +288,14 @@ async fn only_the_steward_can_stop_and_resume(pool: PgPool) {
         assert_eq!(code(&error).as_deref(), Some(PERMISSION_DENIED), "{sql}");
     }
     assert_stopped(&lease::read(&roles.gateway).await);
-    stop::resume(&roles.steward, id, "done").await.unwrap();
+    common::resume(&roles.steward, id, "done").await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
 async fn not_even_the_owner_alters_the_record_in_passing(pool: PgPool) {
     let roles = roles(pool).await;
     let id = halt(&roles.steward).await;
-    stop::resume(&roles.steward, id, "checked").await.unwrap();
+    common::resume(&roles.steward, id, "checked").await.unwrap();
     let replica = session(&roles.owner, "set session_replication_role = replica").await;
 
     for pool in [&roles.owner, &replica] {
@@ -418,7 +418,7 @@ const STRICT_INSERTS: [&str; 3] = [
 async fn a_second_stop_is_recorded_and_is_the_one_to_resume(pool: PgPool) {
     let roles = roles(pool).await;
     assert!(matches!(
-        stop::resume(&roles.steward, StopId(1), "nothing to end").await,
+        common::resume(&roles.steward, StopId(1), "nothing to end").await,
         Err(ResumeError::Superseded)
     ));
 
@@ -431,13 +431,15 @@ async fn a_second_stop_is_recorded_and_is_the_one_to_resume(pool: PgPool) {
     assert_eq!(note(&roles.steward, &recorded).await, "two");
 
     assert!(matches!(
-        stop::resume(&roles.steward, first, "old").await,
+        common::resume(&roles.steward, first, "old").await,
         Err(ResumeError::Superseded)
     ));
     assert_stopped(&lease::read(&roles.gateway).await);
-    stop::resume(&roles.steward, second, "once").await.unwrap();
+    common::resume(&roles.steward, second, "once")
+        .await
+        .unwrap();
     assert!(matches!(
-        stop::resume(&roles.steward, second, "twice").await,
+        common::resume(&roles.steward, second, "twice").await,
         Err(ResumeError::NotStopped)
     ));
     let insert = raw_resume(&roles.steward, second.0, "twice").await;
@@ -464,7 +466,7 @@ async fn a_resume_needs_a_reason_that_can_be_read(pool: PgPool) {
     let id = halt(&roles.steward).await;
 
     for blank in ["", " ", "   \u{a0}\u{2003}\u{3000}"] {
-        let refused = stop::resume(&roles.steward, id, blank).await;
+        let refused = common::resume(&roles.steward, id, blank).await;
         assert!(
             matches!(refused, Err(ResumeError::ReasonMissing)),
             "{blank:?}: {refused:?}"
@@ -474,7 +476,7 @@ async fn a_resume_needs_a_reason_that_can_be_read(pool: PgPool) {
     // Past the reason's limit, and then past what a text may hold.
     for long in [long, "x".repeat(4097)] {
         assert!(matches!(
-            stop::resume(&roles.steward, id, &long).await,
+            common::resume(&roles.steward, id, &long).await,
             Err(ResumeError::ReasonTooLong)
         ));
     }
@@ -507,7 +509,7 @@ async fn a_resume_needs_a_reason_that_can_be_read(pool: PgPool) {
         "a\u{e0041}",
         "\u{e007f}",
     ] {
-        let refused = stop::resume(&roles.steward, id, hidden).await;
+        let refused = common::resume(&roles.steward, id, hidden).await;
         assert!(
             matches!(refused, Err(ResumeError::ReasonUnprintable)),
             "{hidden:?}: {refused:?}"
@@ -515,7 +517,7 @@ async fn a_resume_needs_a_reason_that_can_be_read(pool: PgPool) {
     }
     let error = raw(
         &roles.steward,
-        "insert into geekofio.steward_resume (stop_id) values (1)",
+        "insert into geekofio.steward_resume (stop_id, stops_reviewed) values (1, 1)",
     )
     .await
     .unwrap_err();
@@ -528,7 +530,7 @@ async fn a_resume_needs_a_reason_that_can_be_read(pool: PgPool) {
     assert_eq!(count(&roles.owner, "kept_text").await, 0);
 
     let longest = "é".repeat(1000);
-    stop::resume(&roles.steward, id, &longest).await.unwrap();
+    common::resume(&roles.steward, id, &longest).await.unwrap();
     let reason = latest(&roles.steward).await.resumed.unwrap().reason;
     assert_eq!(said(&roles.steward, reason).await, longest);
 }
@@ -557,7 +559,7 @@ async fn a_note_that_cannot_be_kept_does_not_hold_back_the_stop(pool: PgPool) {
         assert_eq!(made.note_lost.unwrap().to_string(), why, "{given:?}");
         let recorded = latest(&roles.steward).await;
         assert_eq!((recorded.id, recorded.note), (made.id, None), "{given:?}");
-        stop::resume(&roles.steward, made.id, "drill")
+        common::resume(&roles.steward, made.id, "drill")
             .await
             .unwrap();
     }
@@ -594,7 +596,7 @@ async fn a_write_that_is_not_read_committed_is_refused(pool: PgPool) {
     )
     .await;
     let id = halt(&strict).await;
-    stop::resume(&strict, id, "x").await.unwrap();
+    common::resume(&strict, id, "x").await.unwrap();
     check_in(&strict, DAY).await;
 }
 
@@ -608,12 +610,13 @@ async fn uncommitted(steward: &PgPool, sql: &str) -> Transaction<'static, Postgr
     transaction
 }
 
-/// Returns once `count` sessions wait for a lock.
+/// Returns once `count` sessions wait for a lock, or poll for a stop in flight.
 async fn until_waiting(owner: &PgPool, count: i64) {
     for _ in 0..400 {
         let waiting: i64 = sqlx::query_scalar(
             "select count(*) from pg_stat_activity
-              where datname = current_database() and wait_event_type = 'Lock'",
+              where datname = current_database()
+                and (wait_event_type = 'Lock' or wait_event = 'PgSleep')",
         )
         .fetch_one(owner)
         .await
@@ -659,15 +662,16 @@ async fn a_check_in_behind_an_uncommitted_stop_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_behind_an_uncommitted_check_in_ends_that_lease(pool: PgPool) {
+async fn a_stop_beside_an_uncommitted_check_in_ends_that_lease(pool: PgPool) {
     let roles = roles(pool).await;
     let other = session(&roles.owner, AS_STEWARD).await;
 
     let held = uncommitted(&roles.steward, RAW_CHECK_IN).await;
-    let id = after(&roles.owner, held, halt(&other)).await;
+    let id = halt(&other).await;
+    held.commit().await.unwrap();
 
     assert_stopped(&lease::read(&roles.gateway).await);
-    stop::resume(&other, id, "x").await.unwrap();
+    common::resume(&other, id, "x").await.unwrap();
     assert_eq!(decide(&lease::read(&roles.gateway).await), LAPSED);
 }
 
@@ -678,7 +682,12 @@ async fn a_resume_behind_an_uncommitted_stop_ends_nothing(pool: PgPool) {
     let first = halt(&roles.steward).await;
 
     let held = uncommitted(&roles.steward, RAW_STOP).await;
-    let resumed = after(&roles.owner, held, stop::resume(&other, first, "reviewed")).await;
+    let resumed = after(
+        &roles.owner,
+        held,
+        common::resume(&other, first, "reviewed"),
+    )
+    .await;
 
     assert!(
         matches!(resumed, Err(ResumeError::Superseded)),
@@ -689,37 +698,37 @@ async fn a_resume_behind_an_uncommitted_stop_ends_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_stop_behind_an_uncommitted_resume_holds(pool: PgPool) {
+async fn a_stop_beside_an_uncommitted_resume_holds(pool: PgPool) {
     let roles = roles(pool).await;
     let other = session(&roles.owner, AS_STEWARD).await;
     let first = halt(&roles.steward).await;
 
     let resume = raw_resume(&roles.steward, first.0, "reviewed").await;
     let held = uncommitted(&roles.steward, &resume).await;
-    let second = after(&roles.owner, held, halt(&other)).await;
+    let second = halt(&other).await;
+    held.commit().await.unwrap();
 
     assert_stopped(&lease::read(&roles.gateway).await);
     assert_eq!(latest(&other).await.id, second);
 }
 
-/// Stops while a session that has run `insert` sits idle, and returns what the session then
-/// makes of its commit.
-async fn stop_past_an_idle_writer(roles: &Roles, insert: &str) -> Result<(), sqlx::Error> {
-    let other = session(&roles.owner, AS_STEWARD).await;
-    let held = uncommitted(&roles.steward, insert).await;
-    halt(&other).await;
-    held.commit().await
-}
-
 #[sqlx::test(migrations = false)]
-async fn a_writer_that_sits_idle_is_dropped_and_the_stop_gets_through(pool: PgPool) {
+async fn a_writer_that_sits_idle_is_dropped_and_the_next_gets_through(pool: PgPool) {
     let roles = roles(pool).await;
+    let other = session(&roles.owner, AS_STEWARD).await;
 
-    let committed = stop_past_an_idle_writer(&roles, RAW_CHECK_IN).await;
+    for (insert, table) in [
+        (RAW_CHECK_IN, "steward_check_in"),
+        (RAW_STOP, "steward_stop"),
+    ] {
+        let before = count(&roles.owner, table).await;
+        let held = uncommitted(&roles.steward, insert).await;
+        lease::check_in(&other, DAY).await.unwrap();
 
-    committed.unwrap_err();
-    assert_eq!(count(&roles.owner, "steward_check_in").await, 0);
-    assert_stopped(&lease::read(&roles.gateway).await);
+        held.commit().await.unwrap_err();
+        let made = i64::from(table == "steward_check_in");
+        assert_eq!(count(&roles.owner, table).await, before + made);
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -758,7 +767,7 @@ async fn of_two_resumes_at_once_one_is_recorded(pool: PgPool) {
 
     let first = raw_resume(&roles.steward, id.0, "first").await;
     let held = uncommitted(&roles.steward, &first).await;
-    let second = after(&roles.owner, held, stop::resume(&other, id, "second")).await;
+    let second = after(&roles.owner, held, common::resume(&other, id, "second")).await;
 
     assert!(matches!(second, Err(ResumeError::NotStopped)), "{second:?}");
     let reason = latest(&other).await.resumed.unwrap().reason;
@@ -774,7 +783,7 @@ async fn a_resume_does_not_end_a_stop_made_while_it_waited(pool: PgPool) {
     let first = raw_resume(&roles.steward, id.0, "first").await;
     let again = format!("{first}; {RAW_STOP}");
     let held = uncommitted(&roles.steward, &again).await;
-    let late = after(&roles.owner, held, stop::resume(&other, id, "stale")).await;
+    let late = after(&roles.owner, held, common::resume(&other, id, "stale")).await;
 
     assert!(matches!(late, Err(ResumeError::Superseded)), "{late:?}");
     assert_stopped(&lease::read(&roles.gateway).await);
@@ -788,13 +797,14 @@ async fn a_write_gives_up_on_a_lock_held_too_long(pool: PgPool) {
     let third = session(&roles.owner, AS_STEWARD).await;
     let stopper = session(&roles.owner, AS_STEWARD).await;
     let id = halt(&roles.steward).await;
-    let held = uncommitted(&roles.owner, "lock table geekofio.steward_gate").await;
+    let locks = "lock table geekofio.steward_gate, geekofio.steward_stopping";
+    let held = uncommitted(&roles.owner, locks).await;
 
     let writes = async {
         tokio::join!(
             stop::stop(&stopper, None),
             lease::check_in(&second, DAY),
-            stop::resume(&third, id, "x"),
+            common::resume(&third, id, "x"),
         )
     };
     let (stopped, checked_in, resumed) = tokio::time::timeout(Duration::from_secs(30), writes)
@@ -845,7 +855,9 @@ async fn a_clock_stepped_back_logs_no_resume_ahead_of_its_stop(pool: PgPool) {
     let roles = roles(pool).await;
     stop::stop(&roles.steward, None).await.unwrap();
     let id = stopped(&roles).await;
-    stop::resume(&roles.steward, id, "reviewed").await.unwrap();
+    common::resume(&roles.steward, id, "reviewed")
+        .await
+        .unwrap();
     // As a clock set back between the two would have it, which only the owner can write.
     run(
         &roles.owner,
@@ -870,7 +882,7 @@ async fn the_next_append_logs_each_stop_and_resume_once_and_in_order(pool: PgPoo
     append(&roles.gateway).await;
     // The gateway writes nothing while these happen.
     stop::stop(&roles.steward, Some("first")).await.unwrap();
-    stop::resume(
+    common::resume(
         &roles.steward,
         stopped(&roles).await,
         "why \"one\" \\ ended",
@@ -882,7 +894,7 @@ async fn the_next_append_logs_each_stop_and_resume_once_and_in_order(pool: PgPoo
 
     let entry = append(&roles.gateway).await;
     assert_eq!(entry.sequence, 4);
-    stop::resume(&roles.steward, stopped(&roles).await, "second")
+    common::resume(&roles.steward, stopped(&roles).await, "second")
         .await
         .unwrap();
     append(&roles.gateway).await;
@@ -1030,7 +1042,7 @@ async fn two_appends_at_once_log_a_stop_once(pool: PgPool) {
 async fn the_database_takes_one_entry_for_a_stop_and_one_for_its_resume(pool: PgPool) {
     let roles = roles(pool).await;
     let id = halt(&roles.steward).await;
-    stop::resume(&roles.steward, id, "x").await.unwrap();
+    common::resume(&roles.steward, id, "x").await.unwrap();
     append(&roles.gateway).await;
     let head = audit::head(&roles.gateway).await.unwrap();
 

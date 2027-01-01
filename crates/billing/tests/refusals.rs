@@ -332,7 +332,8 @@ async fn a_stop_refuses_the_call_as_stopped(pool: PgPool) {
 async fn a_resumed_stop_lets_calls_out_after_the_next_check_in(pool: PgPool) {
     let (server, billing) = started(&pool).await;
     let id = stop::stop(&pool, None).await.unwrap().id;
-    stop::resume(&pool, id, "drill").await.unwrap();
+    let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+    stop::resume(&pool, id, seen, "drill").await.unwrap();
 
     let why = refused(&billing, "worker", ask_for()).await;
 
@@ -361,13 +362,15 @@ async fn a_stop_resumed_while_the_reservation_waits_still_refuses(pool: PgPool) 
     let (server, billing) = started(&pool).await;
     // Both readings carry a stop, and only which one differs.
     let earlier = stop::stop(&pool, None).await.unwrap().id;
-    stop::resume(&pool, earlier, "drill").await.unwrap();
+    let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+    stop::resume(&pool, earlier, seen, "drill").await.unwrap();
     lease::check_in(&pool, DAY).await.unwrap();
     let mut recorded = None;
 
     let why = overtaken(&pool, &billing, async || {
         let id = stop::stop(&pool, None).await.unwrap().id;
-        stop::resume(&pool, id, "drill").await.unwrap();
+        let seen = stop::latest(&pool).await.unwrap().unwrap().recorded;
+        stop::resume(&pool, id, seen, "drill").await.unwrap();
         lease::check_in(&pool, DAY).await.unwrap();
         recorded = Some(id);
     })
@@ -480,4 +483,30 @@ async fn a_sweep_that_cannot_finish_fails_no_model_call(pool: PgPool) {
         .unwrap();
     assert_eq!(retired, 0);
     held.commit().await.unwrap();
+}
+
+/// A stop begun and not committed, even one that writes no row.
+#[sqlx::test(migrations = false)]
+async fn a_stop_in_flight_reserves_and_sends_nothing(pool: PgPool) {
+    let (server, billing) = started(&pool).await;
+    for role in ["geekofio_role_holder", "geekofio_steward"] {
+        let mut open = pool.begin().await.unwrap();
+        let held = format!(
+            "set local role {role};
+             insert into geekofio.steward_stop (text_id) select 1 where false;
+             set local idle_in_transaction_session_timeout = 0;
+             set local transaction_timeout = 0"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(held))
+            .execute(&mut *open)
+            .await
+            .unwrap();
+
+        let why = refused(&billing, "worker", ask_for()).await;
+
+        assert!(matches!(why, Refusal::Busy), "{why:?}");
+        assert_untouched(&pool, &server).await;
+        open.rollback().await.unwrap();
+    }
+    billing.ask(&uid("worker"), ask_for()).await.unwrap();
 }

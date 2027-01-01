@@ -344,6 +344,14 @@ async fn an_expiry_the_clock_cannot_hold_denies(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn a_missing_table_denies(pool: PgPool) {
+    // With no schema there is no function to look with.
+    let reading = lease::read(&pool).await;
+    // invalid_schema_name
+    assert_eq!(reading_code(&reading).as_deref(), Some("3F000"));
+    assert_refuses(&reading);
+
+    migrate(&pool).await;
+    run(&pool, "drop table geekofio.steward_check_in").await;
     let reading = lease::read(&pool).await;
     assert_eq!(reading_code(&reading).as_deref(), Some(UNDEFINED_TABLE));
     assert_refuses(&reading);

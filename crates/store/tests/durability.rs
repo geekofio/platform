@@ -134,7 +134,7 @@ async fn write_everything(pool: &PgPool) -> [&'static str; 48] {
     let outcome = claim(pool, id, &action).await;
     assert!(matches!(outcome, Claim::Approved), "{outcome:?}");
     let id = stop::stop(pool, Some("drill")).await.unwrap().id;
-    stop::resume(pool, id, "drill").await.unwrap();
+    common::resume(pool, id, "drill").await.unwrap();
     run(pool, "set role geekofio_steward").await;
     let confirmed = Confirmations {
         legal_entity_exists: true,

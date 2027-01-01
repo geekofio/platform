@@ -1,5 +1,5 @@
 //! What the steward does to a running instance, as the database role `geekofio_steward`.
-//! `schema` reads it as `geekofio_auditor`.
+//! `schema` reads it as `geekofio_auditor`, and `stop` also runs as `geekofio_role_holder`.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -175,7 +175,10 @@ pub async fn run_into(
                 ..connect::STEWARD
             },
         };
-        let pool = connect::open(&url, roots, setup, connections, role).await?;
+        // Whoever holds a role must be able to stop.
+        let fallback = stopping.then_some(connect::ROLE_HOLDER);
+        let (pool, holder) = connect::open(&url, roots, setup, connections, role, fallback).await?;
+        report.holder = holder;
         let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,
@@ -273,9 +276,12 @@ async fn dispatch(
             lease::check_in(pool, period, allowed, yes, out).await
         }
         Command::Stop { note, yes } => stop::stop(pool, note.as_deref(), yes, out).await,
-        Command::Resume { id, reason, yes } => {
-            stop::resume(pool, StopId(id), &reason, yes, out).await
-        }
+        Command::Resume {
+            id,
+            seen,
+            reason,
+            yes,
+        } => stop::resume(pool, StopId(id), seen, &reason, yes, out).await,
         Command::Pending => requests::list(pool, out).await,
         Command::Show { id, full } => requests::show(pool, id, full, out).await,
         Command::Approve(decision) => requests::decide(pool, &decision, true, out).await,

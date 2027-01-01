@@ -135,6 +135,7 @@ async fn the_triggers_are_the_migrators_always_fire_and_pin_their_search_path(po
         ("agent_kind", "agent_kind_made"),
         ("agent_kind_action", "agent_kind_action_allowed"),
         ("agent_kind_action", "agent_kind_is_final"),
+        ("agent_kind_approval", "agent_kind_approval_after_stops"),
         ("agent_kind_approval", "agent_kind_approval_allowed"),
         ("agent_kind_approval", "agent_kind_is_final"),
         ("agent_kind_retirement", "agent_kind_is_final"),

@@ -54,6 +54,15 @@ jobs:
       - run: cargo test --locked -p geekofio-fetch-default-policy
         env:
           REQUIRE_NO_TEST_HOOKS: "1"
+      # A server that can prepare a transaction runs no agent, and only such a server shows it.
+      - run: |
+          db=${{ job.services.postgres.id }}
+          docker exec "$db" psql -U postgres -c 'alter system set max_prepared_transactions = 4'
+          docker restart "$db"
+          timeout 60 bash -c "until docker exec $db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done"
+      - run: cargo test --locked -p geekofio-store --test prepared
+        env:
+          REQUIRE_PREPARED_TRANSACTIONS: "1"
       - run: cargo build --locked --release
       - name: require that no release build takes the test server of geekofio-model
         run: |

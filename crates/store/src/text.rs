@@ -63,10 +63,10 @@ const KEEP: &str = "insert into geekofio.kept_text (body) values ($1) returning 
 
 const READ: &str = "select body from geekofio.kept_text where id operator(pg_catalog.=) $1";
 
-const DELETE: &str = "delete from geekofio.kept_text where id operator(pg_catalog.=) $1";
+const DELETE: &str = "select geekofio.kept_text_delete($1)";
 
 /// Keeps `body`, at most 4096 bytes of it. The pool must hold the gateway's or the steward's
-/// role.
+/// role. A role holder's text is kept only with the stop that names it.
 pub async fn keep(pool: &PgPool, body: &str) -> Result<(TextId, Fingerprint), TextError> {
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     let kept = add(&mut transaction, body).await?;
@@ -76,9 +76,9 @@ pub async fn keep(pool: &PgPool, body: &str) -> Result<(TextId, Fingerprint), Te
 
 /// [`keep`] inside the caller's transaction.
 ///
-/// The row's `by_steward` column reflects the role that inserts, and it hides the row from the
-/// gateway. A writer that runs as the table's owner or inside a definer function sets the column
-/// explicitly.
+/// The row's `by_steward` column is set where the steward or a role holder inserts, and it hides
+/// the row from the gateway. A writer that runs as the table's owner or inside a definer function
+/// sets the column explicitly.
 pub async fn keep_in(
     transaction: &mut Transaction,
     body: &str,
@@ -106,8 +106,8 @@ fn fingerprint(key: &[u8], body: &[u8]) -> Result<Fingerprint, TextError> {
     Ok(Fingerprint(mac.finalize().into_bytes().into()))
 }
 
-/// The text, or `None` if there is none that the pool's role may read: it was deleted, or the
-/// steward wrote it and the role is the gateway's.
+/// The text, or `None` if there is none that the pool's role may read: it was deleted, a person
+/// wrote it and the role is the gateway's, or the role is a role holder's.
 pub async fn read(pool: &PgPool, id: TextId) -> Result<Option<String>, TextError> {
     Ok(sqlx::query_scalar(READ)
         .bind(id.0)
@@ -119,13 +119,12 @@ pub async fn read(pool: &PgPool, id: TextId) -> Result<Option<String>, TextError
 /// steward's role.
 pub async fn delete(pool: &PgPool, id: TextId) -> Result<bool, TextError> {
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
-    let deleted = sqlx::query(DELETE)
+    let deleted = sqlx::query_scalar(DELETE)
         .bind(id.0)
-        .execute(&mut *transaction)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *transaction)
+        .await?;
     transaction.commit().await?;
-    Ok(deleted == 1)
+    Ok(deleted)
 }
 
 /// Whether `body` is the text, or `None` wherever [`read`] gives `None`.

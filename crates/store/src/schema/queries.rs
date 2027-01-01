@@ -7,7 +7,7 @@ mod look_alikes;
 use around::WAYS_AROUND;
 use look_alikes::LOOK_ALIKES;
 
-/// The owner of the migration record, unless that is one of the three roles.
+/// The owner of the migration record, unless that is one of the application's roles.
 pub(super) const MIGRATOR: &str = "
     select c.relowner
       from pg_catalog.pg_class c
@@ -16,7 +16,7 @@ pub(super) const MIGRATOR: &str = "
      where n.nspname operator(pg_catalog.=) 'geekofio_migrations'
        and c.relname operator(pg_catalog.=) '_sqlx_migrations'
        and r.rolname operator(pg_catalog.<>) all (array[
-               'geekofio_gateway', 'geekofio_steward', 'geekofio_auditor'
+               'geekofio_gateway', 'geekofio_steward', 'geekofio_auditor', 'geekofio_role_holder'
            ]::pg_catalog.name[])
 ";
 
@@ -55,11 +55,12 @@ const PREFIX: &str = "
                    '(', pg_catalog.pg_get_function_identity_arguments(p.oid), ')')
           from pg_catalog.pg_proc p
           join ours o on o.oid operator(pg_catalog.=) p.pronamespace
-    ), three (oid, name) as (
+    ), app_roles (oid, name) as (
         select r.oid, r.rolname::pg_catalog.text
           from pg_catalog.pg_roles r
          where r.rolname operator(pg_catalog.=) any (array[
-                   'geekofio_gateway', 'geekofio_steward', 'geekofio_auditor'
+                   'geekofio_gateway', 'geekofio_steward', 'geekofio_auditor',
+                   'geekofio_role_holder'
                ]::pg_catalog.name[])
     ), this (oid) as (
         select d.oid from pg_catalog.pg_database d
@@ -326,7 +327,7 @@ const GRANTS: &str = "
          where (h.owner is null or x.grantee operator(pg_catalog.<>) h.owner)
            and (not h.only_ours
                 or (x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
-                    or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee))
+                    or exists (select from app_roles t where t.oid operator(pg_catalog.=) x.grantee))
                    and (h.target operator(pg_catalog.<>) 'this database'
                         or x.privilege_type operator(pg_catalog.=) 'CREATE'))
          union all
@@ -338,7 +339,7 @@ const GRANTS: &str = "
                    coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) x
          where x.privilege_type operator(pg_catalog.=) 'CREATE'
            and (x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
-                or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee))
+                or exists (select from app_roles t where t.oid operator(pg_catalog.=) x.grantee))
     )
     select 'grant',
            pg_catalog.concat(g.privilege, ' on ', g.target, ' to ', a.name),
@@ -366,12 +367,12 @@ const DEFAULT_PRIVILEGES: &str = "
      where d.defaclnamespace operator(pg_catalog.=) 0::pg_catalog.oid
         or exists (select from ours o where o.oid operator(pg_catalog.=) d.defaclnamespace)
         or x.grantee operator(pg_catalog.=) 0::pg_catalog.oid
-        or exists (select from three t where t.oid operator(pg_catalog.=) x.grantee)
+        or exists (select from app_roles t where t.oid operator(pg_catalog.=) x.grantee)
 ";
 
 const ROLES: &str = "
     select 'role', t.name, v.property, case when v.value then 'yes' else 'no' end
-      from three t
+      from app_roles t
       join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) t.oid
      cross join lateral (values
          ('login', r.rolcanlogin),
@@ -386,22 +387,31 @@ const ROLES: &str = "
 
 const MEMBERSHIPS: &str = "
     select 'membership', pg_catalog.concat(t.name, ' in ', a.name), 'member', 'yes'
-      from three t
+      from app_roles t
       join pg_catalog.pg_auth_members m on m.member operator(pg_catalog.=) t.oid
       join named a on a.oid operator(pg_catalog.=) m.roleid
 ";
 
-// Logins are each deployment's own, so only one that joins the gateway to the steward is listed.
+// Logins are each deployment's own, so only one that joins the gateway to a role that can stop
+// is listed.
 const BOTH_SIDES: &str = "
-    select 'shared login', a.name, 'holds', 'geekofio_gateway and geekofio_steward'
+    select 'shared login', pg_catalog.concat(a.name, s.suffix), 'holds',
+           pg_catalog.concat('geekofio_gateway and ', s.name)
       from pg_catalog.pg_roles r
       join named a on a.oid operator(pg_catalog.=) r.oid
-      join three g on g.name operator(pg_catalog.=) 'geekofio_gateway'
-      join three s on s.name operator(pg_catalog.=) 'geekofio_steward'
+      join app_roles g on g.name operator(pg_catalog.=) 'geekofio_gateway'
+      join (
+               select h.oid, h.name,
+                      case when h.name operator(pg_catalog.=) 'geekofio_role_holder'
+                           then ' as a role holder' end as suffix
+                 from app_roles h
+                where h.name operator(pg_catalog.=) any (
+                          array['geekofio_steward', 'geekofio_role_holder']::pg_catalog.text[])
+           ) s on true
      where not r.rolsuper
        and r.oid operator(pg_catalog.<>) $1
-       -- One of the three in another of them is listed as a membership.
-       and not exists (select from three t where t.oid operator(pg_catalog.=) r.oid)
+       -- One application role in another of them is listed as a membership.
+       and not exists (select from app_roles t where t.oid operator(pg_catalog.=) r.oid)
        and (pg_catalog.pg_has_role(r.oid, g.oid, 'usage')
             or pg_catalog.pg_has_role(r.oid, g.oid, 'set'))
        and (pg_catalog.pg_has_role(r.oid, s.oid, 'usage')
@@ -412,7 +422,7 @@ const DATABASE_OWNER: &str = "
     select 'database', 'this database', 'owner', o.name
       from this t
       join pg_catalog.pg_database d on d.oid operator(pg_catalog.=) t.oid
-      join three o on o.oid operator(pg_catalog.=) d.datdba
+      join app_roles o on o.oid operator(pg_catalog.=) d.datdba
 ";
 
 // A replica session skips foreign keys, and a path that names `pg_catalog` late lets another
@@ -435,7 +445,7 @@ const STORED_SETTINGS: &str = "
        and s.setrole operator(pg_catalog.<>) 0::pg_catalog.oid
      where (s.setdatabase operator(pg_catalog.=) 0::pg_catalog.oid
             or exists (select from this t where t.oid operator(pg_catalog.=) s.setdatabase))
-       and (exists (select from three t where t.oid operator(pg_catalog.=) s.setrole)
+       and (exists (select from app_roles t where t.oid operator(pg_catalog.=) s.setrole)
             or p.name operator(pg_catalog.=) 'session_replication_role'
             or p.name operator(pg_catalog.=) 'search_path'
                and pg_catalog.array_position(array(
@@ -443,6 +453,13 @@ const STORED_SETTINGS: &str = "
                          from pg_catalog.unnest(pg_catalog.string_to_array(p.value, ','))
                               with ordinality u (part, place)
                         order by u.place), 'pg_catalog') operator(pg_catalog.>) 1)
+";
+
+// Where a transaction can be prepared, a stop's lock could be parked past its session.
+const PARKING: &str = "
+    select 'setting', 'max_prepared_transactions for the server', 'value', p.value
+      from (select pg_catalog.current_setting('max_prepared_transactions')) p (value)
+     where p.value operator(pg_catalog.<>) '0'
 ";
 
 const EVENT_TRIGGERS: &str = "
@@ -459,7 +476,7 @@ const EVENT_TRIGGERS: &str = "
      ) v (property, value)
 ";
 
-pub(super) const ALL: [&str; 22] = [
+pub(super) const ALL: [&str; 23] = [
     SCHEMAS,
     RELATIONS,
     COLUMNS,
@@ -480,6 +497,7 @@ pub(super) const ALL: [&str; 22] = [
     DATABASE_OWNER,
     STORED_SETTINGS,
     EVENT_TRIGGERS,
+    PARKING,
     LOOK_ALIKES,
     WAYS_AROUND,
 ];

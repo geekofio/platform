@@ -1,5 +1,5 @@
-//! The steward's stop, charter 3.6. Only a resume with a written reason ends one, and it renews
-//! no lease. Notes and reasons are kept where they can be deleted, charter 3.7.
+//! The stop, charter 3.6. Only the steward's resume with a written reason ends one, and it
+//! renews no lease. Notes and reasons are kept where they can be deleted, charter 3.7.
 
 use std::time::SystemTime;
 
@@ -12,7 +12,8 @@ use crate::{StoreError, durable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopId(pub i64);
 
-/// What the steward wrote. [`text::read`] gives it until it is deleted.
+/// What was written with a stop or a resume. [`text::read`] gives it to the steward until it is
+/// deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
     pub text: TextId,
@@ -27,6 +28,8 @@ pub struct Stop {
     pub note: Option<Written>,
     /// `None` while the system is stopped.
     pub resumed: Option<Resume>,
+    /// How many stops there had been when this was read. A resume names it.
+    pub recorded: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +43,7 @@ pub struct Resume {
 pub struct Stopped {
     pub id: StopId,
     /// Why the stop was recorded without the note it was given. With [`NoteError::Unknown`], an
-    /// earlier stop may hold it, which [`unresumed_note_before`] reads.
+    /// earlier stop may hold it, which [`in_force`] reads.
     pub note_lost: Option<NoteError>,
 }
 
@@ -83,6 +86,8 @@ pub enum ResumeError {
     NotStopped,
     #[error("the stop being resumed is not the latest one")]
     Superseded,
+    #[error("stops were recorded that the review did not count: run `status` and review them")]
+    Unseen,
     #[error("a resume needs a reason")]
     ReasonMissing,
     #[error("a reason cannot be longer than 1000 characters")]
@@ -106,7 +111,8 @@ const STOP: &str = "
 ";
 
 const RESUME: &str = "
-    insert into geekofio.steward_resume (stop_id, text_id, fingerprint) values ($1, $2, $3)
+    insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+    values ($1, $2, $3, $4)
 ";
 
 const LATEST: &str = "
@@ -118,24 +124,33 @@ const LATEST: &str = "
            (pg_catalog.extract('epoch', r.resumed_at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
            r.text_id,
-           r.fingerprint
+           r.fingerprint,
+           (select pg_catalog.count(*) from geekofio.steward_stop)
       from geekofio.steward_stop s
       left join geekofio.steward_resume r on r.stop_id operator(pg_catalog.=) s.id
      order by s.id desc
      limit 1
 ";
 
-const NOTE_BEFORE: &str = "
-    select s.id, s.text_id, s.fingerprint
+// The stops no resume covers, since a resume covers every stop up to the one it names. One
+// statement, so that the count and the list are of one moment.
+const IN_FORCE: &str = "
+    select s.id,
+           (pg_catalog.extract('epoch', s.stopped_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+           s.by_role, s.text_id, s.fingerprint, t.body,
+           (select pg_catalog.count(*) from geekofio.steward_stop)
       from geekofio.steward_stop s
-     where s.id operator(pg_catalog.=) (
-               select p.id from geekofio.steward_stop p
-                where p.id operator(pg_catalog.<) $1
-                order by p.id desc
-                limit 1)
-       and not exists (
-               select from geekofio.steward_resume r where r.stop_id operator(pg_catalog.=) s.id)
+      left join geekofio.kept_text t on t.id operator(pg_catalog.=) s.text_id
+     where s.id operator(pg_catalog.>) coalesce(
+               (select r.stop_id from geekofio.steward_resume r order by r.stop_id desc limit 1),
+               0)
+     order by s.id
 ";
+
+// Stops are only added, so a listing that timed out once would time out for good. Past a
+// connection's own limit on a statement, and inside the 60 seconds the steward's command takes.
+const LISTING: &str = "select pg_catalog.set_config('statement_timeout', '45s', true)";
 
 /// SQLSTATE `character_not_in_repertoire`, which a NUL in a text raises.
 const UNSTORABLE_CHARACTER: &str = "22021";
@@ -216,9 +231,15 @@ async fn insert_stop(
         .map(StopId)
 }
 
-/// Ends `stop`, the one the steward reviewed. The steward still has to check in. Without its
-/// reason kept, nothing is resumed.
-pub async fn resume(pool: &PgPool, stop: StopId, reason: &str) -> Result<(), ResumeError> {
+/// Ends `stop`, the latest, and every stop before it. `reviewed` is [`Stop::recorded`] as the
+/// steward saw it, and any stop since refuses the resume. The steward still has to check in.
+/// Without its reason kept, nothing is resumed.
+pub async fn resume(
+    pool: &PgPool,
+    stop: StopId,
+    reviewed: i64,
+    reason: &str,
+) -> Result<(), ResumeError> {
     let mut transaction = crate::transaction(pool)
         .await
         .map_err(|error| match error {
@@ -235,6 +256,7 @@ pub async fn resume(pool: &PgPool, stop: StopId, reason: &str) -> Result<(), Res
         })?;
     sqlx::query(RESUME)
         .bind(stop.0)
+        .bind(reviewed)
         .bind(text.0)
         .bind(fingerprint.0.to_vec())
         .execute(&mut *transaction)
@@ -256,11 +278,13 @@ pub async fn latest(pool: &PgPool) -> Result<Option<Stop>, StoreError> {
         Option<i64>,
         Option<i64>,
         Option<Vec<u8>>,
+        i64,
     );
     let row = sqlx::query_as::<_, Columns>(LATEST)
         .fetch_optional(pool)
         .await?;
-    let Some((id, stopped_at, note, note_print, resumed_at, reason, reason_print)) = row else {
+    let Some((id, stopped_at, note, note_print, resumed_at, reason, reason_print, recorded)) = row
+    else {
         return Ok(None);
     };
     let time = |micros| from_micros(micros).ok_or(StoreError::Time);
@@ -276,22 +300,62 @@ pub async fn latest(pool: &PgPool) -> Result<Option<Stop>, StoreError> {
         stopped_at: time(stopped_at)?,
         note: written(note, note_print)?,
         resumed,
+        recorded,
     }))
 }
 
-/// The note of the stop before `id`, if that one has a note and was never resumed.
-pub async fn unresumed_note_before(
-    pool: &PgPool,
-    id: StopId,
-) -> Result<Option<(StopId, Written)>, StoreError> {
-    let row = sqlx::query_as::<_, (i64, Option<i64>, Option<Vec<u8>>)>(NOTE_BEFORE)
-        .bind(id.0)
-        .fetch_optional(pool)
+/// A stop that no resume has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub id: StopId,
+    pub stopped_at: SystemTime,
+    /// The database role it was made as, or `None` for a stop from before that was recorded.
+    pub by_role: Option<String>,
+    pub note: Option<Written>,
+    /// The note's words, or `None` where they were deleted or the role may not read them.
+    pub body: Option<String>,
+}
+
+/// Every stop in force, the oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InForce {
+    pub stops: Vec<Standing>,
+    /// How many stops there had been, which a resume of these names. Zero where none is in
+    /// force.
+    pub recorded: i64,
+}
+
+/// The stops in force and their notes. The pool must hold the steward's role.
+pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
+    type Columns = (
+        i64,
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<Vec<u8>>,
+        Option<String>,
+        i64,
+    );
+    let mut transaction = durable::snapshot(pool).await?;
+    sqlx::query(LISTING).execute(&mut *transaction).await?;
+    let rows = sqlx::query_as::<_, Columns>(IN_FORCE)
+        .fetch_all(&mut *transaction)
         .await?;
-    let Some((earlier, text, fingerprint)) = row else {
-        return Ok(None);
-    };
-    Ok(written(text, fingerprint)?.map(|note| (StopId(earlier), note)))
+    transaction.rollback().await?;
+    let recorded = rows.first().map_or(0, |row| row.6);
+    let stops = rows
+        .into_iter()
+        .map(|(id, stopped_at, by_role, note, print, body, _)| {
+            Ok(Standing {
+                id: StopId(id),
+                stopped_at: from_micros(stopped_at).ok_or(StoreError::Time)?,
+                by_role,
+                note: written(note, print)?,
+                body,
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+    Ok(InForce { stops, recorded })
 }
 
 fn written(text: Option<i64>, fingerprint: Option<Vec<u8>>) -> Result<Option<Written>, StoreError> {
@@ -344,6 +408,7 @@ fn resume_refusal(error: sqlx::Error) -> ResumeError {
     match refused_by(&error).as_deref() {
         Some("steward_resume_pkey") => ResumeError::NotStopped,
         Some("steward_resume_latest_stop") => ResumeError::Superseded,
+        Some("steward_resume_all_stops_reviewed") => ResumeError::Unseen,
         Some("steward_resume_reason_given") => ResumeError::ReasonMissing,
         Some("steward_resume_reason_length") => ResumeError::ReasonTooLong,
         Some("steward_resume_reason_printable" | UNSTORABLE_CHARACTER) => {

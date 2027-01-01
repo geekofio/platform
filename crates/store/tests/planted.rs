@@ -189,13 +189,19 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
          where p.pronamespace operator(pg_catalog.=)
                    'geekofio'::pg_catalog.regnamespace::pg_catalog.oid
            and a.grantee operator(pg_catalog.<>) p.proowner
-          order by 1",
+          order by 1, 2",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    let granted = ["agent_retire_expired", "ledger_hold_return"]
-        .map(|name| (name.to_owned(), "geekofio_gateway".to_owned()));
+    let granted = [
+        ("agent_retire_expired", "geekofio_gateway"),
+        ("kept_text_delete", "geekofio_steward"),
+        ("ledger_hold_return", "geekofio_gateway"),
+        ("steward_stop_state", "geekofio_gateway"),
+        ("steward_stop_state", "geekofio_steward"),
+    ]
+    .map(|(name, role)| (name.to_owned(), role.to_owned()));
     assert_eq!(open, granted);
     let stranger = session(&pool, "set role pg_monitor").await;
     assert_eq!(
@@ -436,7 +442,7 @@ async fn use_stop(gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
     let refused = lease::check_in(steward, DAY).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(decide(&lease::read(gateway).await), common::LAPSED);
-    stop::resume(steward, id, "done").await.unwrap();
+    common::resume(steward, id, "done").await.unwrap();
     check_in(steward, DAY).await;
     assert_eq!(decide(&lease::read(gateway).await), Decision::Allow);
     let read = stop::latest(auditor).await.unwrap().unwrap();
@@ -644,4 +650,23 @@ async fn use_audit_log(gateway: &PgPool, auditor: &PgPool) {
         .await
         .unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("23514"), "{error}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let owner = session(&pool, SHADOWED).await;
+    run_every_migration(&owner).await;
+    let gateway = shadowed(&pool, "set role geekofio_gateway").await;
+    let holder = shadowed(&pool, "set role geekofio_role_holder").await;
+
+    let made = stop::stop(&holder, Some("drill")).await.unwrap();
+    assert!(made.note_lost.is_none(), "{:?}", made.note_lost);
+    assert_eq!(decide(&lease::read(&gateway).await), common::LAPSED);
+    append(&gateway).await;
+
+    assert!(
+        !called(&pool).await,
+        "a role holder's stop called a planted name"
+    );
 }

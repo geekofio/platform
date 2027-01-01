@@ -247,6 +247,7 @@ async fn current(pool: &PgPool, agent: &EntityUid) -> Result<Option<StopId>, Ref
             return Err(Refusal::LeaseNotCurrent);
         }
         LeaseState::Stopped => return Err(Refusal::Stopped(lease.stop)),
+        LeaseState::StopInFlight => return Err(Refusal::Busy),
         LeaseState::Unreadable(error) => {
             return Err(Refusal::Unavailable(error.to_string()));
         }

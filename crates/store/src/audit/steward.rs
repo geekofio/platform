@@ -1,4 +1,4 @@
-//! The entries for the steward's stops, resumes, end of the pilot, adoptions of a charter
+//! The entries for the stops, the steward's resumes, end of the pilot, adoptions of a charter
 //! version and retirements of kinds, and for every retirement of an agent, whoever made it.
 //! The steward cannot write the log, so they go in ahead of the gateway's next entry.
 
@@ -24,7 +24,8 @@ const UNLOGGED: &str = r#"
            (pg_catalog.extract('epoch', act.at)
                operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8 as at_micros,
            act.fingerprint, act.charter_version, act.charter_commit, act.policies_sha256,
-           act.sound, act.retired_kind, act.retired_agent, act.retired_reason
+           act.sound, act.retired_kind, act.retired_agent, act.retired_reason, act.by_role,
+           act.stops_reviewed
       from (
           select 'stop'::pg_catalog.text as kind, s.id as stop_id,
                  null::pg_catalog.int8 as adoption_id, s.stopped_at as at, s.fingerprint,
@@ -34,7 +35,8 @@ const UNLOGGED: &str = r#"
                  null::pg_catalog.text as retired_kind,
                  null::pg_catalog.int8 as agent_id,
                  null::pg_catalog.text as retired_agent,
-                 null::pg_catalog.text as retired_reason
+                 null::pg_catalog.text as retired_reason, s.by_role,
+                 null::pg_catalog.int8 as stops_reviewed
             from geekofio.steward_stop s
            where not exists (
                      select from geekofio.audit_entry e
@@ -44,7 +46,7 @@ const UNLOGGED: &str = r#"
                              s.id::pg_catalog.text operator(pg_catalog.||) '"'))
            union all
           select 'resume'::pg_catalog.text, r.stop_id, null, r.resumed_at, r.fingerprint,
-                 null, null, null, true, null, null, null, null
+                 null, null, null, true, null, null, null, null, null, r.stops_reviewed
             from geekofio.steward_resume r
            where not exists (
                      select from geekofio.audit_entry e
@@ -57,7 +59,7 @@ const UNLOGGED: &str = r#"
                  null::pg_catalog.bytea, null, null, null,
                  p.legal_entity_exists and p.insured and p.may_lawfully_employ
                      and p.results_published,
-                 null, null, null, null
+                 null, null, null, null, null, null
             from geekofio.pilot_end p
            where not exists (
                      select from geekofio.audit_entry e
@@ -67,7 +69,7 @@ const UNLOGGED: &str = r#"
            union all
           select 'adoption'::pg_catalog.text, null, c.id, c.recorded_at, null,
                  c.charter_version, c.charter_commit, c.policies_sha256, true, null,
-                 null, null, null
+                 null, null, null, null, null
             from geekofio.charter_in_force c
            where not exists (
                      select from geekofio.audit_entry e
@@ -80,7 +82,7 @@ const UNLOGGED: &str = r#"
                         and pg_catalog.cardinality(e.chain) operator(pg_catalog.=) 0)
            union all
           select 'retirement'::pg_catalog.text, null, null, t.retired_at, null,
-                 null, null, null, true, k.name, null, null, null
+                 null, null, null, true, k.name, null, null, null, null, null
             from geekofio.agent_kind_retirement t
             join geekofio.agent_kind k on k.id operator(pg_catalog.=) t.kind_id
            where not exists (
@@ -94,7 +96,7 @@ const UNLOGGED: &str = r#"
            union all
           -- A left join, so that a retirement whose agent cannot be read fails the append.
           select 'agentRetirement'::pg_catalog.text, null, null, t.retired_at, null,
-                 null, null, null, true, null, t.agent_id, a.uid, t.reason
+                 null, null, null, true, null, t.agent_id, a.uid, t.reason, null, null
             from geekofio.agent_retirement t
             left join geekofio.agent a on a.id operator(pg_catalog.=) t.agent_id
            where not exists (
@@ -123,6 +125,8 @@ pub(super) struct Act {
     retired_kind: Option<String>,
     retired_agent: Option<String>,
     retired_reason: Option<String>,
+    by_role: Option<String>,
+    stops_reviewed: Option<i64>,
 }
 
 pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>, StoreError> {
@@ -132,8 +136,8 @@ pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>,
 }
 
 impl Act {
-    /// The entry that records this act: no agent's chain, `allow`, and the fingerprint of the
-    /// steward's words, never the words.
+    /// The entry that records this act: no agent's chain, `allow`, and the fingerprint of any
+    /// words written with it, never the words.
     pub(super) fn entry(
         mut self,
         previous: Option<&Entry>,
@@ -147,12 +151,12 @@ impl Act {
             "stop" => (
                 r#"Geekofio::Action::"stopSystem""#,
                 self.stop()?,
-                self.timed("noteFingerprint")?,
+                self.stopped()?,
             ),
             "resume" => (
                 r#"Geekofio::Action::"resumeSystem""#,
                 self.stop()?,
-                self.timed("reasonFingerprint")?,
+                self.resumed()?,
             ),
             "pilotEnd" => {
                 // The reader rejects a time it cannot hold.
@@ -230,6 +234,26 @@ impl Act {
             lease_expires_at: now,
         };
         Ok(Entry::record(previous, now, &request, &Decision::Allow)?)
+    }
+
+    /// A stop's record also says which role made it, where the stop says.
+    fn stopped(&mut self) -> Result<Vec<(String, RestrictedExpression)>, StoreError> {
+        let mut record = self.timed("noteFingerprint")?;
+        if let Some(role) = self.by_role.take() {
+            let role = RestrictedExpression::new_string(role);
+            record.push(("byRole".to_owned(), role));
+        }
+        Ok(record)
+    }
+
+    /// A resume's record also says how many stops its review counted.
+    fn resumed(&self) -> Result<Vec<(String, RestrictedExpression)>, StoreError> {
+        let mut record = self.timed("reasonFingerprint")?;
+        if let Some(reviewed) = self.stops_reviewed {
+            let reviewed = RestrictedExpression::new_long(reviewed);
+            record.push(("stopsReviewed".to_owned(), reviewed));
+        }
+        Ok(record)
     }
 
     fn stop(&self) -> Result<String, StoreError> {

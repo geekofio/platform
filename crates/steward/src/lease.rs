@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use geekofio_store::lease::{self, LeaseReading, LeaseState};
 use sqlx::PgPool;
 
-use crate::failure::{Failure, confirmed, stopped, unsure};
+use crate::failure::{Failure, busy, confirmed, stopped, unsure};
 use crate::report::Report;
 use crate::text::{say, span, utc};
 
@@ -13,6 +13,9 @@ use crate::text::{say, span, utc};
 pub(crate) fn describe(reading: &LeaseReading) -> Result<(String, bool), Failure> {
     match reading.state() {
         LeaseState::Stopped => return Ok(("stopped by the steward".to_owned(), false)),
+        LeaseState::StopInFlight => {
+            return Ok(("stopped: a stop is not committed".to_owned(), false));
+        }
         LeaseState::NeverCheckedIn => {
             return Ok(("lapsed: there has never been a check-in".to_owned(), false));
         }
@@ -69,6 +72,10 @@ pub(crate) async fn check_in(
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let before = lease::read(pool).await;
+    // Nothing can be judged on it, and the write would wait for the same stop.
+    if matches!(before.state(), LeaseState::StopInFlight) {
+        return Err(busy());
+    }
     let (now, current) = describe(&before)?;
     say!(out, "lease: {now}");
     if matches!(before.state(), LeaseState::Stopped) {

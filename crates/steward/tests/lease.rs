@@ -81,7 +81,13 @@ async fn a_lapsed_lease_is_not_resumed_by_a_routine_check_in(pool: PgPool) {
         assert!(!output.out.contains("sending"), "{output:?}");
     }
     assert_eq!(rows(&pool).await, before);
-    done(&pool, &["resume", "1", "--reason", "reviewed", "--yes"]).await;
+    done(
+        &pool,
+        &[
+            "resume", "1", "--seen", "1", "--reason", "reviewed", "--yes",
+        ],
+    )
+    .await;
     refused(&pool, &routine, "add --resume").await;
     let out = done(&pool, &resume).await;
     assert!(out.find("RESUMES").unwrap() < out.find("sending").unwrap());
@@ -111,7 +117,7 @@ async fn stop_records_a_stop_that_holds_until_it_is_resumed(pool: PgPool) {
     assert!(out.contains("| again\n"), "{out}");
     let out = done(&pool, &["status"]).await;
     assert!(
-        out.starts_with("lease: stopped by the steward\nstop 2: in force since 2"),
+        out.starts_with("lease: stopped by the steward\nstop 1: in force since 2"),
         "{out}"
     );
 }
@@ -120,19 +126,27 @@ async fn stop_records_a_stop_that_holds_until_it_is_resumed(pool: PgPool) {
 async fn resume_ends_the_stop_that_was_reviewed_and_no_other(pool: PgPool) {
     migrate(&pool).await;
     check_in(&pool, DAY).await;
-    let reason = ["resume", "1", "--reason", "the log was read", "--yes"];
+    let reason = [
+        "resume",
+        "1",
+        "--seen",
+        "1",
+        "--reason",
+        "the log was read",
+        "--yes",
+    ];
     refused(&pool, &reason, "the system is not stopped").await;
     done(&pool, &["stop", "--yes"]).await;
 
     let before = rows(&pool).await;
-    let output = refused(&pool, &reason[..4], "add --yes").await;
+    let output = refused(&pool, &reason[..6], "add --yes").await;
     assert!(output.out.contains("stop 1: in force"), "{output:?}");
-    let other = ["resume", "2", "--reason", "x", "--yes"];
+    let other = ["resume", "2", "--seen", "2", "--reason", "x", "--yes"];
     refused(&pool, &other, "the stop in force is 1, not 2").await;
-    let blank = ["resume", "1", "--reason", " ", "--yes"];
+    let blank = ["resume", "1", "--seen", "1", "--reason", " ", "--yes"];
     refused(&pool, &blank, "a resume needs a reason").await;
     assert_eq!(rows(&pool).await, before);
-    let output = tool(&pool, &["resume", "1", "--yes"]).await;
+    let output = tool(&pool, &["resume", "1", "--seen", "1", "--yes"]).await;
     assert_eq!(output.code, geekofio_steward::USAGE, "{output:?}");
 
     let out = done(&pool, &reason).await;
@@ -151,7 +165,11 @@ async fn a_resume_that_cannot_be_read_back_is_still_made(pool: PgPool) {
     migrate(&pool).await;
     done(&pool, &["stop", "--yes"]).await;
     blind_after(&pool, "steward_resume", "steward_check_in").await;
-    let output = tool(&pool, &["resume", "1", "--reason", "x", "--yes"]).await;
+    let output = tool(
+        &pool,
+        &["resume", "1", "--seen", "1", "--reason", "x", "--yes"],
+    )
+    .await;
     assert_written_unconfirmed(&output);
     assert!(output.out.ends_with("done.\n"), "{output:?}");
 }
@@ -162,7 +180,7 @@ async fn what_was_written_about_a_stop_is_escaped(pool: PgPool) {
     done(&pool, &["stop", "--note", "caf\u{e9} \\ bar", "--yes"]).await;
     let out = done(&pool, &["status"]).await;
     assert!(out.contains(r"| caf\u{e9} \\ bar"), "{out}");
-    let line = ["resume", "1", "--reason", "\u{3a9}", "--yes"];
+    let line = ["resume", "1", "--seen", "1", "--reason", "\u{3a9}", "--yes"];
     done(&pool, &line).await;
     let out = done(&pool, &["status"]).await;
     assert!(out.contains(r"| \u{3a9}"), "{out}");
@@ -179,8 +197,8 @@ async fn stop_says_so_when_it_did_not_stop(pool: PgPool) {
            $$ declare kept bigint;
            begin
                insert into geekofio.kept_text (body) values ('x') returning id into kept;
-               insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
-                   values (new.id, kept, decode(repeat('00', 32), 'hex'));
+               insert into geekofio.steward_resume (stop_id, stops_reviewed, text_id, fingerprint)
+                   values (new.id, (select pg_catalog.count(*) from geekofio.steward_stop), kept, decode(repeat('00', 32), 'hex'));
                return null;
            end $$;
          create trigger undo after insert on geekofio.steward_stop
@@ -317,7 +335,7 @@ fn assert_not_stopped(output: &Output, why: &str) {
 async fn a_stop_the_server_turns_down_did_not_stop(pool: PgPool) {
     migrate(&pool).await;
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("lock table geekofio.steward_gate in exclusive mode")
+    sqlx::query("lock table geekofio.steward_stopping in exclusive mode")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -373,4 +391,93 @@ async fn a_stop_that_writes_nothing_says_it_did_not_stop(pool: PgPool) {
     }
     let help = program(args(&["stop", "--help"]), None).await;
     assert!(!help.out.contains("DID NOT STOP"), "{help:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
+    migrate(&pool).await;
+    done(&pool, &["stop", "--note", "the first reason", "--yes"]).await;
+    let out = done(&pool, &["status"]).await;
+    let next = "stops recorded: 1. After reviewing them: resume 1 --seen 1\n";
+    assert!(out.contains(next), "{out}");
+    done(&pool, &["stop", "--yes"]).await;
+
+    let stale = ["resume", "2", "--seen", "1", "--reason", "x", "--yes"];
+    refused(&pool, &stale, "run `status` and review them").await;
+
+    // A stop that is rolled back takes a number, so the count is not the latest stop's.
+    run(
+        &pool,
+        "begin; insert into geekofio.steward_stop default values; rollback",
+    )
+    .await;
+
+    // A resume ends them all, so each of them is shown, however many there are.
+    let as_holder = session(&pool, "set role geekofio_role_holder").await;
+    for _ in 0..23 {
+        run(
+            &as_holder,
+            "insert into geekofio.steward_stop default values",
+        )
+        .await;
+    }
+    let out = done(&pool, &["status"]).await;
+    let heads: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_once(": in force since ").map(|part| part.0))
+        .collect();
+    let numbers = (1..=2).chain(4..=26);
+    let every: Vec<String> = numbers.map(|id| format!("stop {id}")).collect();
+    assert_eq!(heads, every, "{out}");
+    assert!(
+        out.contains("UTC, by the steward\n  note      | the first reason\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("UTC, by a role holder\n  note      none\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("  note      none\n").count(), 24, "{out}");
+    assert!(out.contains("stops recorded: 25."), "{out}");
+    assert!(out.contains("resume 26 --seen 25\n"), "{out}");
+
+    run(&pool, "delete from geekofio.kept_text").await;
+    let out = done(&pool, &["status"]).await;
+    assert!(
+        out.contains("  note      [the text has been deleted]\n"),
+        "{out}"
+    );
+
+    done(
+        &pool,
+        &["resume", "26", "--seen", "25", "--reason", "x", "--yes"],
+    )
+    .await;
+    let out = done(&pool, &["status"]).await;
+    assert!(!out.contains("in force since"), "{out}");
+    assert!(!out.contains("--seen"), "{out}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_by_neither_role_says_so_and_one_with_no_role_says_nothing(pool: PgPool) {
+    migrate(&pool).await;
+    // The tables' owner is a superuser here, and is neither.
+    run(&pool, "insert into geekofio.steward_stop default values").await;
+    run(
+        &pool,
+        "alter table geekofio.steward_stop disable trigger steward_stop_by_role;
+         insert into geekofio.steward_stop default values;
+         alter table geekofio.steward_stop enable always trigger steward_stop_by_role",
+    )
+    .await;
+
+    let out = done(&pool, &["status"]).await;
+
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains(": in force since "))
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].ends_with(" UTC, by another writer"), "{out}");
+    assert!(lines[1].ends_with(" UTC"), "{out}");
 }

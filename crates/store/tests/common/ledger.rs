@@ -196,8 +196,10 @@ pub async fn pool_of(pool: &PgPool, setup: &'static str, connections: u32) -> Pg
 pub async fn until_blocked(pool: &PgPool) {
     for _ in 0..1000 {
         let waiting: bool = sqlx::query_scalar(
+            // A wait for a stop in flight polls, and sleeps between looks.
             "select exists (select from pg_stat_activity
-              where datname = current_database() and wait_event_type = 'Lock')",
+              where datname = current_database()
+                and (wait_event_type = 'Lock' or wait_event = 'PgSleep'))",
         )
         .fetch_one(pool)
         .await

@@ -211,6 +211,10 @@ pub(crate) fn lapsed(lease: &LeaseReading) -> DenyReason {
             DenyReason::LeaseLapsed
         }
         LeaseState::Stopped => DenyReason::Stopped,
+        // As for a stop that lands mid-call.
+        LeaseState::StopInFlight => DenyReason::Overtaken {
+            message: StoreError::StopInFlight.to_string(),
+        },
         LeaseState::Unreadable(error) => {
             let message = error.to_string();
             DenyReason::LeaseUnreadable { message }

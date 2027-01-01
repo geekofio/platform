@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -29,6 +31,10 @@ pub(crate) struct Role {
 pub(crate) const STEWARD: Role = Role {
     name: "geekofio_steward",
     assume: "set role geekofio_steward",
+};
+pub(crate) const ROLE_HOLDER: Role = Role {
+    name: "geekofio_role_holder",
+    assume: "set role geekofio_role_holder",
 };
 pub(crate) const AUDITOR: Role = Role {
     name: "geekofio_auditor",
@@ -70,15 +76,17 @@ fn private(path: &Path) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// A pool of at most `connections`, on each of which `current_user` is `role`. Its `assume`
-/// runs on each ahead of the check.
+/// A pool of at most `connections`, on each of which `current_user` is `role`, or `fallback`
+/// where the login cannot become `role`, and whether it is the latter. The `assume` runs on each
+/// ahead of the check.
 pub(crate) async fn open(
     url: &str,
     roots: Option<&Path>,
     setup: Setup,
     connections: u32,
     role: Role,
-) -> Result<PgPool, Failure> {
+    fallback: Option<Role>,
+) -> Result<(PgPool, bool), Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
     let options = options.options([
@@ -94,14 +102,19 @@ pub(crate) async fn open(
     ]);
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let (refused, mut refusals) = mpsc::unbounded_channel();
+    let fell_back = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&fell_back);
     let pool = PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(setup.connect_timeout)
         .test_before_acquire(false)
         .after_connect(move |connection, _| {
             let refused = refused.clone();
+            let seen = Arc::clone(&seen);
             Box::pin(async move {
-                adopt(connection, role).await.map_err(|failure| {
+                let adopted = adopt(connection, role, fallback).await;
+                let adopted = adopted.map(|other| seen.store(other, Ordering::Relaxed));
+                adopted.map_err(|failure| {
                     // Only the first reason is read.
                     let _ = refused.send(failure);
                     sqlx::Error::Protocol("not the role".to_owned())
@@ -116,7 +129,7 @@ pub(crate) async fn open(
         first = pool.acquire() => first,
     };
     match first {
-        Ok(_) => Ok(pool),
+        Ok(_) => Ok((pool, fell_back.load(Ordering::Relaxed))),
         Err(sqlx::Error::PoolTimedOut) => Err(unreachable_because(&why_not(&options).await)),
         Err(error) => Err(unreachable_because(&error)),
     }
@@ -151,9 +164,36 @@ fn role_refused(error: &sqlx::Error) -> bool {
     matches!(code.as_deref(), Some("42501" | "22023"))
 }
 
-async fn adopt(connection: &mut PgConnection, role: Role) -> Result<(), Failure> {
-    let Role { name, assume } = role;
-    let refused = |error: sqlx::Error| {
+/// Runs `assume` and says who the session then is.
+async fn assumed(
+    connection: &mut PgConnection,
+    assume: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    // One message, so that the role and the check of it take one round trip.
+    let both = format!("{assume}; select current_user::pg_catalog.text");
+    let rows = sqlx::raw_sql(AssertSqlSafe(both))
+        .fetch_all(connection)
+        .await?;
+    rows.last().map(|row| row.try_get(0)).transpose()
+}
+
+async fn adopt(
+    connection: &mut PgConnection,
+    role: Role,
+    fallback: Option<Role>,
+) -> Result<bool, Failure> {
+    let mut name = role.name.to_owned();
+    let mut wanted = role.name;
+    let mut current = assumed(connection, role.assume).await;
+    if let (Err(error), Some(other)) = (&current, fallback)
+        && role_refused(error)
+    {
+        name = format!("{name} or {}", other.name);
+        wanted = other.name;
+        current = assumed(connection, other.assume).await;
+    }
+    let fell_back = wanted != role.name;
+    let current = current.map_err(|error| {
         if role_refused(&error) {
             Failure::Database(format!(
                 "this login cannot become {name}: grant it that role, or check the database is \
@@ -162,23 +202,12 @@ async fn adopt(connection: &mut PgConnection, role: Role) -> Result<(), Failure>
         } else {
             unreachable_because(&error)
         }
-    };
-    // One message, so that the role and the check of it take one round trip.
-    let both = format!("{assume}; select current_user::pg_catalog.text");
-    let rows = sqlx::raw_sql(AssertSqlSafe(both))
-        .fetch_all(connection)
-        .await
-        .map_err(refused)?;
-    let current: Option<String> = rows
-        .last()
-        .map(|row| row.try_get(0))
-        .transpose()
-        .map_err(refused)?;
-    if current.as_deref() == Some(name) {
-        Ok(())
+    })?;
+    if current.as_deref() == Some(wanted) {
+        Ok(fell_back)
     } else {
         Err(Failure::Database(format!(
-            "the session is not {name}, so nothing is done"
+            "the session is not {wanted}, so nothing is done"
         )))
     }
 }

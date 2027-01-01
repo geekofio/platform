@@ -27,7 +27,7 @@ async fn halt_and_resume(world: &World) {
 
 async fn resume(world: &World) {
     let stopped = stop::latest(&world.steward).await.unwrap().unwrap();
-    stop::resume(&world.steward, stopped.id, "drill over")
+    stop::resume(&world.steward, stopped.id, stopped.recorded, "drill over")
         .await
         .unwrap();
 }
