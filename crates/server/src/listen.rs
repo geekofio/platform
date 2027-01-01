@@ -19,16 +19,14 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::{Server, StartError, handle};
 
-/// Past a request's own limit, so that its answer can still be sent.
-const SEND_WAIT: Duration = Duration::from_secs(5);
-
 /// The certificate chain and key in two PEM files.
 pub fn tls(certificate: &Path, key: &Path) -> Result<Arc<ServerConfig>, StartError> {
     let unread = |what: &str| StartError::Refused(format!("cannot read the TLS {what}"));
     let chain = CertificateDer::pem_file_iter(certificate)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|_| unread("certificate"))?;
-    let key = PrivateKeyDer::from_pem_file(key).map_err(|_| unread("key"))?;
+    let key = geekofio_connect::private("--tls-key", key)?;
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(|_| unread("key"))?;
     // Named, since two providers are built into this program's dependencies.
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
@@ -83,18 +81,18 @@ async fn refused_accept(server: &Server, error: &io::Error) {
 
 async fn connection(server: Arc<Server>, stream: TcpStream, tls: Option<TlsAcceptor>) {
     match tls {
-        None => http(server, stream).await,
+        None => serve_connection(server, stream).await,
         Some(tls) => {
             let within = server.limits.handshake;
             if let Ok(Ok(stream)) = tokio::time::timeout(within, tls.accept(stream)).await {
-                http(server, stream).await;
+                serve_connection(server, stream).await;
             }
         }
     }
 }
 
 /// One request, and the connection closes, so that none is held past its request.
-async fn http(server: Arc<Server>, stream: impl AsyncRead + AsyncWrite + Unpin) {
+pub async fn serve_connection(server: Arc<Server>, stream: impl AsyncRead + AsyncWrite + Unpin) {
     let limits = server.limits;
     let service = service_fn(move |request| {
         let answer = handle::respond(Arc::clone(&server), request);
@@ -107,7 +105,7 @@ async fn http(server: Arc<Server>, stream: impl AsyncRead + AsyncWrite + Unpin) 
         .max_buf_size(limits.header_bytes)
         .serve_connection(TokioIo::new(stream), service);
     // The header wait comes ahead of the request's own limit.
-    let whole = limits.header + limits.request + SEND_WAIT;
+    let whole = limits.header + limits.request + limits.send;
     // A caller that goes away or breaks the protocol is not this server's fault.
     let _ = tokio::time::timeout(whole, connection).await;
 }

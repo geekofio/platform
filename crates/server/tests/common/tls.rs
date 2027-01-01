@@ -22,6 +22,8 @@ impl Certificate {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("cert.pem"), made.cert.pem()).unwrap();
         std::fs::write(directory.join("key.pem"), made.signing_key.serialize_pem()).unwrap();
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(directory.join("key.pem"), private).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(made.cert.der().clone()).unwrap();
         let provider = Arc::new(crypto::aws_lc_rs::default_provider());

@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod interface;
+pub mod proxy;
 pub mod tls;
 
 use std::net::SocketAddr;
@@ -150,7 +151,12 @@ impl Store {
     }
 
     pub async fn agents(&self) -> Server {
-        start::agents(&self.gateway_login.url, None).await.unwrap()
+        self.agents_server(None).await
+    }
+
+    pub async fn agents_server(&self, people: Option<People>) -> Server {
+        let gateway = &self.gateway_login.url;
+        start::agents(gateway, None, people).await.unwrap()
     }
 
     pub async fn people_server(&self, people: Option<People>) -> Server {
@@ -341,4 +347,12 @@ pub async fn send(
     let stream = TcpStream::connect(address).await.unwrap();
     let bytes = request(method, path, token, &[], body);
     exchange(stream, &bytes).await.expect("no answer")
+}
+
+/// Every byte the server sends before it closes.
+pub async fn everything(mut stream: impl AsyncRead + Unpin) -> String {
+    let mut bytes = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut bytes));
+    let _ = read.await.expect("the server did not close the connection");
+    String::from_utf8_lossy(&bytes).into_owned()
 }

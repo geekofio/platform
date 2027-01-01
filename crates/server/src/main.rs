@@ -45,6 +45,11 @@ struct Listen {
     /// GEEKOFIO_GATEWAY_DATABASE_URL.
     #[arg(long)]
     gateway_url_file: Option<PathBuf>,
+    /// A test instance's tokens, as a mode 0600 file of two lines, each a name of
+    /// GEEKOFIO_LEASE_HOLDER_TOKEN_SHA256 or GEEKOFIO_ROLE_HOLDER_TOKEN_SHA256, `=` and the
+    /// token's SHA-256 in hex. The two variables serve as well.
+    #[arg(long)]
+    token_digest_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -62,11 +67,6 @@ enum Command {
         /// GEEKOFIO_ROLE_HOLDER_DATABASE_URL.
         #[arg(long)]
         role_holder_url_file: Option<PathBuf>,
-        /// A test instance's tokens, as a mode 0600 file of two lines, each a name of
-        /// GEEKOFIO_LEASE_HOLDER_TOKEN_SHA256 or GEEKOFIO_ROLE_HOLDER_TOKEN_SHA256, `=` and
-        /// the token's SHA-256 in hex. The two variables serve as well.
-        #[arg(long)]
-        token_digest_file: Option<PathBuf>,
     },
     /// Create a new store.
     Migrate {
@@ -152,18 +152,18 @@ async fn serve(server: geekofio_server::Server, listen: &Listen) -> Result<(), S
 async fn run(command: Command) -> Result<(), StartError> {
     match command {
         Command::Agents { listen } => {
+            let people = digests(listen.token_digest_file.as_deref())?;
             let file = listen.gateway_url_file.as_deref();
             let gateway = url("--gateway-url-file", file, GATEWAY_URL)?;
             let roots = listen.root_certificates.as_deref();
-            let server = start::agents(&gateway, roots).await?;
+            let server = start::agents(&gateway, roots, people).await?;
             serve(server, &listen).await
         }
         Command::People {
             listen,
             role_holder_url_file,
-            token_digest_file,
         } => {
-            let people = digests(token_digest_file.as_deref())?;
+            let people = digests(listen.token_digest_file.as_deref())?;
             let file = role_holder_url_file.as_deref();
             let holder = url("--role-holder-url-file", file, HOLDER_URL)?;
             let file = listen.gateway_url_file.as_deref();

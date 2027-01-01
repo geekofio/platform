@@ -14,6 +14,8 @@ pub(crate) struct Refusal {
     pub(crate) reason: Reason,
     /// For the server's own log, and never sent.
     pub(crate) cause: Option<String>,
+    /// Sent in place of what the reason says by itself.
+    pub(crate) detail: Option<&'static str>,
 }
 
 impl From<Reason> for Refusal {
@@ -21,6 +23,7 @@ impl From<Reason> for Refusal {
         Self {
             reason,
             cause: None,
+            detail: None,
         }
     }
 }
@@ -30,6 +33,7 @@ impl Refusal {
         Self {
             reason: Reason::Unavailable,
             cause: Some(cause.into()),
+            detail: None,
         }
     }
 }
@@ -75,9 +79,11 @@ pub(crate) fn json_response(status: u16, body: &Value) -> Response<Full<Bytes>> 
     response
 }
 
-pub(crate) fn refused(reason: Reason) -> Response<Full<Bytes>> {
+pub(crate) fn refused(refusal: &Refusal) -> Response<Full<Bytes>> {
+    let reason = refusal.reason;
+    let detail = refusal.detail.unwrap_or_else(|| detail(reason));
     json_response(
         reason.status(),
-        &json!({"outcome": "refused", "reason": reason.name(), "detail": detail(reason)}),
+        &json!({"outcome": "refused", "reason": reason.name(), "detail": detail}),
     )
 }

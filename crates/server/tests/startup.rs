@@ -23,16 +23,18 @@ async fn a_test_instances_people_are_refused_on_a_store_without_the_mark(pool: P
     let (holder, gateway) = (&store.holder_login.url, &store.gateway_login.url);
     let refused = why(start::people(holder, gateway, None, Some(people())).await);
     assert!(refused.contains("not a test store"), "{refused}");
+    let refused = why(start::agents(gateway, None, Some(people())).await);
+    assert!(refused.contains("not a test store"), "{refused}");
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_database_that_is_not_migrated_serves_nothing(pool: PgPool) {
     let login = Login::new(&pool, &[]).await;
-    assert!(start::agents(&login.url, None).await.is_err());
+    assert!(start::agents(&login.url, None, None).await.is_err());
     geekofio_store::migrate(&pool).await.unwrap();
     let login = Login::new(&pool, &["geekofio_gateway"]).await;
     pool_run(&pool, "drop table geekofio.test_instance").await;
-    let refused = why(start::agents(&login.url, None).await);
+    let refused = why(start::agents(&login.url, None, None).await);
     assert!(refused.contains("is the database migrated?"), "{refused}");
 }
 
@@ -52,7 +54,7 @@ async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
     for other in ["geekofio_role_holder", "geekofio_steward"] {
         let login = Login::new(&pool, &["geekofio_gateway", other]).await;
         let expected = format!("the login for geekofio_gateway can also become {other}");
-        let refused = why(start::agents(&login.url, None).await);
+        let refused = why(start::agents(&login.url, None, None).await);
         assert!(refused.contains(&expected), "{refused}");
         let refused = why(start::people(holder, &login.url, None, None).await);
         assert!(refused.contains(&expected), "{refused}");
@@ -73,7 +75,7 @@ async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let refused = why(start::agents(&login.url, None).await);
+    let refused = why(start::agents(&login.url, None, None).await);
     assert!(
         refused.contains("can also become geekofio_steward"),
         "{refused}"
@@ -82,11 +84,11 @@ async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
     let owner = std::env::var("DATABASE_URL").unwrap();
     let (server, _) = owner.rsplit_once('/').unwrap();
     let database = pool.connect_options().get_database().unwrap().to_owned();
-    let refused = why(start::agents(&format!("{server}/{database}"), None).await);
+    let refused = why(start::agents(&format!("{server}/{database}"), None, None).await);
     assert!(refused.contains("can also become"), "{refused}");
     // A login with no role at all.
     let login = Login::new(&pool, &[]).await;
-    let refused = why(start::agents(&login.url, None).await);
+    let refused = why(start::agents(&login.url, None, None).await);
     assert!(refused.contains("cannot become"), "{refused}");
     assert_eq!(roles.len(), 3);
 }
@@ -182,15 +184,30 @@ fn the_binary_repeats_no_argument_and_no_setting() {
     let one = hex("one");
     let two = hex("two");
     let people = ["people", "--listen", "127.0.0.1:0"];
-    for (variables, expected) in [
-        (vec![(lease, one.as_str()), (role, &one)], "are equal"),
-        (vec![(lease, one.as_str())], "both token digests or neither"),
-        (vec![(lease, "hunter2"), (role, &two)], "64 hex digits"),
-        (vec![], "set GEEKOFIO_ROLE_HOLDER_DATABASE_URL"),
+    let agents = ["agents", "--listen", "127.0.0.1:0"];
+    for (variables, expected, needs) in [
+        (vec![(lease, one.as_str()), (role, &one)], "are equal", None),
+        (
+            vec![(lease, one.as_str())],
+            "both token digests or neither",
+            None,
+        ),
+        (
+            vec![(lease, "hunter2"), (role, &two)],
+            "64 hex digits",
+            None,
+        ),
+        (vec![], "set ", Some(())),
     ] {
-        let told = said(&binary(&people, &variables));
-        assert!(told.contains(expected), "{told}");
-        assert!(!told.contains("hunter2") && !told.contains(&one), "{told}");
+        for (arguments, missing) in [
+            (&people, "GEEKOFIO_ROLE_HOLDER_DATABASE_URL"),
+            (&agents, "GEEKOFIO_GATEWAY_DATABASE_URL"),
+        ] {
+            let told = said(&binary(arguments, &variables));
+            assert!(told.contains(expected), "{told}");
+            assert!(needs.is_none() || told.contains(missing), "{told}");
+            assert!(!told.contains("hunter2") && !told.contains(&one), "{told}");
+        }
     }
     let told = said(&binary(&["migrate"], &[]));
     assert!(told.contains("see --help"), "{told}");
@@ -235,4 +252,36 @@ fn the_digest_file_is_private_and_read_by_name() {
         assert!(told(&unreadable, 0o600, &[]).contains("cannot be read"));
     }
     std::fs::remove_file(&path).unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn two_logins_that_reach_two_databases_are_refused(pool: PgPool) {
+    let store = Store::new(&pool, true).await;
+    let other = format!("server_other_{}", std::process::id());
+    let create = format!("create database {other}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(create))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let options = (*pool.connect_options()).clone().database(&other);
+    let second = PgPool::connect_with(options).await.unwrap();
+    geekofio_store::migrate(&second).await.unwrap();
+    second.close().await;
+    let (server, _) = store.holder_login.url.rsplit_once('/').unwrap();
+    let elsewhere = format!("{server}/{other}");
+    let gateway = &store.gateway_login.url;
+
+    let started = start::people(&elsewhere, gateway, None, Some(people())).await;
+    let refused = started.map(drop).map_err(|error| error.to_string());
+
+    // Dropped before the assertion, so that a failure leaves no database behind.
+    let drop_it = format!("drop database {other} with (force)");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(drop_it))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        refused,
+        Err("the two logins do not reach the same database".to_owned())
+    );
 }

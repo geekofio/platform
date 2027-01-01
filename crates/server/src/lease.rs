@@ -1,4 +1,4 @@
-//! The `Lease` an answer carries.
+//! The `Lease` a stop is answered with.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,8 +26,9 @@ fn rfc3339(time: SystemTime) -> Result<String, Refusal> {
     time.format(&Rfc3339).map_err(|_| unreadable())
 }
 
-/// The lease, read as the gateway's role. The stop's note and the resume's reason are left out.
-pub(crate) async fn read(gateway: &PgPool) -> Result<Value, Refusal> {
+/// The lease, read as the gateway's role, if it shows the system stopped since the stop
+/// `written`. The stop's note and the resume's reason are left out.
+pub(crate) async fn after_stop(gateway: &PgPool, written: i64) -> Result<Value, Refusal> {
     let reading = lease::read(gateway).await;
     let state = match reading.state() {
         LeaseState::Current => "current",
@@ -40,17 +41,19 @@ pub(crate) async fn read(gateway: &PgPool) -> Result<Value, Refusal> {
     };
     let expires_at = lease::expiry(gateway).await.map_err(store)?;
     let expires_at = expires_at.map(rfc3339).transpose()?;
-    let stop = match stop::latest(gateway).await.map_err(store)? {
-        Some(stop) => {
-            let resumed_at = stop.resumed.map(|resume| rfc3339(resume.resumed_at));
-            json!({
-                "id": stop.id.0.to_string(),
-                "stoppedAt": rfc3339(stop.stopped_at)?,
-                "resumedAt": resumed_at.transpose()?,
-            })
-        }
-        None => Value::Null,
+    let latest = stop::latest(gateway).await.map_err(store)?;
+    let latest = latest.filter(|stop| state == "stopped" && stop.id.0 >= written);
+    let Some(latest) = latest else {
+        return Err(Refusal::unavailable(
+            "the lease read back does not show the stop",
+        ));
     };
+    let resumed_at = latest.resumed.map(|resume| rfc3339(resume.resumed_at));
+    let stop = json!({
+        "id": latest.id.0.to_string(),
+        "stoppedAt": rfc3339(latest.stopped_at)?,
+        "resumedAt": resumed_at.transpose()?,
+    });
     Ok(json!({
         "state": state,
         "now": rfc3339(reading.now)?,

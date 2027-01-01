@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use geekofio_store::instance;
-use geekofio_store::lease::{self, LeaseState};
+use geekofio_store::lease::{self as stored, LeaseState};
 use geekofio_store::ledger::{self, LedgerError};
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::Server;
 use crate::answer::{Refusal, json_response, kind_of, refused};
 use crate::body;
+use crate::lease;
 use crate::reason::Reason;
 use crate::route::{self, Handling, Operation, Who};
 use crate::stop;
@@ -22,11 +23,15 @@ use crate::stop;
 /// Spending above this waits for a person, charter 3.3.
 pub const APPROVAL_THRESHOLD_MICROS: i64 = 25_000_000;
 
+/// A stop that is answered with a fault may be written all the same.
+const UNSURE: &str = "the stop may have been or may yet be written: send it again";
+const UNSEEN: &str = "a stop was written, and the system cannot be shown to be stopped";
+
 enum Next {
     Now(Refusal),
     Published(Incoming),
     Lease(Reason),
-    Stop(tokio::task::JoinHandle<Result<Value, Refusal>>),
+    Stop(tokio::task::JoinHandle<stop::Turn>),
 }
 
 fn judge(
@@ -49,7 +54,11 @@ fn judge(
         Handling::Stop => {
             let person = person.ok_or(Reason::Unauthenticated)?;
             let body = request.into_body();
-            Next::Stop(tokio::spawn(stop::run(Arc::clone(server), person, body)))
+            Next::Stop(tokio::spawn(stop::receive(
+                Arc::clone(server),
+                person,
+                body,
+            )))
         }
         Handling::CheckIn => Next::Lease(Reason::ReviewRequired),
         Handling::Decide => Next::Lease(Reason::Stopped),
@@ -63,6 +72,7 @@ pub(crate) fn respond(
     request: Request<Incoming>,
 ) -> impl Future<Output = Response<Full<Bytes>>> {
     let found = route::find(server.base, request.method().as_str(), request.uri().path());
+    let stopping = found.is_some_and(|found| found.handling == Handling::Stop);
     // Neither the caller's method nor its path reaches the log.
     let (method, id) = found.map_or(("-", "unknown"), |found| (found.method, found.id));
     let next = match found {
@@ -72,12 +82,16 @@ pub(crate) fn respond(
     async move {
         let within = server.limits.request;
         let done = tokio::time::timeout(within, finish(&server, next)).await;
-        let done = done.unwrap_or_else(|_| Err(Refusal::unavailable("not done in time")));
+        let done = done.unwrap_or_else(|_| {
+            let mut late = Refusal::unavailable("not done in time");
+            late.detail = stopping.then_some(UNSURE);
+            Err(late)
+        });
         match done {
             Ok(body) => json_response(200, &body),
             Err(refusal) => {
                 server.log_refusal(method, id, &refusal);
-                refused(refusal.reason)
+                refused(&refusal)
             }
         }
     }
@@ -88,7 +102,7 @@ async fn finish(server: &Server, next: Next) -> Result<Value, Refusal> {
         Next::Now(refusal) => Err(refusal),
         Next::Published(body) => published(server, body).await,
         Next::Lease(while_stopped) => {
-            let reading = lease::read(&server.gateway).await;
+            let reading = stored::read(&server.gateway).await;
             Err(match reading.state() {
                 LeaseState::Stopped | LeaseState::StopInFlight => while_stopped.into(),
                 LeaseState::Unreadable(_) => Refusal::unavailable("the lease cannot be read"),
@@ -97,14 +111,42 @@ async fn finish(server: &Server, next: Next) -> Result<Value, Refusal> {
                 }
             })
         }
-        Next::Stop(task) => task
-            .await
-            .unwrap_or_else(|_| Err(Refusal::unavailable("the stop's task failed"))),
+        Next::Stop(task) => stopped(server, task).await,
     }
 }
 
+/// The lease as it reads once the stop the caller waits on is written.
+async fn stopped(
+    server: &Server,
+    task: tokio::task::JoinHandle<stop::Turn>,
+) -> Result<Value, Refusal> {
+    let unsure = |why: String| {
+        let mut refusal = Refusal::unavailable(why);
+        refusal.detail = Some(UNSURE);
+        refusal
+    };
+    let mut turn = task
+        .await
+        .map_err(|_| unsure("the stop's task failed".to_owned()))?;
+    let written = turn.wait_for(Option::is_some).await;
+    let written = written.ok().and_then(|written| written.clone());
+    let id = written
+        .unwrap_or_else(|| Err("the stop's writer ended".to_owned()))
+        .map_err(unsure)?;
+    // The role holder's role cannot read the lease.
+    let read = lease::after_stop(&server.gateway, id);
+    tokio::time::timeout(server.limits.read_back, read)
+        .await
+        .unwrap_or_else(|_| Err(Refusal::unavailable("the lease was not read back in time")))
+        .map_err(|mut refusal| {
+            refusal.detail = Some(UNSEEN);
+            refusal
+        })
+}
+
 async fn published(server: &Server, body: Incoming) -> Result<Value, Refusal> {
-    let body = body::read(body, server.limits.body_bytes, server.limits.body).await;
+    // It takes no body, so none is kept.
+    let body = body::read(body, 0, server.limits.body).await;
     body.ok_or(Reason::MalformedRequest)?;
     let cap = match ledger::spending(&server.gateway).await {
         Ok(spending) => Some(spending.cap_micros),

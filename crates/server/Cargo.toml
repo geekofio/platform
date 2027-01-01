@@ -46,4 +46,4 @@ sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring-native-roots",
 ] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

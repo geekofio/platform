@@ -40,7 +40,7 @@ fn the_operations_are_the_interfaces() {
 async fn each_caller_of_each_operation_gets_the_answer_the_interface_gives(pool: PgPool) {
     let store = Store::new(&pool, true).await;
     store.check_in().await;
-    let agents = serve(store.agents().await).await;
+    let agents = serve(store.agents_server(Some(people())).await).await;
     let people_server = serve(store.people_server(Some(people())).await).await;
     let operations = interface::operations();
     let callers = [
@@ -60,11 +60,7 @@ async fn each_caller_of_each_operation_gets_the_answer_the_interface_gives(pool:
                     Base::Agents => !path.starts_with("/v0/steward/"),
                     Base::People => !path.starts_with("/v0/calls"),
                 };
-                let known = match (base, token) {
-                    // The agents' process holds nothing of a person's.
-                    (Base::Agents, _) | (_, None | Some("unknown-token")) => None,
-                    (Base::People, token) => token,
-                };
+                let known = token.filter(|token| *token != "unknown-token");
                 let lease_holder = known == Some(LEASE_HOLDER);
                 let expected = if !served {
                     (404, "not_found")
@@ -178,4 +174,27 @@ fn no_person_may_use_an_agents_operation() {
         assert!(Who::AnyRole.allows(person));
     }
     assert!(!Who::LeaseHolder.allows(Person::RoleHolder));
+}
+
+// The agents' process tells a person from a stranger, and gives a person nothing.
+#[sqlx::test(migrations = false)]
+async fn a_persons_token_on_the_agents_side_is_the_wrong_caller(pool: PgPool) {
+    let store = Store::new(&pool, true).await;
+    let knowing = serve(store.agents_server(Some(people())).await).await;
+    let not_told = serve(store.agents().await).await;
+    for (method, path) in [("POST", "/v0/calls"), ("GET", "/v0/calls/1")] {
+        for token in [LEASE_HOLDER, ROLE_HOLDER] {
+            let answer = send(knowing.address, method, path, Some(token), b"").await;
+            assert_eq!(answer.said(), (403, "wrong_caller"));
+            let answer = send(not_told.address, method, path, Some(token), b"").await;
+            assert_eq!(answer.said(), (401, "unauthenticated"));
+        }
+        let answer = send(knowing.address, method, path, Some("unknown"), b"").await;
+        assert_eq!(answer.said(), (401, "unauthenticated"));
+    }
+    let logged = knowing.logged().join("\n");
+    assert!(logged.contains("POST call 403 wrong_caller"), "{logged}");
+    for secret in [LEASE_HOLDER, &hex(LEASE_HOLDER), "Holder", "holder"] {
+        assert!(!logged.contains(secret), "{logged}");
+    }
 }

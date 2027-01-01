@@ -69,12 +69,76 @@ async fn marked(gateway: &PgPool) -> Result<bool, StartError> {
     })
 }
 
-/// The server for the agents' base URL, which holds the gateway's login and nothing of a
-/// person's.
-pub async fn agents(gateway: &str, roots: Option<&Path>) -> Result<Server, StartError> {
+/// A test instance's people are refused on any other store.
+async fn test_only(gateway: &PgPool, people: Option<People>) -> Result<(), StartError> {
+    if !marked(gateway).await? && people.is_some() {
+        return Err(StartError::Refused(
+            "the tokens of a test instance's people are refused: this store is not a test store"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+const RANDOM: &str = "
+    select pg_catalog.hashtextextended(pg_catalog.gen_random_uuid()::pg_catalog.text, 0)
+";
+const LOCK: &str = "select pg_catalog.pg_advisory_lock($1)";
+const UNLOCK: &str = "select pg_catalog.pg_advisory_unlock($1)";
+const HELD_HERE: &str = "
+    select exists (
+        select from pg_catalog.pg_locks l
+          join pg_catalog.pg_database d on d.oid operator(pg_catalog.=) l.database
+         where d.datname operator(pg_catalog.=) pg_catalog.current_database()
+           and l.locktype operator(pg_catalog.=) 'advisory'
+           and l.objsubid operator(pg_catalog.=) 1
+           and ((l.classid::pg_catalog.int8 operator(pg_catalog.<<) 32)
+                    operator(pg_catalog.|) l.objid::pg_catalog.int8) operator(pg_catalog.=) $1)
+";
+
+/// Refuses logins that reach two databases, where a stop would be written to one and the mark
+/// and the lease read from the other. A lock taken by one is seen by the other only if they
+/// share a server's database.
+async fn same_database(holder: &PgPool, gateway: &PgPool) -> Result<(), StartError> {
+    let failed = |_| StartError::Refused("cannot compare the two logins' databases".to_owned());
+    let mut held = holder.acquire().await.map_err(failed)?;
+    let key: i64 = sqlx::query_scalar(RANDOM)
+        .fetch_one(&mut *held)
+        .await
+        .map_err(failed)?;
+    sqlx::query(LOCK)
+        .bind(key)
+        .execute(&mut *held)
+        .await
+        .map_err(failed)?;
+    let seen: bool = sqlx::query_scalar(HELD_HERE)
+        .bind(key)
+        .fetch_one(gateway)
+        .await
+        .map_err(failed)?;
+    sqlx::query(UNLOCK)
+        .bind(key)
+        .execute(&mut *held)
+        .await
+        .map_err(failed)?;
+    if !seen {
+        return Err(StartError::Refused(
+            "the two logins do not reach the same database".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The server for the agents' base URL, which holds no login but the gateway's. It knows a
+/// test instance's `people` only to tell them from a stranger.
+pub async fn agents(
+    gateway: &str,
+    roots: Option<&Path>,
+    people: Option<People>,
+) -> Result<Server, StartError> {
     let gateway = pool(gateway, roots, GATEWAY_CONNECTIONS, connect::GATEWAY).await?;
-    marked(&gateway).await?;
-    Ok(Server::new(Base::Agents, gateway, None, None))
+    test_only(&gateway, people).await?;
+    Ok(Server::new(Base::Agents, gateway, None, people))
 }
 
 /// The server for the people's base URL. `people` are a test instance's and are refused on any
@@ -88,12 +152,8 @@ pub async fn people(
     let role = connect::ROLE_HOLDER;
     let holder = pool(holder, roots, HOLDER_CONNECTIONS, role).await?;
     let gateway = pool(gateway, roots, GATEWAY_CONNECTIONS, connect::GATEWAY).await?;
-    if !marked(&gateway).await? && people.is_some() {
-        return Err(StartError::Refused(
-            "the tokens of a test instance's people are refused: this store is not a test store"
-                .to_owned(),
-        ));
-    }
+    same_database(&holder, &gateway).await?;
+    test_only(&gateway, people).await?;
     Ok(Server::new(Base::People, gateway, Some(holder), people))
 }
 

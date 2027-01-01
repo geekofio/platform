@@ -22,21 +22,19 @@ mod handle;
 mod lease;
 pub mod limits;
 pub mod listen;
+pub mod log;
 pub mod reason;
 pub mod route;
 pub mod start;
 mod stop;
 
-use std::io::Write;
-use std::sync::Arc;
-
 use hyper::HeaderMap;
 use sqlx::PgPool;
-use tokio::sync::Mutex;
 
 use answer::Refusal;
 use auth::{People, Person};
 use limits::Limits;
+use log::Log;
 use route::Base;
 
 pub use handle::APPROVAL_THRESHOLD_MICROS;
@@ -48,17 +46,14 @@ pub enum StartError {
     Refused(String),
 }
 
-/// Where the server's lines go.
-pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
-
 /// One base URL's server, made by [`start::agents`] or [`start::people`].
 pub struct Server {
     base: Base,
     gateway: PgPool,
     holder: Option<PgPool>,
     people: Option<People>,
-    lease_holders_turn: Mutex<()>,
-    role_holders_turn: Mutex<()>,
+    lease_holders_stops: stop::Queue,
+    role_holders_stops: stop::Queue,
     pub limits: Limits,
     pub log: Log,
 }
@@ -70,13 +65,10 @@ impl Server {
             gateway,
             holder,
             people,
-            lease_holders_turn: Mutex::new(()),
-            role_holders_turn: Mutex::new(()),
-            limits: Limits::of(base),
-            // A closed stderr must not end a task, as `eprintln` would.
-            log: Arc::new(|line| {
-                let _ = writeln!(std::io::stderr(), "geekofiod: {line}");
-            }),
+            lease_holders_stops: stop::Queue::default(),
+            role_holders_stops: stop::Queue::default(),
+            limits: Limits::default(),
+            log: log::bounded(std::io::stderr(), log::WAITING_LINES),
         }
     }
 
@@ -84,16 +76,11 @@ impl Server {
         self.people.as_ref()?.authenticate(headers)
     }
 
-    fn turn(&self, person: Person) -> &Mutex<()> {
+    fn queue(&self, person: Person) -> &stop::Queue {
         match person {
-            Person::LeaseHolder => &self.lease_holders_turn,
-            Person::RoleHolder => &self.role_holders_turn,
+            Person::LeaseHolder => &self.lease_holders_stops,
+            Person::RoleHolder => &self.role_holders_stops,
         }
-    }
-
-    fn holder(&self) -> Result<&PgPool, Refusal> {
-        let missing = || Refusal::unavailable("this server holds no role holder's login");
-        self.holder.as_ref().ok_or_else(missing)
     }
 
     fn log(&self, line: &str) {

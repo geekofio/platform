@@ -1,18 +1,19 @@
 //! The stop, charter 3.6. Nothing in the request's body can get one refused.
 
-use std::sync::Arc;
-use std::time::Duration;
+//! A credential has at most one stop being written and one waiting, which later callers
+//! share, so that none is refused and none piles up.
+
+use std::sync::{Arc, Mutex, PoisonError};
 
 use geekofio_store::stop;
 use hyper::body::Incoming;
 use serde_json::Value;
-use sqlx::PgPool;
+use tokio::sync::watch;
 
 use crate::Server;
-use crate::answer::{Refusal, kind_of};
+use crate::answer::kind_of;
 use crate::auth::Person;
 use crate::body;
-use crate::lease;
 
 /// The most the store keeps of a note.
 const NOTE_CHARS: usize = 500;
@@ -20,8 +21,28 @@ const NOTE_CHARS: usize = 500;
 pub(crate) const HOLDER_CONNECTIONS: u32 = 3;
 /// One try for each connection that may have died since the last stop, and one more.
 const ATTEMPTS: u32 = HOLDER_CONNECTIONS + 1;
-/// A connection that gives no answer must not keep a credential from stopping.
-const ATTEMPT: Duration = Duration::from_secs(20);
+
+/// The stop that was written, by its id, or why none was.
+pub(crate) type Written = Result<i64, String>;
+
+/// Where a caller learns what became of the write it waits on.
+pub(crate) type Turn = watch::Receiver<Option<Written>>;
+
+#[derive(Default)]
+pub(crate) struct Queue {
+    slot: Mutex<Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    writing: bool,
+    waiting: Option<Waiting>,
+}
+
+struct Waiting {
+    note: Option<String>,
+    done: watch::Sender<Option<Written>>,
+}
 
 /// The body's `note`, cut to what is kept, or none for a body that cannot be used.
 fn note_of(body: &[u8]) -> Option<String> {
@@ -30,32 +51,75 @@ fn note_of(body: &[u8]) -> Option<String> {
     Some(note.chars().take(NOTE_CHARS).collect())
 }
 
-/// Writes the stop and answers with the lease as it then reads. It runs as a task of its own,
-/// so that a caller that goes away cannot cancel it.
-pub(crate) async fn run(
-    server: Arc<Server>,
-    person: Person,
-    body: Incoming,
-) -> Result<Value, Refusal> {
-    let body = body::read(body, server.limits.body_bytes, server.limits.stop_note).await;
-    let note = body.as_deref().and_then(note_of);
-    // One at a time for each credential, so that one cannot fill the pool.
-    let _turn = server.turn(person).lock().await;
-    let holder = server.holder()?;
-    write(&server, holder, note.as_deref()).await?;
-    // The role holder's role cannot read the lease.
-    lease::read(&server.gateway).await
+/// Takes the note from the body and joins the credential's queue. It runs as a task of its
+/// own, so that a caller that goes away cannot cancel it.
+pub(crate) async fn receive(server: Arc<Server>, person: Person, body: Incoming) -> Turn {
+    // The body is gone before there is anything to wait for.
+    let note = body::read(body, server.limits.body_bytes, server.limits.stop_note)
+        .await
+        .as_deref()
+        .and_then(note_of);
+    join(&server, person, note)
 }
 
-async fn write(server: &Server, holder: &PgPool, note: Option<&str>) -> Result<(), Refusal> {
+fn join(server: &Arc<Server>, person: Person, note: Option<String>) -> Turn {
+    let mut slot = locked(server.queue(person));
+    let turn = match &mut slot.waiting {
+        // Its write has not begun, so it stops the system after this request as well.
+        Some(waiting) => {
+            if waiting.note.is_none() {
+                waiting.note = note;
+            } else if note.is_some() {
+                server.log("a stop shared another's write, so its note was not kept");
+            }
+            waiting.done.subscribe()
+        }
+        None => {
+            let (done, turn) = watch::channel(None);
+            slot.waiting = Some(Waiting { note, done });
+            turn
+        }
+    };
+    if !slot.writing {
+        slot.writing = true;
+        tokio::spawn(write_each(Arc::clone(server), person));
+    }
+    turn
+}
+
+fn locked(queue: &Queue) -> std::sync::MutexGuard<'_, Slot> {
+    queue.slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes what waits, one at a time, until nothing does.
+async fn write_each(server: Arc<Server>, person: Person) {
+    loop {
+        let next = {
+            let mut slot = locked(server.queue(person));
+            let next = slot.waiting.take();
+            slot.writing = next.is_some();
+            next
+        };
+        let Some(next) = next else { return };
+        let written = write(&server, next.note.as_deref()).await;
+        next.done.send_replace(Some(written));
+    }
+}
+
+async fn write(server: &Server, note: Option<&str>) -> Written {
+    let Some(holder) = &server.holder else {
+        return Err("this server holds no role holder's login".to_owned());
+    };
+    let mut kept = note;
     let mut why = String::new();
     for _ in 0..ATTEMPTS {
-        match tokio::time::timeout(ATTEMPT, stop::stop(holder, note)).await {
+        let attempt = stop::stop(holder, kept);
+        match tokio::time::timeout(server.limits.stop_attempt, attempt).await {
             Ok(Ok(made)) => {
-                if made.note_lost.is_some() {
+                if made.note_lost.is_some() || kept != note {
                     server.log("a stop was written without its note");
                 }
-                return Ok(());
+                return Ok(made.id.0);
             }
             // A second stop does no harm, so even one that may have been written is retried.
             Ok(Err(error)) => {
@@ -66,9 +130,13 @@ async fn write(server: &Server, holder: &PgPool, note: Option<&str>) -> Result<(
                     }
                 };
             }
-            Err(_) => "no answer in time".clone_into(&mut why),
+            // Whatever held it up may be the note's, so the stop is tried alone.
+            Err(_) => {
+                "no answer in time".clone_into(&mut why);
+                kept = None;
+            }
         }
         server.log(&format!("a try at a stop failed: {why}"));
     }
-    Err(Refusal::unavailable(why))
+    Err(why)
 }

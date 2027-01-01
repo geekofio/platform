@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use common::tls::Certificate;
 use common::*;
 use geekofio_server::limits::*;
-use geekofio_server::route::Base;
 use geekofio_server::{listen, start};
 use geekofio_store::{stop, text};
 use sqlx::PgPool;
@@ -20,7 +19,6 @@ const PUBLISHED: &str = "/v0/published";
 
 #[test]
 fn the_limits_are_these() {
-    let people = Limits::of(Base::People);
     let expected = Limits {
         body_bytes: 65_536,
         header_bytes: 16_384,
@@ -28,15 +26,13 @@ fn the_limits_are_these() {
         header: Duration::from_secs(5),
         body: Duration::from_secs(10),
         stop_note: Duration::from_secs(2),
+        stop_attempt: Duration::from_secs(20),
+        read_back: Duration::from_secs(5),
         request: Duration::from_secs(30),
+        send: Duration::from_secs(5),
         connections: 256,
     };
-    assert_eq!(people, expected);
-    let agents = Limits {
-        body_bytes: 2_097_152,
-        ..expected
-    };
-    assert_eq!(Limits::of(Base::Agents), agents);
+    assert_eq!(Limits::default(), expected);
 }
 
 async fn get(server: &Running, body: &[u8]) -> u16 {
@@ -46,30 +42,23 @@ async fn get(server: &Running, body: &[u8]) -> u16 {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_body_over_its_base_urls_size_is_malformed(pool: PgPool) {
+async fn an_operation_that_takes_no_body_refuses_one(pool: PgPool) {
     let store = Store::new(&pool, false).await;
     let agents = serve(store.agents().await).await;
     let people_server = serve(store.people_server(None).await).await;
-    for (server, limit) in [(&agents, 2_097_152), (&people_server, 65_536)] {
-        assert_eq!(get(server, &vec![b'x'; limit]).await, 200, "{limit}");
-        let over = send(
-            server.address,
-            "GET",
-            PUBLISHED,
-            None,
-            &vec![b'x'; limit + 1],
-        )
-        .await;
-        assert_eq!(over.said(), (400, "malformed_request"), "{limit}");
-
+    for server in [&agents, &people_server] {
+        assert_eq!(get(server, b"").await, 200);
+        for length in [1, 70_000] {
+            let body = vec![b'x'; length];
+            let over = send(server.address, "GET", PUBLISHED, None, &body).await;
+            assert_eq!(over.said(), (400, "malformed_request"), "{length}");
+        }
         // With no length said ahead.
         let chunked = ["Transfer-Encoding: chunked"];
         let mut bytes = request("GET", PUBLISHED, None, &chunked, b"");
-        bytes.extend_from_slice(format!("{:x}\r\n", limit + 1).as_bytes());
-        bytes.extend_from_slice(&vec![b'x'; limit + 1]);
-        bytes.extend_from_slice(b"\r\n0\r\n\r\n");
+        bytes.extend_from_slice(b"1\r\nx\r\n0\r\n\r\n");
         let over = exchange(open(server.address, b"").await, &bytes).await;
-        assert_eq!(over.unwrap().status, 400, "{limit}");
+        assert_eq!(over.unwrap().status, 400);
     }
 }
 
@@ -153,7 +142,9 @@ async fn headers_must_arrive_in_their_time(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_handshake_must_be_made_in_its_time(pool: PgPool) {
     let store = Store::new(&pool, false).await;
-    let mut server = start::agents(&store.gateway_login.url, None).await.unwrap();
+    let mut server = start::agents(&store.gateway_login.url, None, None)
+        .await
+        .unwrap();
     server.limits.handshake = Duration::from_secs(1);
     // So that it is the handshake's time that runs out.
     server.limits.header = Duration::from_secs(20);
@@ -197,6 +188,22 @@ fn a_certificate_and_key_that_cannot_be_used_are_refused() {
             .unwrap_err()
             .contains("certificate")
     );
+    let mode = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&key, mode).unwrap();
+    };
+    for open in [0o640, 0o604] {
+        mode(open);
+        let refused = tls(&cert, &key).unwrap_err();
+        assert!(
+            refused.contains("--tls-key is open to group or others"),
+            "{refused}"
+        );
+    }
+    mode(0o600);
+    // A certificate is no key. It is made private so that the reading gets that far.
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&cert, private).unwrap();
     assert!(tls(&cert, &cert).unwrap_err().contains("TLS key"));
 }
 
@@ -206,18 +213,49 @@ async fn a_body_must_arrive_in_its_time(pool: PgPool) {
     let mut server = store.agents().await;
     server.limits.body = Duration::from_secs(1);
     let server = serve(server).await;
-    let length = ["Content-Length: 2"];
-    let head = request("GET", PUBLISHED, None, &length, b"");
+    let chunked = ["Transfer-Encoding: chunked"];
+    let head = request("GET", PUBLISHED, None, &chunked, b"");
 
     let mut stream = open(server.address, &head).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    stream.write_all(b"ok").await.unwrap();
+    stream.write_all(b"0\r\n\r\n").await.unwrap();
     assert_eq!(answer(stream).await.unwrap().status, 200);
 
     let begun = Instant::now();
     let late = answer(open(server.address, &head).await).await.unwrap();
     about(begun.elapsed(), 1000);
     assert_eq!(late.said(), (400, "malformed_request"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn one_connection_carries_one_request(pool: PgPool) {
+    let store = Store::new(&pool, false).await;
+    let server = serve(store.agents().await).await;
+    let one = request("GET", PUBLISHED, None, &[], b"");
+    let two = [one.clone(), one].concat();
+    let answers = everything(open(server.address, &two).await).await;
+    assert_eq!(answers.matches("HTTP/1.1 200").count(), 1, "{answers}");
+    assert!(answers.contains("connection: close"), "{answers}");
+}
+
+// A caller that takes nothing leaves the answer unsent, which no request's limit ends.
+#[sqlx::test(migrations = false)]
+async fn a_connection_whose_answer_is_not_taken_is_ended(pool: PgPool) {
+    let store = Store::new(&pool, false).await;
+    let mut server = store.agents().await;
+    server.limits.header = Duration::from_millis(500);
+    server.limits.request = Duration::from_millis(500);
+    server.limits.send = Duration::from_millis(500);
+    // In memory, since a socket would take the whole of so short an answer.
+    let (mut near, far) = tokio::io::duplex(16);
+    let served = tokio::spawn(listen::serve_connection(Arc::new(server), far));
+    let begun = Instant::now();
+    near.write_all(&request("GET", PUBLISHED, None, &[], b""))
+        .await
+        .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(8), served).await;
+    ended.expect("never ended").unwrap();
+    about(begun.elapsed(), 1500);
 }
 
 #[sqlx::test(migrations = false)]

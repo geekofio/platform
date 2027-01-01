@@ -51,10 +51,19 @@ impl Daemon {
         }
     }
 
-    fn end(mut self) -> Vec<String> {
+    /// Every line up to one that holds `last`, and any after it, and the program ended.
+    fn end_after(mut self, last: &str) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        while !lines.iter().any(|line| line.contains(last)) {
+            let line = self.lines.recv_timeout(Duration::from_secs(10));
+            lines.push(line.unwrap_or_else(|_| panic!("no {last:?} in {lines:?}")));
+        }
         self.child.kill().unwrap();
         self.child.wait().unwrap();
-        std::iter::from_fn(|| self.lines.recv_timeout(Duration::from_secs(5)).ok()).collect()
+        lines.extend(std::iter::from_fn(|| {
+            self.lines.recv_timeout(Duration::from_secs(5)).ok()
+        }));
+        lines
     }
 }
 
@@ -87,7 +96,11 @@ async fn a_test_instance_is_made_served_and_stopped(pool: PgPool) {
 
     let agents = Daemon::start(
         &["agents", "--listen", "127.0.0.1:0"],
-        &[("GEEKOFIO_GATEWAY_DATABASE_URL", &gateway.url)],
+        &[
+            ("GEEKOFIO_GATEWAY_DATABASE_URL", &gateway.url),
+            ("GEEKOFIO_LEASE_HOLDER_TOKEN_SHA256", &lease_holder),
+            ("GEEKOFIO_ROLE_HOLDER_TOKEN_SHA256", &role_holder),
+        ],
     );
     let people = Daemon::start(
         &[
@@ -109,6 +122,10 @@ async fn a_test_instance_is_made_served_and_stopped(pool: PgPool) {
 
     let published = send(agents.address, "GET", "/v0/published", None, b"").await;
     assert_eq!(published.body["testInstance"], true, "{published:?}");
+    for (token, expected) in [(ROLE_HOLDER, 403), ("wrong-token", 401)] {
+        let call = send(agents.address, "POST", "/v0/calls", Some(token), b"").await;
+        assert_eq!(call.status, expected, "{call:?}");
+    }
 
     let tcp = TcpStream::connect(people.address).await.unwrap();
     let stream = certificate.connect(tcp).await;
@@ -133,7 +150,10 @@ async fn a_test_instance_is_made_served_and_stopped(pool: PgPool) {
     let bytes = request("GET", "/v0/steward/lease", Some("wrong-token"), &[], b"");
     assert_eq!(exchange(stream, &bytes).await.unwrap().status, 401);
 
-    let lines = people.end().join("\n");
+    // Lines are written from a thread of their own, so the last is waited for.
+    let lines = people
+        .end_after("GET readLease 401 unauthenticated")
+        .join("\n");
     assert!(
         lines.contains("GET readLease 401 unauthenticated"),
         "{lines}"
@@ -148,5 +168,8 @@ async fn a_test_instance_is_made_served_and_stopped(pool: PgPool) {
     ] {
         assert!(!lines.contains(secret), "{lines}");
     }
-    agents.end();
+    let lines = agents.end_after("POST call 401 unauthenticated").join("\n");
+    for secret in [ROLE_HOLDER, "wrong-token", &role_holder, &lease_holder] {
+        assert!(!lines.contains(secret), "{lines}");
+    }
 }

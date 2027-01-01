@@ -4,8 +4,9 @@ mod common;
 
 use std::time::{Duration, SystemTime};
 
+use common::proxy::Proxy;
 use common::*;
-use geekofio_server::Server;
+use geekofio_server::{Server, start};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Pending};
 use geekofio_store::lease::{self, LeaseState};
@@ -222,13 +223,17 @@ async fn a_caller_that_leaves_while_the_write_waits_has_still_stopped(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
-async fn one_credential_has_one_stop_in_flight_and_none_of_its_others_is_refused(pool: PgPool) {
+async fn a_burst_from_one_credential_makes_two_stops_and_answers_every_caller(pool: PgPool) {
     let store = marked(&pool).await;
     let server = running(&store).await;
     let held = store.lock("geekofio.steward_stopping").await;
     let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
-    let mut streams = Vec::new();
-    for _ in 0..4 {
+    let mut streams = vec![open(server.address, &bytes).await];
+    until("writing", async || {
+        store.waiting(&store.holder_login).await == 1
+    })
+    .await;
+    for _ in 0..20 {
         streams.push(open(server.address, &bytes).await);
     }
     let bytes = request("POST", STOP, Some(LEASE_HOLDER), &[], b"");
@@ -242,9 +247,13 @@ async fn one_credential_has_one_stop_in_flight_and_none_of_its_others_is_refused
     assert_eq!(store.waiting(&store.holder_login).await, 2);
     held.rollback().await.unwrap();
     for stream in streams {
-        assert_eq!(answer(stream).await.unwrap().status, 200);
+        let answer = answer(stream).await.unwrap();
+        assert_eq!(answer.status, 200, "{answer:?}");
+        assert_eq!(answer.body["state"], "stopped");
     }
-    assert_eq!(store.stops().await.len(), 5);
+    // The one that was being written, the one the twenty shared, and the other person's.
+    assert_eq!(store.stops().await.len(), 3);
+    assert_stopped(&store).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -327,4 +336,197 @@ async fn a_note_the_store_will_not_keep_is_said_in_the_log_without_its_words(poo
     let answer = send(server.address, "POST", STOP, token, body).await;
     assert_eq!(answer.status, 200);
     assert_eq!(server.logged(), ["a stop was written without its note"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_shared_write_takes_the_first_note_that_comes(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let token = Some(ROLE_HOLDER);
+    let mut streams = vec![open(server.address, &request("POST", STOP, token, &[], b"")).await];
+    until("writing", async || {
+        store.waiting(&store.holder_login).await == 1
+    })
+    .await;
+    for body in [&b""[..], br#"{"note":"second"}"#, br#"{"note":"third"}"#] {
+        let bytes = request("POST", STOP, token, &[], body);
+        streams.push(open(server.address, &bytes).await);
+        // So that they join in this order.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    held.rollback().await.unwrap();
+    for stream in streams {
+        assert_eq!(answer(stream).await.unwrap().status, 200);
+    }
+    assert_eq!(store.stops().await.len(), 2);
+    assert_eq!(note(&store).await.as_deref(), Some("second"));
+    assert_eq!(
+        server.logged(),
+        ["a stop shared another's write, so its note was not kept"]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_read_back_that_waits_holds_no_later_stop(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let _held = store.lock("geekofio.steward_check_in").await;
+    let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
+    let _first = open(server.address, &bytes).await;
+    until("reading back", async || {
+        store.waiting(&store.gateway_login).await == 1
+    })
+    .await;
+    let _second = open(server.address, &bytes).await;
+    until("stopped twice", async || store.stops().await.len() == 2).await;
+    until("both reading back", async || {
+        store.waiting(&store.gateway_login).await == 2
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_silent_gateway_connection_holds_no_later_stop(pool: PgPool) {
+    let store = marked(&pool).await;
+    let proxy = Proxy::before(&store.gateway_login).await;
+    let (holder, gateway) = (&store.holder_login.url, proxy.url(&store.gateway_login));
+    let mut server = start::people(holder, &gateway, None, Some(people()))
+        .await
+        .unwrap();
+    server.limits.read_back = Duration::from_secs(1);
+    let server = serve(server).await;
+    let token = Some(ROLE_HOLDER);
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+
+    proxy.silence();
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(answer.said(), (503, "unavailable"));
+    assert_eq!(
+        answer.body["detail"],
+        "a stop was written, and the system cannot be shown to be stopped"
+    );
+    assert_eq!(store.stops().await.len(), 2);
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(store.stops().await.len(), 3, "{answer:?}");
+}
+
+// Also what fails without a limit on each try: the first try on a silent connection never ends.
+#[sqlx::test(migrations = false)]
+async fn silent_holder_connections_keep_no_place_and_hold_no_stop_back(pool: PgPool) {
+    let store = marked(&pool).await;
+    let proxy = Proxy::before(&store.holder_login).await;
+    let (holder, gateway) = (proxy.url(&store.holder_login), &store.gateway_login.url);
+    let mut server = start::people(&holder, gateway, None, Some(people()))
+        .await
+        .unwrap();
+    server.limits.stop_attempt = Duration::from_secs(1);
+    let server = serve(server).await;
+    // More rounds than the pool has places.
+    for round in 1..=6 {
+        let token = Some(ROLE_HOLDER);
+        let answer = send(server.address, "POST", STOP, token, b"").await;
+        assert_eq!(answer.status, 200, "round {round}: {:?}", server.logged());
+        assert_eq!(store.stops().await.len(), round);
+        proxy.silence();
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_note_that_cannot_be_written_in_time_is_left_off_the_next_try(pool: PgPool) {
+    let store = marked(&pool).await;
+    let mut server = store.people_server(Some(people())).await;
+    server.limits.stop_attempt = Duration::from_secs(1);
+    let server = serve(server).await;
+    let held = store.lock("geekofio.kept_text").await;
+    let token = Some(ROLE_HOLDER);
+    let answer = send(server.address, "POST", STOP, token, br#"{"note":"drill"}"#).await;
+    held.rollback().await.unwrap();
+    assert_eq!(answer.status, 200, "{:?}", server.logged());
+    assert_eq!(
+        server.logged(),
+        [
+            "a try at a stop failed: no answer in time",
+            "a stop was written without its note"
+        ]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_that_runs_out_of_time_leaves_its_stop_to_be_made(pool: PgPool) {
+    let store = marked(&pool).await;
+    let mut server = store.people_server(Some(people())).await;
+    server.limits.request = Duration::from_millis(500);
+    let server = serve(server).await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let token = Some(ROLE_HOLDER);
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(answer.said(), (503, "unavailable"));
+    assert_eq!(
+        answer.body["detail"],
+        "the stop may have been or may yet be written: send it again"
+    );
+    assert_eq!(store.stops().await, [""; 0]);
+    held.rollback().await.unwrap();
+    until("stopped", async || store.stops().await.len() == 1).await;
+}
+
+/// Row security that lets the gateway see only the stops `seen` admits.
+async fn hide_stops(store: &Store, seen: &str) {
+    let sql = format!(
+        "alter table geekofio.steward_stop enable row level security;
+         create policy others on geekofio.steward_stop
+             to geekofio_role_holder, geekofio_steward using (true) with check (true);
+         create policy gateway on geekofio.steward_stop
+             for select to geekofio_gateway using ({seen})"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&store.owner)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_read_back_that_does_not_show_the_stop_is_unavailable(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    hide_stops(&store, "false").await;
+    let token = Some(ROLE_HOLDER);
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
+    assert_eq!(store.stops().await.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_read_back_that_shows_only_an_earlier_stop_is_unavailable(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let token = Some(ROLE_HOLDER);
+    let first = send(server.address, "POST", STOP, token, b"").await;
+    let id = first.body["stop"]["id"].as_str().unwrap();
+    hide_stops(&store, &format!("id <= {id}")).await;
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
+    assert_eq!(store.stops().await.len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_system_resumed_before_the_read_back_is_not_answered_as_stopped(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let held = store.lock("geekofio.steward_check_in").await;
+    let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
+    let stream = open(server.address, &bytes).await;
+    until("reading back", async || {
+        store.waiting(&store.gateway_login).await == 1
+    })
+    .await;
+    let made = stop::latest(&store.steward).await.unwrap().unwrap();
+    stop::resume(&store.steward, made.id, made.recorded, "reviewed")
+        .await
+        .unwrap();
+    held.rollback().await.unwrap();
+    let answer = answer(stream).await.unwrap();
+    assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
 }
