@@ -23,6 +23,7 @@ use geekofio_store::action::{self, ActionError, Begun, Caller, Ending, Key, Stat
 use geekofio_store::approval::{self, Claim, Standing};
 use geekofio_store::audit;
 use geekofio_store::charter::{self, InForce, Release};
+use geekofio_store::instance;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account, Written};
 use geekofio_store::pilot::{self, Confirmations, Pilot};
@@ -167,6 +168,8 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     let gateway = shadowed(&pool, "set role geekofio_gateway").await;
     let steward = shadowed(&pool, "set role geekofio_steward").await;
     let auditor = shadowed(&pool, "set role geekofio_auditor").await;
+    // A mark is taken only by a store that holds nothing.
+    use_instance(&owner, &gateway, &steward).await;
     use_lease(&gateway, &steward).await;
     use_approvals(&gateway, &steward).await;
     use_registry_and_ledger(&pool, &gateway, &steward).await;
@@ -674,6 +677,14 @@ async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
         !called(&pool).await,
         "a role holder's stop called a planted name"
     );
+}
+
+/// The mark set and read, and the lease's expiry read.
+async fn use_instance(owner: &PgPool, gateway: &PgPool, steward: &PgPool) {
+    instance::mark(owner).await.unwrap();
+    assert!(instance::is_test(gateway).await.unwrap());
+    assert!(instance::is_test(steward).await.unwrap());
+    assert_eq!(lease::expiry(gateway).await.unwrap(), None);
 }
 
 /// An allowance set, raised, read and rolled into a new month, and a reservation of an earlier
