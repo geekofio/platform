@@ -416,6 +416,10 @@
           "test": "crates/store/tests/allowance.rs::a_lowered_cap_covers_the_first_created_first"
         },
         {
+          "says": "A model call made last month is charged this month. It comes off the cap before the top-level allowances are covered, first created first.",
+          "test": "crates/store/tests/allowance_edges.rs::what_earlier_months_calls_take_of_the_cap_leaves_the_first_created_first"
+        },
+        {
           "says": "The table of allowances is gone. Every new cost and model call is refused, and a call already made is still recorded.",
           "test": "crates/store/tests/allowance_edges.rs::with_the_month_made_an_unreadable_table_still_refuses"
         },
@@ -431,8 +435,7 @@
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "Model calls are not checked against the agent's kind.",
-        "A top-level grant does not set aside what is held for model calls of earlier months, so grants can promise more than the cap leaves, and the one created first is then not covered first for that part."
+        "Model calls are not checked against the agent's kind."
       ]
     },
     {
