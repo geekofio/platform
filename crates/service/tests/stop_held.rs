@@ -5,9 +5,11 @@ mod common;
 
 use common::act::*;
 use common::held::*;
+use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_service::{Acted, Call, Outcome};
+use geekofio_gateway::DenyReason;
+use geekofio_service::{Acted, Call, Outcome, ServiceError};
 use sqlx::{PgPool, Postgres, Transaction};
 
 const BIG: i64 = THRESHOLD + 100;
@@ -111,5 +113,75 @@ async fn a_stop_begun_after_an_approval_is_used_overtakes_the_claim(pool: PgPool
         overtaken("a stop is being written")
     );
     assert_eq!(world.count("geekofio.approval_use").await, 1);
+    open.rollback().await.unwrap();
+}
+
+/// A second root whose kind allows less than its child's.
+async fn narrow_over_wide(world: &World) {
+    let parents = kind("parents", &["createSubordinate", "fundSubordinate"]);
+    root(world, "top", &parents).await;
+    join(world, "top", "child", &common::any::kind()).await;
+}
+
+fn wider_calls() -> [(Call, &'static str); 2] {
+    let create = create_of("new", kind("wider", &["writeTask"]));
+    [
+        (create, "createWiderSubordinate"),
+        (fund("child", 1), "fundWiderSubordinate"),
+    ]
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wider_kind_is_refused_and_flagged_while_a_stop_is_in_flight(pool: PgPool) {
+    let world = World::new(pool).await;
+    narrow_over_wide(&world).await;
+    let agents = world.count("geekofio.agent").await;
+    let open = hold(&world, "geekofio_role_holder").await;
+    let refused = forbidden_for("top", overtaken("a stop is being written"));
+
+    for (number, (call, action)) in wider_calls().into_iter().enumerate() {
+        let outcome = world.gateway.call(&uid("top"), call.clone()).await;
+        assert_eq!(denied(outcome.unwrap()), refused, "{action}");
+        let acted = act(&world, "top", &number.to_string(), call).await;
+        assert_eq!(refusal(acted), ReasonCode::ForbiddenAction);
+        let row = world.last().await;
+        assert_eq!(row.action, format!("Geekofio::Action::\"{action}\""));
+        assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
+    }
+
+    assert_eq!(world.count("geekofio.agent").await, agents);
+    assert_eq!(world.count("geekofio.action").await, 0);
+    open.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_kind_that_cannot_be_read_is_logged_while_a_stop_is_in_flight(pool: PgPool) {
+    let world = World::new(pool).await;
+    narrow_over_wide(&world).await;
+    world
+        .sql("revoke select on geekofio.agent_kind_action from geekofio_gateway")
+        .await;
+    let open = hold(&world, "geekofio_role_holder").await;
+
+    for (call, _) in wider_calls() {
+        let action = format!("Geekofio::Action::\"{}\"", call.action());
+        let failed = try_act(&world, "top", "k", call).await;
+        assert!(
+            matches!(failed, Err(ServiceError::Registry(_))),
+            "{failed:?}"
+        );
+        let row = world.last().await;
+        assert_eq!(row.outcome, "deny");
+        assert_eq!(row.reason.as_deref(), Some("registry_unreadable"));
+        // Nothing was compared, so it keeps the name it was asked under.
+        assert_eq!(row.action, action);
+    }
+    let reason = denied(call(&world, create("one", 1)).await);
+    assert!(
+        matches!(reason, DenyReason::RegistryUnreadable { .. }),
+        "{reason:?}"
+    );
+
+    assert_eq!(world.count("geekofio.action").await, 0);
     open.rollback().await.unwrap();
 }
