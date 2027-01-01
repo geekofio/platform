@@ -150,3 +150,16 @@ async fn the_help_says_what_each_flag_confirms(pool: PgPool) {
         assert!(help.contains(confirmed), "{confirmed}: {help}");
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_test_instances_store_records_no_end_of_the_pilot(pool: PgPool) {
+    migrate(&pool).await;
+    geekofio_store::instance::mark(&pool).await.unwrap();
+    let mut flags = FLAGS.to_vec();
+    flags.push("--yes");
+
+    let output = refused(&pool, &end(&flags), "a test instance's").await;
+
+    assert_eq!(output.out, "");
+    still_running(&pool).await;
+}

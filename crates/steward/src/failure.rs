@@ -121,6 +121,18 @@ pub(crate) fn stopped() -> Failure {
     )
 }
 
+/// A test instance's store takes no record that stands for something real.
+pub(crate) async fn not_a_test_store(pool: &sqlx::PgPool) -> Result<(), Failure> {
+    if geekofio_store::instance::is_test(pool).await? {
+        return Err(Failure::Refused(
+            "nothing was written: this store is a test instance's, whose records stand for \
+             nothing real"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// For a write that gave up waiting for a lock and was rolled back. A read says its own.
 pub(crate) fn busy() -> Failure {
     Failure::Refused("the database is busy: nothing was written, run it again".to_owned())

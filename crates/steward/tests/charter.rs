@@ -333,3 +333,11 @@ async fn the_gateways_role_is_not_let_run_it(pool: PgPool) {
     assert!(output.err.contains("not geekofio_steward"), "{output:?}");
     nothing_recorded(&pool).await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_test_instances_store_records_no_release(pool: PgPool) {
+    migrate(&pool).await;
+    geekofio_store::instance::mark(&pool).await.unwrap();
+    let checkout = Checkout::carried();
+    refuses(&pool, &adopt(VERSION, checkout.dir()), "a test instance's").await;
+}

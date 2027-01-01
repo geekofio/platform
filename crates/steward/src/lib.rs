@@ -183,6 +183,7 @@ pub async fn run_into(
             lock_timeout: setup.lock_timeout,
             statement_timeout: setup.statement_timeout,
             idle_timeout: setup.idle_timeout,
+            release_wait: None,
         };
         let (pool, holder) =
             connect::open(&url, roots, settings, connections, role, fallback).await?;

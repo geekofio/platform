@@ -8,7 +8,7 @@ use geekofio_store::text::hex;
 use sqlx::PgPool;
 
 use crate::checkout;
-use crate::failure::{Failure, confirmed, failed_adopt};
+use crate::failure::{Failure, confirmed, failed_adopt, not_a_test_store};
 use crate::report::Report;
 use crate::text::{escape, say};
 
@@ -48,6 +48,7 @@ pub(crate) async fn adopt(
     yes: bool,
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
+    not_a_test_store(pool).await?;
     let checkout = checkout.unwrap_or(Path::new(checkout::BUILT_WITH));
     let found = checkout::release(checkout, version)?;
     say!(out, "charter adopt: record {version} as in force");

@@ -4,7 +4,7 @@ use geekofio_store::pilot::{self, Confirmations, Ending, Pilot};
 use sqlx::PgPool;
 
 use crate::cli::Gates;
-use crate::failure::{Failure, confirmed, failed_end};
+use crate::failure::{Failure, confirmed, failed_end, not_a_test_store};
 use crate::report::Report;
 use crate::text::{escape, say, utc};
 
@@ -45,6 +45,7 @@ pub(crate) async fn end(
     yes: bool,
     out: &mut Report<'_>,
 ) -> Result<(), Failure> {
+    not_a_test_store(pool).await?;
     if let Pilot::Ended(ending) = pilot::ended(pool).await? {
         recorded(pool, out, &ending).await?;
         return Err(Failure::Refused(
