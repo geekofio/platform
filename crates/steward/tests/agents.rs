@@ -64,7 +64,10 @@ async fn a_root_is_created_as_asked(pool: PgPool) {
 
     let out = done(&pool, &[&line[..], &["--yes"]].concat()).await;
     assert!(
-        out.ends_with("created Geekofio::Agent::\"boss\"\n"),
+        out.ends_with(
+            "created Geekofio::Agent::\"boss\"\nit has nothing until a spending cap is set and \
+             `allowance set` gives it an allowance\n"
+        ),
         "{out}"
     );
     let gateway = session(&pool, AS_GATEWAY).await;
@@ -228,11 +231,17 @@ async fn an_allowance_is_set_shown_first_and_may_be_lowered_or_withdrawn(pool: P
     let out = done(&pool, &allow("boss", "0.29")).await;
     assert!(out.ends_with("set. balance after: $0.29\n"), "{out}");
     assert!(!out.contains("WITHDRAWS"), "{out}");
+    assert!(!out.contains("LOWERS"), "{out}");
     assert_eq!(balance(&pool, "boss").await, 290_000);
 
     let out = done(&pool, &allow("boss", "300")).await;
     assert!(out.contains("allowance before: $0.29\n"), "{out}");
     assert_eq!(balance(&pool, "boss").await, 300_000_000);
+
+    let out = done(&pool, &allow("boss", "25")).await;
+    assert!(out.contains("THIS LOWERS the allowance"), "{out}");
+    let out = done(&pool, &allow("boss", "25")).await;
+    assert!(!out.contains("THIS LOWERS"), "{out}");
 
     let out = done(&pool, &allow("boss", "0")).await;
     assert!(out.contains("THIS WITHDRAWS"), "{out}");

@@ -194,6 +194,10 @@ pub(crate) async fn create_root(
         .map_err(unsure)?;
     out.written();
     say!(out, "created {agent}");
+    say!(
+        out,
+        "it has nothing until a spending cap is set and `allowance set` gives it an allowance"
+    );
     Ok(())
 }
 
@@ -234,6 +238,11 @@ pub(crate) async fn set_allowance(
         say!(
             out,
             "THIS WITHDRAWS the allowance, from it and all below it"
+        );
+    } else if amount < allowance {
+        say!(
+            out,
+            "THIS LOWERS the allowance: it and all below it can lose money at once"
         );
     }
     confirmed(yes)?;

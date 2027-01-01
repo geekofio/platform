@@ -3,7 +3,9 @@
 
 use geekofio_store::StoreError;
 use geekofio_store::agents::MAX_CHAIN;
-use geekofio_store::approval::{self, AMOUNT_MICROS, BUDGET_MICROS, Filed, Pending, RequestId};
+use geekofio_store::approval::{
+    self, ALLOWANCE_AFTER_MICROS, AMOUNT_MICROS, BUDGET_MICROS, Filed, Pending, RequestId,
+};
 use geekofio_store::kinds::{self, KIND_ACTIONS_HASH, KIND_NAME, Kind};
 use geekofio_store::text::hex;
 use sqlx::PgPool;
@@ -30,12 +32,17 @@ const STATE: &str = "
 /// Each sum of money in the context, in dollars and as stored. The dollars come first, so that
 /// no terminal wraps inside the figure.
 fn sums(filed: &Filed) -> impl Iterator<Item = String> {
-    [AMOUNT_MICROS, BUDGET_MICROS]
-        .into_iter()
-        .filter_map(|name| {
-            let micros = *filed.numbers.get(name)?;
-            Some(format!("{} is {name} {micros} millionths", money(micros)))
-        })
+    [
+        (AMOUNT_MICROS, ""),
+        (BUDGET_MICROS, ""),
+        (ALLOWANCE_AFTER_MICROS, " a month"),
+    ]
+    .into_iter()
+    .filter_map(|(name, each)| {
+        let micros = *filed.numbers.get(name)?;
+        let money = money(micros);
+        Some(format!("{money}{each} is {name} {micros} millionths"))
+    })
 }
 
 /// The kind a request names, and whether the list the request is about can be shown.
