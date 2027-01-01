@@ -72,6 +72,7 @@ column	geekofio.charter_in_force.recorded_at	definition	timestamp with time zone
 column	geekofio.charter_in_force.recorded_by	definition	text not null
 column	geekofio.charter_in_force_gate.singleton	definition	boolean not null default true
 column	geekofio.kept_text.body	definition	text not null statistics 0
+column	geekofio.kept_text.by_holder	definition	boolean not null default (pg_has_role(CURRENT_USER, 'geekofio_role_holder'::name, 'usage'::text) AND (NOT pg_has_role(CURRENT_USER, 'geekofio_steward'::name, 'usage'::text)))
 column	geekofio.kept_text.by_steward	definition	boolean not null default (pg_has_role(CURRENT_USER, 'geekofio_steward'::name, 'usage'::text) OR pg_has_role(CURRENT_USER, 'geekofio_role_holder'::name, 'usage'::text))
 column	geekofio.kept_text.id	definition	bigint not null identity always
 column	geekofio.kept_text.key	definition	bytea not null default (uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())) statistics 0
@@ -316,10 +317,12 @@ constraint	charter_in_force_recorded_by_not_null on geekofio.charter_in_force	de
 constraint	charter_in_force_version on geekofio.charter_in_force	definition	CHECK ((charter_version ~ '^v(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$'::text))
 constraint	kept_text_body_not_null on geekofio.kept_text	definition	NOT NULL body
 constraint	kept_text_body_size on geekofio.kept_text	definition	CHECK ((octet_length(body) <= 4096))
+constraint	kept_text_by_holder_not_null on geekofio.kept_text	definition	NOT NULL by_holder
 constraint	kept_text_by_steward_not_null on geekofio.kept_text	definition	NOT NULL by_steward
 constraint	kept_text_id_not_null on geekofio.kept_text	definition	NOT NULL id
 constraint	kept_text_key_length on geekofio.kept_text	definition	CHECK ((octet_length(key) >= 16))
 constraint	kept_text_key_not_null on geekofio.kept_text	definition	NOT NULL key
+constraint	kept_text_named_by_stop on geekofio.kept_text	definition	TRIGGER DEFERRABLE INITIALLY DEFERRED
 constraint	kept_text_pkey on geekofio.kept_text	definition	PRIMARY KEY (id)
 constraint	kept_text_written_at_not_null on geekofio.kept_text	definition	NOT NULL written_at
 constraint	ledger_account_agent_is_registered on geekofio.ledger_account	definition	FOREIGN KEY (agent_uid) REFERENCES geekofio.agent(uid)
@@ -837,6 +840,11 @@ function	geekofio.kept_text_is_unchanged()	security	invoker
 function	geekofio.kept_text_is_unchanged()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.kept_text_is_unchanged()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.kept_text_is_unchanged()	source	ebd3e107600d0411286af6e4af1c129e4244ef2884d83b281e2a39f61fde261e
+function	geekofio.kept_text_named_by_stop()	owner	(migrator)
+function	geekofio.kept_text_named_by_stop()	security	invoker
+function	geekofio.kept_text_named_by_stop()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.kept_text_named_by_stop()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.kept_text_named_by_stop()	source	368e6dc6281b685de4eaa791bed1869f6c3ac5993f03d2daf4533a84bfd81932
 function	geekofio.ledger_apply()	owner	(migrator)
 function	geekofio.ledger_apply()	security	definer
 function	geekofio.ledger_apply()	settings	search_path=pg_catalog, pg_temp
@@ -956,12 +964,17 @@ function	geekofio.steward_stop_by_role()	owner	(migrator)
 function	geekofio.steward_stop_by_role()	security	invoker
 function	geekofio.steward_stop_by_role()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_stop_by_role()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.steward_stop_by_role()	source	091c30e5184fb87acdb26a70d3b71a356ebc1bab2c282845e42c71911f0a9932
+function	geekofio.steward_stop_by_role()	source	f88701e2be171cd62df2c91fad30ade369a24d0dc9e8d82cc6aec29d2b3ff866
+function	geekofio.steward_stop_one_a_statement()	owner	(migrator)
+function	geekofio.steward_stop_one_a_statement()	security	invoker
+function	geekofio.steward_stop_one_a_statement()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.steward_stop_one_a_statement()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.steward_stop_one_a_statement()	source	f0a8ecc01b2fddf90652c417ca6c421f07808d19c1f7f465faf3569efc11f6c5
 function	geekofio.steward_take_turn()	owner	(migrator)
 function	geekofio.steward_take_turn()	security	definer
 function	geekofio.steward_take_turn()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_take_turn()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.steward_take_turn()	source	f9a041b390d778f86d50b08209ba1abadd2689f42736e226f235cd3316995f17
+function	geekofio.steward_take_turn()	source	9077b007a41025e368acde6a6c079d5f3e2abddf0439fd884029bebc36dca6ed
 function	geekofio.steward_text_allowed()	owner	(migrator)
 function	geekofio.steward_text_allowed()	security	invoker
 function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_temp
@@ -1606,6 +1619,8 @@ trigger	charter_in_force_turn on geekofio.charter_in_force	definition	CREATE TRI
 trigger	charter_in_force_turn on geekofio.charter_in_force	state	always
 trigger	kept_text_is_unchanged on geekofio.kept_text	definition	CREATE TRIGGER kept_text_is_unchanged BEFORE UPDATE OR TRUNCATE ON geekofio.kept_text FOR EACH STATEMENT EXECUTE FUNCTION geekofio.kept_text_is_unchanged()
 trigger	kept_text_is_unchanged on geekofio.kept_text	state	always
+trigger	kept_text_named_by_stop on geekofio.kept_text	definition	CREATE CONSTRAINT TRIGGER kept_text_named_by_stop AFTER INSERT ON geekofio.kept_text DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (new.by_holder) EXECUTE FUNCTION geekofio.kept_text_named_by_stop()
+trigger	kept_text_named_by_stop on geekofio.kept_text	state	always
 trigger	ledger_apply on geekofio.ledger_transaction	definition	CREATE TRIGGER ledger_apply AFTER INSERT ON geekofio.ledger_transaction FOR EACH ROW EXECUTE FUNCTION geekofio.ledger_apply()
 trigger	ledger_apply on geekofio.ledger_transaction	state	always
 trigger	ledger_authorise on geekofio.ledger_transaction	definition	CREATE TRIGGER ledger_authorise BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW EXECUTE FUNCTION geekofio.ledger_authorise()
@@ -1670,6 +1685,8 @@ trigger	steward_stop_by_role on geekofio.steward_stop	definition	CREATE TRIGGER 
 trigger	steward_stop_by_role on geekofio.steward_stop	state	always
 trigger	steward_stop_is_final on geekofio.steward_stop	definition	CREATE TRIGGER steward_stop_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.steward_stop FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_record_is_final()
 trigger	steward_stop_is_final on geekofio.steward_stop	state	always
+trigger	steward_stop_one_a_statement on geekofio.steward_stop	definition	CREATE TRIGGER steward_stop_one_a_statement AFTER INSERT ON geekofio.steward_stop REFERENCING NEW TABLE AS made FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_stop_one_a_statement()
+trigger	steward_stop_one_a_statement on geekofio.steward_stop	state	always
 trigger	steward_take_turn on geekofio.steward_check_in	definition	CREATE TRIGGER steward_take_turn BEFORE INSERT ON geekofio.steward_check_in FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_take_turn()
 trigger	steward_take_turn on geekofio.steward_check_in	state	always
 trigger	steward_take_turn on geekofio.steward_resume	definition	CREATE TRIGGER steward_take_turn BEFORE INSERT ON geekofio.steward_resume FOR EACH STATEMENT EXECUTE FUNCTION geekofio.steward_take_turn()

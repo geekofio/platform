@@ -133,8 +133,8 @@ pub(super) async fn unlogged(transaction: &mut PgConnection) -> Result<Vec<Act>,
 }
 
 impl Act {
-    /// The entry that records this act: no agent's chain, `allow`, and the fingerprint of the
-    /// steward's words, never the words.
+    /// The entry that records this act: no agent's chain, `allow`, and the fingerprint of any
+    /// words written with it, never the words.
     pub(super) fn entry(
         mut self,
         previous: Option<&Entry>,

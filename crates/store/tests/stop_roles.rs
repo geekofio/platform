@@ -8,7 +8,7 @@ use books::{CHECK_VIOLATION, denied, execute, ok, refused};
 use common::approval::{claim, claim_code, digest_of, file, intact, publish, roles};
 use common::audit::{append, assert_sound, database_code};
 use common::planted::PLANTED;
-use common::{DAY, LAPSED, check_in, decide, migrate, run, session};
+use common::{DAY, LAPSED, check_in, code, decide, migrate, run, session};
 use geekofio_store::approval::{self, Claim};
 use geekofio_store::lease::{self, LeaseState};
 use geekofio_store::stop::{self, NoteError, StopError};
@@ -153,7 +153,7 @@ async fn no_writer_says_which_role_stopped(pool: PgPool) {
     }
     ok(&holder, STOP).await;
     ok(&steward, STOP).await;
-    // The tables' owner may name the column, and is overruled.
+    // The tables' owner, a superuser here, may name the column and is overruled.
     let replica = session(&pool, "set session_replication_role = replica").await;
     for owner in [&pool, &replica] {
         ok(
@@ -169,16 +169,14 @@ async fn no_writer_says_which_role_stopped(pool: PgPool) {
          reset role",
     )
     .await;
-    let holders = said("geekofio_role_holder");
-    let stewards = said("geekofio_steward");
     assert_eq!(
         by_role(&pool).await,
         [
-            holders.clone(),
-            stewards.clone(),
-            stewards.clone(),
-            stewards,
-            holders
+            said("geekofio_role_holder"),
+            said("geekofio_steward"),
+            said("other"),
+            said("other"),
+            said("geekofio_role_holder")
         ]
     );
 
@@ -523,4 +521,283 @@ async fn an_adopted_role_holder_that_can_do_more_stops_the_migration(pool: PgPoo
         let message = error.as_database_error().map(|e| e.message());
         assert_eq!(message, Some(refusal), "{change}: {error}");
     }
+}
+
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+/// Pins what is still possible: a transaction left open on a stop, even one that writes no
+/// row, holds up whatever waits for the gate.
+#[sqlx::test(migrations = false)]
+async fn an_open_transaction_on_a_stop_holds_up_all_that_waits_for_the_gate(pool: PgPool) {
+    let (gateway, steward, holder) = all(&pool).await;
+    check_in(&steward, DAY).await;
+    let approved = file(&gateway, &publish()).await;
+    let digest = digest_of(&steward, approved).await;
+    approval::decide(&steward, approved, true, &digest)
+        .await
+        .unwrap();
+    let waiting = file(&gateway, &publish()).await;
+    let impatient_steward = session(
+        &pool,
+        "set role geekofio_steward; set lock_timeout = '200ms'",
+    )
+    .await;
+    let impatient_gateway = session(
+        &pool,
+        "set role geekofio_gateway; set lock_timeout = '200ms'",
+    )
+    .await;
+
+    let mut open = holder.begin().await.unwrap();
+    sqlx::raw_sql(
+        "insert into geekofio.steward_stop (text_id) select 1 where false;
+         set local idle_in_transaction_session_timeout = 0",
+    )
+    .execute(&mut *open)
+    .await
+    .unwrap();
+
+    let resume = "insert into geekofio.steward_resume (stop_id, text_id, fingerprint)
+        values (1, 1, decode(repeat('00', 32), 'hex'))";
+    let check = "insert into geekofio.steward_check_in (expires_at)
+        values (now() + interval '1 day')";
+    let decision = format!(
+        "insert into geekofio.approval_decision (request_id, approved, digest)
+         select id, true, digest from geekofio.approval_request where id = {}",
+        waiting.0
+    );
+    let used = format!(
+        "insert into geekofio.approval_use (request_id) values ({})",
+        approved.0
+    );
+    for sql in [STOP, resume, check, &decision] {
+        refused(&impatient_steward, sql, LOCK_NOT_AVAILABLE, None).await;
+    }
+    refused(&impatient_gateway, used.clone(), LOCK_NOT_AVAILABLE, None).await;
+    // Not stopped, and the lease still runs.
+    let reading = lease::read(&gateway).await;
+    assert!(
+        matches!(reading.state(), LeaseState::Current),
+        "{reading:?}"
+    );
+
+    open.rollback().await.unwrap();
+    ok(&impatient_gateway, used).await;
+    ok(&impatient_steward, decision).await;
+    ok(&impatient_steward, STOP).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_transaction_that_writes_the_gate_cannot_be_prepared(pool: PgPool) {
+    let (_, steward, holder) = all(&pool).await;
+    let (setting, database): (String, String) = sqlx::query_as(
+        "select pg_catalog.current_setting('max_prepared_transactions'),
+                pg_catalog.current_database()::text",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // CI turns prepared transactions on. With them off, nothing can be prepared at all.
+    let enabled = setting != "0";
+    if std::env::var_os("REQUIRE_PREPARED_TRANSACTIONS").is_some() {
+        assert!(enabled, "max_prepared_transactions is 0");
+    }
+    // feature_not_supported, object_not_in_prerequisite_state
+    let refusal = if enabled { "0A000" } else { "55000" };
+    for (role, sql) in [
+        (&holder, STOP),
+        (
+            &holder,
+            "insert into geekofio.steward_stop (text_id) select 1 where false",
+        ),
+        (
+            &holder,
+            "savepoint one; insert into geekofio.steward_stop default values;
+             release savepoint one",
+        ),
+        (&steward, STOP),
+        (
+            &steward,
+            "insert into geekofio.steward_check_in (expires_at)
+             select now() + interval '1 day' where false",
+        ),
+    ] {
+        let mut open = role.begin().await.unwrap();
+        sqlx::raw_sql(sql).execute(&mut *open).await.unwrap();
+        // Names are the cluster's, so each database takes its own.
+        let prepare = format!("prepare transaction '{database}'");
+        let prepared = sqlx::raw_sql(AssertSqlSafe(prepare))
+            .execute(&mut *open)
+            .await;
+        if prepared.is_ok() {
+            // Left behind, it would hold this database open.
+            run_as(&pool, format!("rollback prepared '{database}'")).await;
+        }
+        let error = prepared.expect_err(sql);
+        assert_eq!(code(&error).as_deref(), Some(refusal), "{sql}: {error}");
+    }
+}
+
+async fn run_as(pool: &PgPool, sql: String) {
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn one_statement_makes_at_most_one_stop(pool: PgPool) {
+    let (_, steward, holder) = all(&pool).await;
+    let of = |rows: u32| {
+        format!(
+            "insert into geekofio.steward_stop (text_id)
+             select null::bigint from pg_catalog.generate_series(1, {rows})"
+        )
+    };
+    let replica = session(&pool, "set session_replication_role = replica").await;
+    let by = Some("steward_stop_one_a_statement");
+    for role in [&holder, &steward, &pool, &replica] {
+        refused(role, of(2), CHECK_VIOLATION, by).await;
+    }
+    assert_eq!(by_role(&pool).await, Vec::<Option<String>>::new());
+    ok(&holder, of(1)).await;
+    ok(&holder, of(0)).await;
+    assert_eq!(by_role(&pool).await.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_holder_keeps_a_text_only_with_the_stop_that_names_it(pool: PgPool) {
+    let (gateway, steward, holder) = all(&pool).await;
+    let alone = "insert into geekofio.kept_text (body) values ('x')";
+    let by = Some("kept_text_named_by_stop");
+    refused(&holder, alone, CHECK_VIOLATION, by).await;
+    let replica = session(
+        &pool,
+        "set session_replication_role = replica; set role geekofio_role_holder",
+    )
+    .await;
+    refused(&replica, alone, CHECK_VIOLATION, by).await;
+    let kept = text::keep(&holder, "x").await;
+    assert!(
+        matches!(kept, Err(text::TextError::Database(_))),
+        "{kept:?}"
+    );
+
+    // A stop that was checked and then rolled back names nothing.
+    let mut open = holder.begin().await.unwrap();
+    let id: i64 =
+        sqlx::query_scalar("insert into geekofio.kept_text (body) values ('x') returning id")
+            .fetch_one(&mut *open)
+            .await
+            .unwrap();
+    let named = format!(
+        "savepoint stop;
+         insert into geekofio.steward_stop (text_id, fingerprint)
+             values ({id}, decode(repeat('00', 32), 'hex'));
+         set constraints all immediate;
+         rollback to savepoint stop"
+    );
+    sqlx::raw_sql(AssertSqlSafe(named))
+        .execute(&mut *open)
+        .await
+        .unwrap();
+    let error = open.commit().await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some(CHECK_VIOLATION), "{error}");
+    assert_eq!(texts(&pool).await, 0);
+
+    let made = stop::stop(&holder, Some(NOTE)).await.unwrap();
+    assert!(made.note_lost.is_none(), "{:?}", made.note_lost);
+    text::keep(&steward, "the steward's").await.unwrap();
+    text::keep(&gateway, "the gateway's").await.unwrap();
+    assert_eq!(texts(&pool).await, 3);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_with_no_role_recorded_is_logged_without_one(pool: PgPool) {
+    migrate(&pool).await;
+    run(
+        &pool,
+        "alter table geekofio.steward_stop disable trigger steward_stop_by_role;
+         insert into geekofio.steward_stop default values;
+         alter table geekofio.steward_stop enable always trigger steward_stop_by_role",
+    )
+    .await;
+    append(&pool).await;
+    let context: String = sqlx::query_scalar(
+        "select context::text from geekofio.audit_entry where resource like 'Geekofio::Stop::%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(context.contains("atMicros"), "{context}");
+    assert!(!context.contains("byRole"), "{context}");
+    assert_sound(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_role_made_before_the_migration_keeps_nothing_it_was_given(pool: PgPool) {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+    let mut files: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    let (before, after): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name < "0031"
+    });
+    assert!(!after.is_empty());
+    for path in before {
+        run_as(&pool, std::fs::read_to_string(path).unwrap()).await;
+    }
+    run(
+        &pool,
+        "do $$ begin create role geekofio_role_holder nologin;
+         exception when duplicate_object or unique_violation then null; end $$;
+         grant create on schema geekofio to geekofio_role_holder;
+         grant select on geekofio.ledger_account to geekofio_role_holder;
+         grant usage on sequence geekofio.steward_stop_id_seq to geekofio_role_holder;
+         grant execute on function geekofio.agent_retire_expired() to geekofio_role_holder",
+    )
+    .await;
+    for path in after {
+        run_as(&pool, std::fs::read_to_string(path).unwrap()).await;
+    }
+
+    let grants: Vec<(String, String)> = sqlx::query_as(
+        "with acls as (
+            select 'schema ' || nspname as target, (aclexplode(nspacl)).*
+              from pg_namespace where nspname = 'geekofio'
+            union all
+            select relname || '.*', (aclexplode(relacl)).*
+              from pg_class where relnamespace = 'geekofio'::regnamespace
+            union all
+            select relname || '.' || attname, (aclexplode(attacl)).*
+              from pg_attribute join pg_class on pg_class.oid = attrelid
+             where relnamespace = 'geekofio'::regnamespace
+            union all
+            select proname || '()', (aclexplode(proacl)).*
+              from pg_proc where pronamespace = 'geekofio'::regnamespace
+         )
+         select privilege_type::text, target::text from acls
+          where grantee = 'geekofio_role_holder'::regrole
+          order by 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = [
+        ("INSERT", "kept_text.body"),
+        ("INSERT", "steward_stop.fingerprint"),
+        ("INSERT", "steward_stop.text_id"),
+        ("SELECT", "kept_text.body"),
+        ("SELECT", "kept_text.by_steward"),
+        ("SELECT", "kept_text.id"),
+        ("SELECT", "kept_text.key"),
+        ("SELECT", "steward_resume.*"),
+        ("SELECT", "steward_stop.*"),
+        ("USAGE", "schema geekofio"),
+    ]
+    .map(|(privilege, target)| (privilege.to_owned(), target.to_owned()));
+    assert_eq!(grants, expected);
 }

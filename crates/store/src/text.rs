@@ -65,8 +65,8 @@ const READ: &str = "select body from geekofio.kept_text where id operator(pg_cat
 
 const DELETE: &str = "delete from geekofio.kept_text where id operator(pg_catalog.=) $1";
 
-/// Keeps `body`, at most 4096 bytes of it. The pool must hold the gateway's, the steward's or a
-/// role holder's role.
+/// Keeps `body`, at most 4096 bytes of it. The pool must hold the gateway's or the steward's
+/// role. A role holder's text is kept only with the stop that names it.
 pub async fn keep(pool: &PgPool, body: &str) -> Result<(TextId, Fingerprint), TextError> {
     let mut transaction = durable::begin_bounded(pool, durable::PATIENCE).await?;
     let kept = add(&mut transaction, body).await?;

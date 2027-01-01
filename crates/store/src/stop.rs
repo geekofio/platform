@@ -1,5 +1,5 @@
-//! The steward's stop, charter 3.6. Only a resume with a written reason ends one, and it renews
-//! no lease. Notes and reasons are kept where they can be deleted, charter 3.7.
+//! The stop, charter 3.6. Only the steward's resume with a written reason ends one, and it
+//! renews no lease. Notes and reasons are kept where they can be deleted, charter 3.7.
 
 use std::time::SystemTime;
 
@@ -12,7 +12,8 @@ use crate::{StoreError, durable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopId(pub i64);
 
-/// What the steward wrote. [`text::read`] gives it until it is deleted.
+/// What was written with a stop or a resume. [`text::read`] gives it to the steward until it is
+/// deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
     pub text: TextId,

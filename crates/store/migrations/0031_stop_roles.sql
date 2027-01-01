@@ -48,12 +48,16 @@ alter table geekofio.steward_stop
             'geekofio_steward', 'geekofio_role_holder', 'other']::pg_catalog.text[]));
 
 -- The role the writer acts as, never a login's name. It must stay security invoker, or
--- `current_user` would be the function's owner. A writer with neither role is not refused.
+-- `current_user` would be the function's owner. A superuser holds every role and acts as
+-- neither. A writer with neither role is not refused.
 create function geekofio.steward_stop_by_role() returns pg_catalog.trigger
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
 begin
     new.by_role := case
+        when (select r.rolsuper from pg_catalog.pg_roles r
+               where r.rolname operator(pg_catalog.=) current_user)
+            then 'other'
         when pg_catalog.pg_has_role(current_user, 'geekofio_steward'::pg_catalog.name, 'usage')
             then 'geekofio_steward'
         when pg_catalog.pg_has_role(
@@ -92,24 +96,108 @@ create policy kept_text_role_holder_reads on geekofio.kept_text
 create policy kept_text_role_holder_writes on geekofio.kept_text
     for insert to geekofio_role_holder with check (true);
 
+-- The log takes every stop at its next append, under its lock, so one statement makes one.
+create function geekofio.steward_stop_one_a_statement() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if (select pg_catalog.count(*) from made) operator(pg_catalog.>) 1 then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'steward_stop_one_a_statement',
+            message = 'one statement makes at most one stop';
+    end if;
+    return null;
+end
+$$;
+
+create trigger steward_stop_one_a_statement after insert on geekofio.steward_stop
+    referencing new table as made
+    for each statement execute function geekofio.steward_stop_one_a_statement();
+
+alter table geekofio.steward_stop enable always trigger steward_stop_one_a_statement;
+
+-- Whether a role holder wrote the text, as its stop's `by_role` would say.
+alter table geekofio.kept_text add column by_holder pg_catalog.bool not null default false;
+alter table geekofio.kept_text
+    alter column by_holder set default
+        pg_catalog.pg_has_role(
+            current_user, 'geekofio_role_holder'::pg_catalog.name, 'usage')
+        and not pg_catalog.pg_has_role(
+            current_user, 'geekofio_steward'::pg_catalog.name, 'usage');
+
+-- A role holder keeps a text only as a stop's note. Looked at when the transaction commits,
+-- since the text is written ahead of the stop that names it.
+create function geekofio.kept_text_named_by_stop() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if not exists (
+        select from geekofio.steward_stop s where s.text_id operator(pg_catalog.=) new.id)
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'kept_text_named_by_stop',
+            message = 'a role holder''s text is kept only with the stop that names it';
+    end if;
+    return null;
+end
+$$;
+
+create constraint trigger kept_text_named_by_stop after insert on geekofio.kept_text
+    deferrable initially deferred
+    for each row when (new.by_holder)
+    execute function geekofio.kept_text_named_by_stop();
+
+alter table geekofio.kept_text enable always trigger kept_text_named_by_stop;
+
+-- PostgreSQL will not prepare a transaction that has run `notify`, so no lock on the gate
+-- outlives its session. Where nothing can be prepared, no stop depends on the notify queue.
+create or replace function geekofio.steward_take_turn() returns pg_catalog.trigger
+    language plpgsql security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if pg_catalog.current_setting('transaction_isolation')
+        operator(pg_catalog.<>) 'read committed'
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'steward_write_read_committed',
+            message = 'the lease and the stop record are written at read committed';
+    end if;
+    lock table geekofio.steward_gate in exclusive mode;
+    perform pg_catalog.set_config('idle_in_transaction_session_timeout', '3s', true);
+    if pg_catalog.current_setting('max_prepared_transactions') operator(pg_catalog.<>) '0' then
+        perform pg_catalog.pg_notify('geekofio_steward_gate', '');
+    end if;
+    return null;
+end
+$$;
+
 -- A role that could execute a trigger function could attach it to a table of its own.
 revoke all on function geekofio.steward_stop_by_role() from public;
+revoke all on function geekofio.steward_stop_one_a_statement() from public;
+revoke all on function geekofio.kept_text_named_by_stop() from public;
 
 do $$
 declare
+    target pg_catalog.text;
     grantee pg_catalog.text;
 begin
-    for grantee in
-        select coalesce(pg_catalog.quote_ident(r.rolname::pg_catalog.text), 'public')
+    for target, grantee in
+        select p.oid::pg_catalog.regprocedure::pg_catalog.text,
+               coalesce(pg_catalog.quote_ident(r.rolname::pg_catalog.text), 'public')
           from pg_catalog.pg_proc p
          cross join lateral pg_catalog.aclexplode(p.proacl) a
           left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
-         where p.oid operator(pg_catalog.=)
-                   'geekofio.steward_stop_by_role()'::pg_catalog.regprocedure::pg_catalog.oid
+         where p.oid operator(pg_catalog.=) any (array[
+                   'geekofio.steward_stop_by_role()'::pg_catalog.regprocedure,
+                   'geekofio.steward_stop_one_a_statement()'::pg_catalog.regprocedure,
+                   'geekofio.kept_text_named_by_stop()'::pg_catalog.regprocedure
+               ]::pg_catalog.oid[])
            and a.grantee operator(pg_catalog.<>) p.proowner
     loop
-        execute pg_catalog.format(
-            'revoke all on function geekofio.steward_stop_by_role() from %s', grantee);
+        execute pg_catalog.format('revoke all on function %s from %s', target, grantee);
     end loop;
 end
 $$;
