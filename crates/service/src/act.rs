@@ -14,13 +14,13 @@ use geekofio_store::action::{
 };
 use geekofio_store::approval::{self, Claim, RequestId, Standing};
 use geekofio_store::ledger::LedgerError;
-use geekofio_store::{StoreError, Transaction, transaction};
+use geekofio_store::{StoreError, Transaction, lease, transaction};
 
 use crate::call::check_actor;
 use crate::effect::{Effect, EffectError};
 use crate::ending::{denied, end, ended_as, replay};
 use crate::flag;
-use crate::logged::{Judged, approval_named, completed};
+use crate::logged::{Judged, Subject, approval_named, completed};
 use crate::recheck::{Subordinate, current};
 use crate::request::{Stage, to_context};
 use crate::{ApprovalRefusal, Call, Gateway, ServiceError, Tier};
@@ -68,9 +68,9 @@ impl Gateway {
     /// steward or refuses it. One key has at most one effect.
     ///
     /// A forbidden call is refused, flagged and logged each time it is made, and takes no key.
-    /// One that only the registry shows to be forbidden, for a wider kind, counts toward the
-    /// cap below first, and gets [`ServiceError::Registry`] if the registry cannot be read.
-    /// For any other, a key that another call is acting on, in this process or another, gives
+    /// One that only the registry shows to be forbidden, for a wider kind, is flagged at the cap
+    /// below too. A create or fund whose kinds cannot be read gives [`ServiceError::Registry`],
+    /// takes no key, and is logged as `registry_unreadable` if the log can take it. For any other, a key that another call is acting on, in this process or another, gives
     /// [`ServiceError::InFlight`], as does a call of an agent that has
     /// [`MAX_CALLS_PER_AGENT`](crate::MAX_CALLS_PER_AGENT) running here, and a key that names a
     /// different request is a conflict. None of these is logged.
@@ -99,16 +99,23 @@ impl Gateway {
             return self.unkeyed(agent, &call).await;
         }
         let caller = agent.to_string();
-        let _place = self
-            .admission
-            .place(&caller)
-            .ok_or(ServiceError::InFlight)?;
+        let Some(_place) = self.admission.place(&caller) else {
+            // With no place left, only a call that has to be flagged goes on.
+            return match self.records().wider_kind(agent, &call).await {
+                Ok(true) => self.unkeyed(agent, &call).await,
+                _ => Err(ServiceError::InFlight),
+            };
+        };
         // Ahead of the key, which could otherwise answer a wider call without judging it.
-        let wider_kind = self
-            .records()
-            .wider_kind(agent, &call)
-            .await
-            .map_err(ServiceError::Registry)?;
+        let wider_kind = match self.records().wider_kind(agent, &call).await {
+            Ok(wider_kind) => wider_kind,
+            Err(error) => {
+                if let Err(unlogged) = self.log_unread(agent, &call, &error).await {
+                    tracing::warn!(%agent, %error, %unlogged, "a refused call was not logged");
+                }
+                return Err(ServiceError::Registry(error));
+            }
+        };
         if flag::tier(&call, wider_kind) == Tier::Forbidden {
             return self.unkeyed(agent, &call).await;
         }
@@ -130,6 +137,28 @@ impl Gateway {
         let (_, reason) = ended_as(&outcome)?;
         let sequence = logged.entry.sequence;
         Ok(Acted::Refused { sequence, reason })
+    }
+
+    /// Logs a call that is refused because the registry could not be read. Nothing is decided
+    /// again, so nothing is registered, and no key is taken.
+    async fn log_unread(
+        &self,
+        agent: &EntityUid,
+        call: &Call,
+        error: &StoreError,
+    ) -> Result<(), ServiceError> {
+        let subject = Subject {
+            chain: self.claimed_chain(agent).await,
+            action: call.action_uid().map_err(ServiceError::Name)?,
+            resource: call.logged_resource().map_err(ServiceError::Name)?,
+            reading: lease::read(&self.pool).await,
+        };
+        let message = error.to_string();
+        let decision = Decision::Deny(DenyReason::RegistryUnreadable { message });
+        subject
+            .append(&self.pool, &call.parameters(), &decision)
+            .await?;
+        Ok(())
     }
 
     /// The call, with the right to act on its key held.

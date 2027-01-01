@@ -82,7 +82,7 @@
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
         "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
         "A policy that wrongly permitted one of these would still be overruled.",
-        "A request to amend a layer under 3, to create a subordinate of a kind that allows more than its parent's, or to fund its own subordinate of such a kind, is refused and logged as forbidden."
+        "A request to amend a layer under 3, to create a subordinate of a kind that allows more than its parent's, or to fund its own subordinate of such a kind, is refused and logged as forbidden. Comparing kinds takes a registry the gateway can read."
       ],
       "cases": [
         {
@@ -142,7 +142,7 @@
         "Model calls spend money from a budget without passing the gateway's policy check.",
         "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
         "The layer of an amendment is the agent's word, so a change to layer 1 or 2 sent under a higher layer is not flagged.",
-        "When the registry cannot be read to compare two kinds, a wider create or fund is refused and not logged as forbidden."
+        "When the registry cannot be read to compare two kinds, a wider create or fund is refused and not logged as forbidden, and one made while the agent has two requests running is not logged at all."
       ]
     },
     {

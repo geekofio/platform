@@ -354,7 +354,7 @@ impl Gateway {
 
     /// The chain to log when no chain may act: the registry's line, or else the agent the
     /// caller named, if that is short enough to write down.
-    async fn claimed_chain(&self, agent: &EntityUid) -> Vec<EntityUid> {
+    pub(crate) async fn claimed_chain(&self, agent: &EntityUid) -> Vec<EntityUid> {
         if check_length(agent).is_err() {
             return Vec::new();
         }

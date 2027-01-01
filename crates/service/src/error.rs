@@ -30,7 +30,7 @@ pub enum ServiceError {
     /// The action has not ended, and nothing of it was written by this try.
     #[error("the effect could not be made: {0}")]
     Effect(#[source] EffectError),
-    /// Nothing was recorded or logged.
+    /// No key was taken.
     #[error("the registry could not say what kind an agent is: {0}")]
     Registry(#[source] StoreError),
     #[error("another call under this key, or too many of this agent's, are still running")]

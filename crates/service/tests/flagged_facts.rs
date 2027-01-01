@@ -201,35 +201,75 @@ async fn only_the_actors_own_child_counts_as_its_wider_subordinate(pool: PgPool)
     world.finish().await;
 }
 
+const UNREADABLE: &str = "select on geekofio.agent_kind_action";
+
+async fn revoke(world: &World, what: &str) {
+    let sql = format!("revoke {what} from geekofio_gateway");
+    world.sql(sql).await;
+}
+
+async fn grant(world: &World, what: &str) {
+    let sql = format!("grant {what} to geekofio_gateway");
+    world.sql(sql).await;
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_kind_that_cannot_be_read_is_refused_and_takes_no_key(pool: PgPool) {
+async fn a_kind_that_cannot_be_read_is_logged_and_takes_no_key(pool: PgPool) {
     let world = World::new(pool).await;
     top(&world, &PARENTS).await;
     join(&world, "top", "child", &any::kind()).await;
     let within = || create_of("same", kind("parents", &PARENTS));
-    done(act(&world, "top", "k", within()).await);
+    let created = done(act(&world, "top", "k", within()).await);
     world.tally(2).await;
-    world
-        .sql("revoke select on geekofio.agent_kind_action from geekofio_gateway")
-        .await;
+    let large = || create_for(kind("parents", &PARENTS), THRESHOLD + 1);
+    let id = queued(act(&world, "top", "h", large()).await);
+    world.tally(1).await;
+    world.answer(id, true).await;
+    let agents = world.count("geekofio.agent").await;
+    revoke(&world, UNREADABLE).await;
 
-    for call in [create_of("new", wider()), fund("child", 1), within()] {
-        // Under a used key and under a new one.
-        for key in ["k", "new"] {
-            let failed = try_act(&world, "top", key, call.clone()).await;
-            assert!(
-                matches!(failed, Err(ServiceError::Registry(_))),
-                "{failed:?}"
-            );
-        }
+    let calls = [
+        // A used key, a held one and a new one.
+        ("k", CREATE, create_of("new", wider())),
+        ("k", CREATE, within()),
+        ("h", CREATE, large()),
+        ("new", FUND, fund("child", 1)),
+    ];
+    for (key, action, call) in calls {
+        let failed = try_act(&world, "top", key, call.clone()).await;
+        assert!(
+            matches!(failed, Err(ServiceError::Registry(_))),
+            "{failed:?}"
+        );
+        world.tally(1).await;
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("registry_unreadable"));
+        assert_eq!(row.action, format!("Geekofio::Action::\"{action}\""));
+        assert_eq!(row.chain, [text("top")]);
         let reason = denied(world.call("top", call).await);
         assert!(
             matches!(reason, DenyReason::RegistryUnreadable { .. }),
             "{reason:?}"
         );
     }
-    assert_eq!(world.count("geekofio.action").await, 1);
+    assert_eq!(world.count("geekofio.action").await, 2);
+    assert_eq!(world.count("geekofio.agent").await, agents);
     assert_eq!(listed(&world).await, []);
+
+    // With the log shut too, the error is the same and nothing is written.
+    revoke(&world, "insert on geekofio.audit_entry").await;
+    let failed = try_act(&world, "top", "k", within()).await;
+    assert!(
+        matches!(failed, Err(ServiceError::Registry(_))),
+        "{failed:?}"
+    );
+    world.tally(0).await;
+    grant(&world, "insert on geekofio.audit_entry").await;
+    grant(&world, UNREADABLE).await;
+
+    assert_eq!(done(act(&world, "top", "k", within()).await), created);
+    done(act(&world, "top", "h", large()).await);
+    world.tally(2).await;
     world.finish().await;
 }
 
@@ -374,11 +414,12 @@ async fn a_wider_claim_of_a_held_create_is_flagged_and_spends_nothing(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
-async fn only_a_wider_kind_waits_for_a_place_before_it_is_flagged(pool: PgPool) {
+async fn a_wider_kind_is_flagged_with_no_place_left(pool: PgPool) {
     assert_eq!(MAX_CALLS_PER_AGENT, 2);
     let world = World::new(pool).await;
     top(&world, &PARENTS).await;
     join(&world, "top", "same", &kind("parents", &PARENTS)).await;
+    join(&world, "top", "child", &any::kind()).await;
     let gateway = gateway_over(session(&world.owner, "set role geekofio_gateway", 6).await);
     let ledger = world.hold_table("ledger_transaction", "share").await;
 
@@ -387,14 +428,25 @@ async fn only_a_wider_kind_waits_for_a_place_before_it_is_flagged(pool: PgPool) 
         act_on(&gateway, "top", "b", fund("same", 1)),
         async {
             world.until_waiting(2, "ledger_transaction").await;
-            let call = create_of("new", wider());
-            let third = gateway.act(&uid("top"), &key("c"), call).await;
-            assert!(matches!(third, Err(ServiceError::InFlight)), "{third:?}");
-            let core = act_on(&gateway, "top", "c", amend(1)).await;
-            assert_eq!(refusal(core), ReasonCode::ForbiddenAction);
+            for call in [create_of("new", wider()), fund("child", 1)] {
+                let third = act_on(&gateway, "top", "c", call).await;
+                assert_eq!(refusal(third), ReasonCode::ForbiddenAction);
+            }
+            let within = gateway.act(&uid("top"), &key("c"), fund("same", 1)).await;
+            assert!(matches!(within, Err(ServiceError::InFlight)), "{within:?}");
+            // A kind that cannot be read is not taken for a wider one.
+            revoke(&world, UNREADABLE).await;
+            let unread = gateway.act(&uid("top"), &key("c"), fund("child", 1)).await;
+            assert!(matches!(unread, Err(ServiceError::InFlight)), "{unread:?}");
+            grant(&world, UNREADABLE).await;
             ledger.commit().await.unwrap();
         }
     );
     done(first);
     done(second);
+    assert_eq!(
+        listed(&world).await,
+        [attempt("top", CREATE), attempt("top", FUND)]
+    );
+    assert_eq!(world.count("geekofio.action").await, 2);
 }
