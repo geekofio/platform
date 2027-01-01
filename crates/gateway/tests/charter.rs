@@ -229,12 +229,32 @@ fn a_fact_of_the_wrong_type_is_an_invalid_request() {
         let denied = (text(case, "permitted"), text(case, "autonomous"));
         assert_eq!(denied, ("deny", "deny"), "{name}");
         let got = run_case(&engine, case);
-        assert!(
-            matches!(&got, Decision::Deny(DenyReason::InvalidRequest { principal, .. })
-                if *principal == geekofio("Agent", "a")),
-            "{name}: {got:?}"
-        );
+        assert!(invalid(&got), "{name}: {got:?}");
+
+        // With the type put right the request is taken, so nothing else is wrong with it.
+        let righted = run_case(&engine, &retyped(case));
+        assert!(!invalid(&righted), "{name}: {righted:?}");
     }
+}
+
+fn invalid(decision: &Decision) -> bool {
+    matches!(decision, Decision::Deny(DenyReason::InvalidRequest { principal, .. })
+        if *principal == geekofio("Agent", "a"))
+}
+
+/// The case with its one fact written as a string turned into what the string says.
+fn retyped(case: &Value) -> Value {
+    let mut case = case.clone();
+    let context = case["context"].as_object_mut().unwrap();
+    let mut strings = 0;
+    for value in context.values_mut() {
+        if let Some(written) = value.as_str() {
+            *value = serde_json::from_str(written).unwrap();
+            strings += 1;
+        }
+    }
+    assert_eq!(strings, 1, "{case}");
+    case
 }
 
 // root (orchestrator) has two children, child and sibling. grandchild is under child.

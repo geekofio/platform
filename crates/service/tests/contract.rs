@@ -435,8 +435,7 @@ fn values(key: &str) -> Vec<Option<RestrictedExpression>> {
 }
 
 /// Every context the schema takes for this call, each fact true, false and absent. There are
-/// 3 to the 9th for a message to a business, so they are made one at a time, and a caller that
-/// has its answer stops.
+/// 3 to the 9th for a message to a business, so they are made one at a time.
 fn contexts(call: &Call) -> impl Iterator<Item = Context> {
     let axes: Vec<_> = call
         .context_keys()
@@ -490,7 +489,7 @@ fn obtainable(engine: &Engine, chain: &[&str], call: &Call) -> bool {
         .unwrap();
     let entities = entities(chain, call, &resource);
     let principals: Vec<_> = chain.iter().copied().map(uid).collect();
-    contexts(call).any(|context| {
+    contexts(call).fold(false, |obtained, context| {
         let answer = engine.decide(&ActionRequest {
             chain: &principals,
             action: &action,
@@ -509,7 +508,7 @@ fn obtainable(engine: &Engine, chain: &[&str], call: &Call) -> bool {
             ),
             "{call:?}: {answer:?}: {REREAD}"
         );
-        !matches!(answer, Decision::Deny(_))
+        obtained || !matches!(answer, Decision::Deny(_))
     })
 }
 
@@ -527,11 +526,37 @@ fn only_the_forbidden_tier_can_never_be_obtained() {
     }
 }
 
-/// Every action that applies to something. The tiers' groups apply to nothing.
-fn charters() -> Actions {
+fn schema_json() -> Value {
     let source = charter_file("schema.cedarschema");
     let (fragment, _) = SchemaFragment::from_cedarschema_str(&source).unwrap();
-    let json = fragment.to_json_value().unwrap();
+    fragment.to_json_value().unwrap()
+}
+
+/// The facts of an action that applies to `applies`.
+fn facts_of<'a>(json: &'a Value, applies: &'a Value) -> Option<&'a serde_json::Map<String, Value>> {
+    // A context is written out, or names a type the namespace declares once.
+    let context = applies.get("context")?;
+    let written = context["name"].as_str().or(context["type"].as_str());
+    let declared = written.and_then(|name| json["Geekofio"]["commonTypes"].get(name));
+    declared.unwrap_or(context).get("attributes")?.as_object()
+}
+
+#[test]
+fn the_facts_never_left_out_are_those_the_schema_requires() {
+    let json = schema_json();
+    let actions = json["Geekofio"]["actions"].as_object().unwrap();
+    let facts = actions
+        .values()
+        .filter_map(|action| facts_of(&json, action.get("appliesTo")?));
+    for (key, fact) in facts.flatten() {
+        let required = fact.get("required").and_then(Value::as_bool) != Some(false);
+        assert_eq!(required, REQUIRED.contains(&key.as_str()), "{key}: {fact}");
+    }
+}
+
+/// Every action that applies to something. The tiers' groups apply to nothing.
+fn charters() -> Actions {
+    let json = schema_json();
     let actions = json["Geekofio"]["actions"].as_object().unwrap();
     actions
         .iter()
@@ -543,16 +568,8 @@ fn charters() -> Actions {
                 .iter()
                 .map(|kind| kind.as_str().unwrap().to_owned())
                 .collect();
-            // A context is written out, or names a type the namespace declares once.
-            let context = applies.get("context").map(|context| {
-                let written = context["name"].as_str().or(context["type"].as_str());
-                let declared = written.and_then(|name| json["Geekofio"]["commonTypes"].get(name));
-                declared.unwrap_or(context)
-            });
-            let keys = context
-                .and_then(|context| context.get("attributes"))
-                .and_then(Value::as_object)
-                .map(|keys| keys.keys().cloned().collect())
+            let keys = facts_of(&json, applies)
+                .map(|facts| facts.keys().cloned().collect())
                 .unwrap_or_default();
             (name.clone(), (types, keys))
         })
