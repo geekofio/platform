@@ -170,167 +170,235 @@ jobs:
             advisory: true
           - name: store-0
             select: --package geekofio-store
-            shard: 0/36
+            shard: 0/48
             advisory: true
           - name: store-1
             select: --package geekofio-store
-            shard: 1/36
+            shard: 1/48
             advisory: true
           - name: store-2
             select: --package geekofio-store
-            shard: 2/36
+            shard: 2/48
             advisory: true
           - name: store-3
             select: --package geekofio-store
-            shard: 3/36
+            shard: 3/48
             advisory: true
           - name: store-4
             select: --package geekofio-store
-            shard: 4/36
+            shard: 4/48
             advisory: true
           - name: store-5
             select: --package geekofio-store
-            shard: 5/36
+            shard: 5/48
             advisory: true
           - name: store-6
             select: --package geekofio-store
-            shard: 6/36
+            shard: 6/48
             advisory: true
           - name: store-7
             select: --package geekofio-store
-            shard: 7/36
+            shard: 7/48
             advisory: true
           - name: store-8
             select: --package geekofio-store
-            shard: 8/36
+            shard: 8/48
             advisory: true
           - name: store-9
             select: --package geekofio-store
-            shard: 9/36
+            shard: 9/48
             advisory: true
           - name: store-10
             select: --package geekofio-store
-            shard: 10/36
+            shard: 10/48
             advisory: true
           - name: store-11
             select: --package geekofio-store
-            shard: 11/36
+            shard: 11/48
             advisory: true
           - name: store-12
             select: --package geekofio-store
-            shard: 12/36
+            shard: 12/48
             advisory: true
           - name: store-13
             select: --package geekofio-store
-            shard: 13/36
+            shard: 13/48
             advisory: true
           - name: store-14
             select: --package geekofio-store
-            shard: 14/36
+            shard: 14/48
             advisory: true
           - name: store-15
             select: --package geekofio-store
-            shard: 15/36
+            shard: 15/48
             advisory: true
           - name: store-16
             select: --package geekofio-store
-            shard: 16/36
+            shard: 16/48
             advisory: true
           - name: store-17
             select: --package geekofio-store
-            shard: 17/36
+            shard: 17/48
             advisory: true
           - name: store-18
             select: --package geekofio-store
-            shard: 18/36
+            shard: 18/48
             advisory: true
           - name: store-19
             select: --package geekofio-store
-            shard: 19/36
+            shard: 19/48
             advisory: true
           - name: store-20
             select: --package geekofio-store
-            shard: 20/36
+            shard: 20/48
             advisory: true
           - name: store-21
             select: --package geekofio-store
-            shard: 21/36
+            shard: 21/48
             advisory: true
           - name: store-22
             select: --package geekofio-store
-            shard: 22/36
+            shard: 22/48
             advisory: true
           - name: store-23
             select: --package geekofio-store
-            shard: 23/36
+            shard: 23/48
             advisory: true
           - name: store-24
             select: --package geekofio-store
-            shard: 24/36
+            shard: 24/48
             advisory: true
           - name: store-25
             select: --package geekofio-store
-            shard: 25/36
+            shard: 25/48
             advisory: true
           - name: store-26
             select: --package geekofio-store
-            shard: 26/36
+            shard: 26/48
             advisory: true
           - name: store-27
             select: --package geekofio-store
-            shard: 27/36
+            shard: 27/48
             advisory: true
           - name: store-28
             select: --package geekofio-store
-            shard: 28/36
+            shard: 28/48
             advisory: true
           - name: store-29
             select: --package geekofio-store
-            shard: 29/36
+            shard: 29/48
             advisory: true
           - name: store-30
             select: --package geekofio-store
-            shard: 30/36
+            shard: 30/48
             advisory: true
           - name: store-31
             select: --package geekofio-store
-            shard: 31/36
+            shard: 31/48
             advisory: true
           - name: store-32
             select: --package geekofio-store
-            shard: 32/36
+            shard: 32/48
             advisory: true
           - name: store-33
             select: --package geekofio-store
-            shard: 33/36
+            shard: 33/48
             advisory: true
           - name: store-34
             select: --package geekofio-store
-            shard: 34/36
+            shard: 34/48
             advisory: true
           - name: store-35
             select: --package geekofio-store
-            shard: 35/36
+            shard: 35/48
+            advisory: true
+          - name: store-36
+            select: --package geekofio-store
+            shard: 36/48
+            advisory: true
+          - name: store-37
+            select: --package geekofio-store
+            shard: 37/48
+            advisory: true
+          - name: store-38
+            select: --package geekofio-store
+            shard: 38/48
+            advisory: true
+          - name: store-39
+            select: --package geekofio-store
+            shard: 39/48
+            advisory: true
+          - name: store-40
+            select: --package geekofio-store
+            shard: 40/48
+            advisory: true
+          - name: store-41
+            select: --package geekofio-store
+            shard: 41/48
+            advisory: true
+          - name: store-42
+            select: --package geekofio-store
+            shard: 42/48
+            advisory: true
+          - name: store-43
+            select: --package geekofio-store
+            shard: 43/48
+            advisory: true
+          - name: store-44
+            select: --package geekofio-store
+            shard: 44/48
+            advisory: true
+          - name: store-45
+            select: --package geekofio-store
+            shard: 45/48
+            advisory: true
+          - name: store-46
+            select: --package geekofio-store
+            shard: 46/48
+            advisory: true
+          - name: store-47
+            select: --package geekofio-store
+            shard: 47/48
             advisory: true
           - name: steward-0
             select: --package geekofio-steward
-            shard: 0/5
+            shard: 0/10
             advisory: true
           - name: steward-1
             select: --package geekofio-steward
-            shard: 1/5
+            shard: 1/10
             advisory: true
           - name: steward-2
             select: --package geekofio-steward
-            shard: 2/5
+            shard: 2/10
             advisory: true
           - name: steward-3
             select: --package geekofio-steward
-            shard: 3/5
+            shard: 3/10
             advisory: true
           - name: steward-4
             select: --package geekofio-steward
-            shard: 4/5
+            shard: 4/10
+            advisory: true
+          - name: steward-5
+            select: --package geekofio-steward
+            shard: 5/10
+            advisory: true
+          - name: steward-6
+            select: --package geekofio-steward
+            shard: 6/10
+            advisory: true
+          - name: steward-7
+            select: --package geekofio-steward
+            shard: 7/10
+            advisory: true
+          - name: steward-8
+            select: --package geekofio-steward
+            shard: 8/10
+            advisory: true
+          - name: steward-9
+            select: --package geekofio-steward
+            shard: 9/10
             advisory: true
           - name: fetch-0
             select: --package geekofio-fetch
