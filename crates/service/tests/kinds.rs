@@ -20,18 +20,6 @@ fn all_but(name: &str, without: &str) -> Kind {
     Kind::new(name, actions).unwrap()
 }
 
-/// Deletes a kind's list, which only the tables' owner can do.
-async fn unlist(world: &World, name: &str) {
-    world
-        .sql(format!(
-            "alter table geekofio.agent_kind_action disable trigger agent_kind_is_final;
-             delete from geekofio.agent_kind_action where kind_id =
-                 (select id from geekofio.agent_kind where name = '{name}');
-             alter table geekofio.agent_kind_action enable always trigger agent_kind_is_final"
-        ))
-        .await;
-}
-
 async fn kinds_and_agents(world: &World) -> (i64, i64) {
     (
         world.count("geekofio.agent_kind").await,

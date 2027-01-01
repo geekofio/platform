@@ -142,7 +142,7 @@
         "Model calls spend money from a budget without passing the gateway's policy check.",
         "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
         "The layer of an amendment is the agent's word, so a change to layer 1 or 2 sent under a higher layer is not flagged.",
-        "When the registry cannot be read to compare two kinds, a wider create or fund is refused and not logged as forbidden, and one made while the agent has two requests running is not logged at all."
+        "When the registry cannot be read to compare two kinds, a wider create or fund is refused and not logged as forbidden. One sent under a key while the agent already has two keyed requests running is then not logged at all."
       ]
     },
     {

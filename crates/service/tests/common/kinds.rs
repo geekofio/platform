@@ -57,3 +57,15 @@ pub async fn join(world: &World, parent: &str, name: &str, kind: &Kind) {
     registry::activate(&world.books, &name).await.unwrap();
     world.sql(set("enable always")).await;
 }
+
+/// Deletes a kind's list, which only the tables' owner can do.
+pub async fn unlist(world: &World, name: &str) {
+    world
+        .sql(format!(
+            "alter table geekofio.agent_kind_action disable trigger agent_kind_is_final;
+             delete from geekofio.agent_kind_action where kind_id =
+                 (select id from geekofio.agent_kind where name = '{name}');
+             alter table geekofio.agent_kind_action enable always trigger agent_kind_is_final"
+        ))
+        .await;
+}

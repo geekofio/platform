@@ -274,6 +274,32 @@ async fn a_kind_that_cannot_be_read_is_logged_and_takes_no_key(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn the_entry_for_an_unread_kind_says_who_asked_for_what(pool: PgPool) {
+    let world = World::new(pool).await;
+    top(&world, &PARENTS).await;
+    join(&world, "top", "middle", &kind("parents", &PARENTS)).await;
+    join(&world, "middle", "odd", &kind("odd", &["readTask"])).await;
+    unlist(&world, "odd").await;
+
+    let failed = try_act(&world, "middle", "k", fund("odd", 7)).await;
+
+    assert!(
+        matches!(failed, Err(ServiceError::Registry(_))),
+        "{failed:?}"
+    );
+    world.tally(1).await;
+    let row = world.last().await;
+    assert_eq!(row.reason.as_deref(), Some("registry_unreadable"));
+    assert_eq!(row.chain, [text("top"), text("middle")]);
+    assert_eq!(row.resource, text("odd"));
+    assert_eq!(
+        row.context,
+        r#"[[null,"record",1],["amountMicros","long",7]]"#
+    );
+    world.finish().await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_retired_or_expired_agents_wider_kind_is_flagged(pool: PgPool) {
     let world = World::new(pool).await;
     top(&world, &PARENTS).await;
@@ -449,4 +475,6 @@ async fn a_wider_kind_is_flagged_with_no_place_left(pool: PgPool) {
         [attempt("top", CREATE), attempt("top", FUND)]
     );
     assert_eq!(world.count("geekofio.action").await, 2);
+    // The two flagged, and an allow and a done for each fund. The calls turned away log none.
+    assert_eq!(world.entries().await, 6);
 }

@@ -69,8 +69,10 @@ impl Gateway {
     ///
     /// A forbidden call is refused, flagged and logged each time it is made, and takes no key.
     /// One that only the registry shows to be forbidden, for a wider kind, is flagged at the cap
-    /// below too. A create or fund whose kinds cannot be read gives [`ServiceError::Registry`],
-    /// takes no key, and is logged as `registry_unreadable` if the log can take it. For any other, a key that another call is acting on, in this process or another, gives
+    /// below too. Under the cap, a create or fund whose kinds cannot be read gives
+    /// [`ServiceError::Registry`], takes no key, and is logged as `registry_unreadable` if the log
+    /// can take it. At the cap it gives [`ServiceError::InFlight`] and is not logged. For any other,
+    /// a key that another call is acting on, in this process or another, gives
     /// [`ServiceError::InFlight`], as does a call of an agent that has
     /// [`MAX_CALLS_PER_AGENT`](crate::MAX_CALLS_PER_AGENT) running here, and a key that names a
     /// different request is a conflict. None of these is logged.
