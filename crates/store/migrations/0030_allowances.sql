@@ -97,6 +97,31 @@ as $$
                        where s.reservation_id operator(pg_catalog.=) r.id)), 0)
 $$;
 
+-- What model calls made before the month starting at `since` take of its cap: what their open
+-- reservations hold, and what they were charged in it out of what they held. `allowance_spent`
+-- counts neither, since no budget of the month pays them.
+create function geekofio.allowance_carried(since pg_catalog.timestamptz)
+    returns pg_catalog.numeric
+    language sql stable security invoker set search_path = pg_catalog, pg_temp
+as $$
+    select coalesce((
+               select pg_catalog.sum(least(t.amount_micros, r.amount_micros))
+                 from geekofio.ledger_transaction t
+                 join geekofio.model_reservation r
+                   on r.id operator(pg_catalog.=) t.reservation_id
+                where t.excess_billed_micros is null
+                  and t.recorded_at operator(pg_catalog.>=) since
+                  and r.reserved_at operator(pg_catalog.<) since), 0)
+           operator(pg_catalog.+)
+           coalesce((
+               select pg_catalog.sum(r.amount_micros)
+                 from geekofio.model_reservation r
+                where r.reserved_at operator(pg_catalog.<) since
+                  and not exists (
+                      select from geekofio.model_settlement s
+                       where s.reservation_id operator(pg_catalog.=) r.id)), 0)
+$$;
+
 -- Every account a budget moves through, in id order as `ledger_apply` locks them.
 create function geekofio.allowance_lock() returns pg_catalog.void
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -112,9 +137,10 @@ $$;
 -- Brings every free balance to what the allowances give, after what the month has spent. All
 -- of it goes back to the funding source, then each agent that may act is given its allowance
 -- less what it and all below it have spent, first created first, as far as there is money: for
--- a top-level agent the cap, for any other what its parent holds. The caller holds the
--- registry's lock and the month's total.
-create function geekofio.allowance_apply() returns pg_catalog.void
+-- a top-level agent what the cap has left, for any other what its parent holds. The month is
+-- the one the caller read, or the later one already made. The caller holds the registry's lock
+-- and the month's total.
+create function geekofio.allowance_apply(read_month pg_catalog.timestamptz) returns pg_catalog.void
     language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
 as $$
 declare
@@ -131,8 +157,7 @@ begin
     perform geekofio.allowance_lock();
     seen_at := pg_catalog.clock_timestamp();
     -- A clock that has stepped back does not bring back what the later month has spent.
-    select greatest(s.rolled, pg_catalog.date_trunc('month', seen_at, 'UTC')) into month_start
-      from geekofio.spending_total s;
+    select greatest(s.rolled, read_month) into month_start from geekofio.spending_total s;
     select a.id into source from geekofio.ledger_account a
      where a.kind operator(pg_catalog.=) 'funding';
 
@@ -156,7 +181,8 @@ begin
     select coalesce(s.cap_micros operator(pg_catalog.-) coalesce((
                select pg_catalog.sum(geekofio.allowance_spent(a.id, month_start))
                  from geekofio.ledger_account a
-                where a.kind operator(pg_catalog.=) 'agent'), 0), 0)
+                where a.kind operator(pg_catalog.=) 'agent'), 0)
+               operator(pg_catalog.-) geekofio.allowance_carried(month_start), 0)
       into room
       from geekofio.spending_total s;
 
@@ -241,7 +267,7 @@ begin
             constraint = 'ledger_registry_free',
             message = 'the agent registry is being written';
     end if;
-    perform geekofio.allowance_apply();
+    perform geekofio.allowance_apply(this_month);
     update geekofio.spending_total set rolled = greatest(rolled_to, this_month);
 end
 $$;
@@ -370,7 +396,8 @@ begin
       into others
       from roots r;
     if (new.monthly_micros::pg_catalog.numeric operator(pg_catalog.<=)
-            (cap::pg_catalog.numeric operator(pg_catalog.-) others))
+            (cap::pg_catalog.numeric operator(pg_catalog.-) others
+                operator(pg_catalog.-) geekofio.allowance_carried(month_start)))
         is not true
     then
         raise exception using
@@ -392,7 +419,13 @@ begin
         select from geekofio.agent a
          where a.id operator(pg_catalog.=) new.agent_id and a.parent_id is null)
     then
-        perform geekofio.allowance_apply();
+        -- Ahead of the accounts, as every cost takes them. The steward holds both already, and
+        -- the tables' owner may not.
+        perform pg_catalog.pg_advisory_xact_lock_shared(
+            pg_catalog.hashtextextended('geekofio.agent', 0));
+        perform from geekofio.spending_total t for no key update;
+        perform geekofio.allowance_apply(
+            pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC'));
     end if;
     return null;
 end
@@ -420,7 +453,7 @@ begin
     if exists (select from geekofio.agent_allowance) then
         -- Read ahead of the balances, so that a month that turns meanwhile is still to be made.
         started := pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
-        perform geekofio.allowance_apply();
+        perform geekofio.allowance_apply(started);
         update geekofio.spending_total set rolled = greatest(rolled, started);
     end if;
     return null;
@@ -597,7 +630,7 @@ begin
     begin
         perform geekofio.month_roll();
     exception when others then
-        null;
+        raise warning 'the month''s balances were not made: %', sqlerrm;
     end;
     -- The month made cannot move while this is held, so the trigger after the settlement
     -- judges the reservation as this one does.
@@ -630,9 +663,11 @@ begin
     then
         begin
             if exists (select from geekofio.agent_allowance) then
-                perform geekofio.allowance_apply();
+                perform geekofio.allowance_apply(
+                    pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC'));
             end if;
         exception when others then
+            raise warning 'balances were not made again after a settlement: %', sqlerrm;
             update geekofio.spending_total set redo = true;
         end;
     end if;
@@ -760,7 +795,8 @@ create unique index audit_entry_one_allowance on geekofio.audit_entry (resource)
 revoke all on function geekofio.allowance_spent(pg_catalog.int8, pg_catalog.timestamptz)
     from public;
 revoke all on function geekofio.allowance_lock() from public;
-revoke all on function geekofio.allowance_apply() from public;
+revoke all on function geekofio.allowance_carried(pg_catalog.timestamptz) from public;
+revoke all on function geekofio.allowance_apply(pg_catalog.timestamptz) from public;
 revoke all on function geekofio.month_roll() from public;
 revoke all on function geekofio.agent_allowance_authorise() from public;
 revoke all on function geekofio.agent_allowance_lock() from public;
@@ -798,7 +834,10 @@ begin
                          'geekofio.allowance_spent(pg_catalog.int8, pg_catalog.timestamptz)'
                              ::pg_catalog.regprocedure,
                          'geekofio.allowance_lock()'::pg_catalog.regprocedure,
-                         'geekofio.allowance_apply()'::pg_catalog.regprocedure,
+                         'geekofio.allowance_carried(pg_catalog.timestamptz)'
+                             ::pg_catalog.regprocedure,
+                         'geekofio.allowance_apply(pg_catalog.timestamptz)'
+                             ::pg_catalog.regprocedure,
                          'geekofio.month_roll()'::pg_catalog.regprocedure,
                          'geekofio.agent_allowance_authorise()'::pg_catalog.regprocedure,
                          'geekofio.agent_allowance_lock()'::pg_catalog.regprocedure,

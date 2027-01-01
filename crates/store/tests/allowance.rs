@@ -297,7 +297,8 @@ async fn an_open_reservation_stays_held_and_counted(pool: PgPool) {
 
     at(&books, FEBRUARY).await;
     roll(&books).await;
-    assert_eq!(free(&books, [BOSS, LEAD]).await, [100, 0]);
+    // The 10 still held takes its share of the cap of 105.
+    assert_eq!(free(&books, [BOSS, LEAD]).await, [95, 0]);
     holds::assert_over_cap(reserve(&books.gateway, BOSS, 96).await);
 
     // What January held and the call did not cost goes back to the cap, not into February.
@@ -590,7 +591,7 @@ async fn each_role_sets_only_its_own_and_no_row_changes(pool: PgPool) {
             "insert into geekofio.agent_allowance (agent_id, monthly_micros, set_at)
              values (1, 1, now())",
             "update geekofio.spending_total set rolled = '-infinity'",
-            "select geekofio.allowance_apply()",
+            "select geekofio.allowance_apply(now())",
         ] {
             denied(role, sql).await;
         }

@@ -102,3 +102,62 @@ async fn allowances_need_no_role_of_their_owners(pool: PgPool) {
     )
     .await;
 }
+
+/// An owner that holds neither role takes no lock ahead of its insert, so the trigger after it
+/// has to take the month's total before any account.
+#[sqlx::test(migrations = false)]
+async fn an_owners_allowance_takes_the_months_total_before_any_account(pool: PgPool) {
+    migrate(&pool).await;
+    let name = pool.connect_options().get_database().unwrap().to_owned();
+    let owner = format!("owner_{}", name.trim_start_matches('_'));
+    let owner = &owner[..owner.len().min(60)];
+    ok(
+        &pool,
+        format!(
+            "drop schema geekofio, geekofio_migrations cascade;
+             create role {owner} nologin;
+             grant create on database \"{name}\" to {owner}"
+        ),
+    )
+    .await;
+    let migrator = session(&pool, format!("set role {owner}").leak()).await;
+    migrate(&migrator).await;
+    any::seed(&pool).await;
+    let steward = session(&pool, AS_STEWARD).await;
+    agents::create_root(&steward, &uid("boss"), false, tomorrow())
+        .await
+        .unwrap();
+    ledger::set_cap(&steward, micros(1000)).await.unwrap();
+    let mut total = pool.begin().await.unwrap();
+    sqlx::query("select from geekofio.spending_total for update")
+        .execute(&mut *total)
+        .await
+        .unwrap();
+    let set = format!(
+        "insert into geekofio.agent_allowance (agent_id, monthly_micros)
+         select id, 100 from geekofio.agent where uid = '{}'",
+        text("boss")
+    );
+
+    let look = async {
+        until_blocked(&pool).await;
+        let sql = format!(
+            "select from geekofio.ledger_account where id = {} for update nowait",
+            id(&text("boss"))
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *total)
+            .await
+            .expect("an account is held while the month's total is waited for");
+        total.commit().await.unwrap();
+    };
+    tokio::join!(ok(&migrator, set), look);
+
+    assert_eq!(held(&pool, &text("boss")).await, 100);
+    migrator.close().await;
+    ok(
+        &pool,
+        format!("drop owned by {owner} cascade; drop role {owner}"),
+    )
+    .await;
+}
