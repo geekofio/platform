@@ -1,0 +1,83 @@
+//! What goes back to a caller.
+
+use http_body_util::Full;
+use hyper::body::Bytes;
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use hyper::{Response, StatusCode};
+use serde_json::{Value, json};
+
+use crate::reason::Reason;
+
+/// A request that gets no `200`.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub(crate) reason: Reason,
+    /// For the server's own log, and never sent.
+    pub(crate) cause: Option<String>,
+}
+
+impl From<Reason> for Refusal {
+    fn from(reason: Reason) -> Self {
+        Self {
+            reason,
+            cause: None,
+        }
+    }
+}
+
+impl Refusal {
+    pub(crate) fn unavailable(cause: impl Into<String>) -> Self {
+        Self {
+            reason: Reason::Unavailable,
+            cause: Some(cause.into()),
+        }
+    }
+}
+
+// An error's own text can quote what the database holds, so only its kind is named.
+pub(crate) fn kind_of(error: &sqlx::Error) -> String {
+    match error {
+        sqlx::Error::Database(error) => format!(
+            "SQLSTATE {}",
+            error
+                .code()
+                .unwrap_or_default()
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+        ),
+        sqlx::Error::Io(error) => format!("the connection: {}", error.kind()),
+        sqlx::Error::PoolTimedOut => "no connection in time".to_owned(),
+        _ => "the database".to_owned(),
+    }
+}
+
+fn detail(reason: Reason) -> &'static str {
+    match reason {
+        Reason::NotFound => "there is nothing at this address",
+        Reason::Unauthenticated => "no token, or one that is not known",
+        Reason::WrongCaller => "this caller may not use the operation",
+        Reason::NoExecutor => "the operation is not built",
+        Reason::MalformedRequest => "the body is too large or did not arrive in time",
+        Reason::Stopped => "the system is stopped",
+        Reason::ReviewRequired => "the system is stopped until the stop is reviewed",
+        _ => "the gateway could not read or record",
+    }
+}
+
+pub(crate) fn json_response(status: u16, body: &Value) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub(crate) fn refused(reason: Reason) -> Response<Full<Bytes>> {
+    json_response(
+        reason.status(),
+        &json!({"outcome": "refused", "reason": reason.name(), "detail": detail(reason)}),
+    )
+}

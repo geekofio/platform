@@ -1,0 +1,49 @@
+[package]
+name = "geekofio-server"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "geekofiod"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", default-features = false, features = [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
+geekofio-connect = { path = "../connect", version = "0.1.0" }
+geekofio-store = { path = "../store", version = "0.1.0" }
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+] }
+subtle = { version = "2", default-features = false }
+thiserror = "2"
+time = { version = "0.3", default-features = false, features = ["formatting", "std"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+[dev-dependencies]
+geekofio-gateway = { path = "../gateway", version = "0.1.0" }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }

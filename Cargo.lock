@@ -1299,6 +1299,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-server"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "geekofio-connect",
+ "geekofio-gateway",
+ "geekofio-store",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "geekofio-service"
 version = "0.1.0"
 dependencies = [

@@ -433,8 +433,24 @@ jobs:
             select: --package geekofio-connect
             shard: 0/1
             advisory: true
+          - name: server-0
+            select: --package geekofio-server
+            shard: 0/4
+            advisory: true
+          - name: server-1
+            select: --package geekofio-server
+            shard: 1/4
+            advisory: true
+          - name: server-2
+            select: --package geekofio-server
+            shard: 2/4
+            advisory: true
+          - name: server-3
+            select: --package geekofio-server
+            shard: 3/4
+            advisory: true
           - name: rest
-            select: --workspace --exclude crates/audit/src/** --exclude crates/billing/src/** --exclude crates/connect/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/model/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
+            select: --workspace --exclude crates/audit/src/** --exclude crates/billing/src/** --exclude crates/connect/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/model/src/** --exclude crates/server/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
             shard: 0/1
             advisory: true
     services:

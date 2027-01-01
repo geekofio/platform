@@ -8,6 +8,7 @@ members = [
     "crates/fetch/default-policy",
     "crates/gateway",
     "crates/model",
+    "crates/server",
     "crates/service",
     "crates/steward",
     "crates/store",

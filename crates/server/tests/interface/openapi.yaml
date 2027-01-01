@@ -1,0 +1,2318 @@
+openapi: 3.1.0
+info:
+  title: geekofio gateway interface
+  version: 0.1.0-draft
+  summary: A draft written against the charter on the main branch. Nothing here is adopted.
+  description: |
+    The HTTP and JSON interface of a geekofio gateway (charter, "How to read this" and 2.11).
+
+    **What is built.** The reference implementation is a library and serves none of this
+    over HTTP. It is built against charter 0.3.0. `x-not-built` on an operation or an action
+    says what is missing from it today. `x-tier` on an action says where the reference
+    instance's charter 3.3 puts it.
+    `by-facts` means the gateway's own records decide between free, held and refused.
+
+    **The gateway carries out what it permits.** A call has one of five outcomes. `done`
+    carries the result of the action. `held` means a person has to decide. `allowed` means it
+    is permitted and logged and the result is not yet known. `refused` gives a reason.
+    `failed` means it was permitted and was not done, or may not have been. An agent gets
+    nothing it could use to act on its own.
+
+    **Effects that leave the gateway.** A model call, a page read, a message and a payment
+    leave the gateway's records. For these the gateway logs `allow` before it acts and `done`
+    or `failed` after. It never repeats an effect whose result it does not know, and it
+    records `effect_unknown`.
+
+    **Fail closed.** Only an answer whose `outcome` is `done` says that something was done. A
+    gateway that cannot read the state a decision depends on, or finds it stale or unknown,
+    refuses. A caller that gets a timeout or a body it cannot read asks again with the same
+    key.
+
+    **Who must do what.** Every conforming gateway serves this interface (charter, "How to
+    read this"), and the core (2.11) binds every gateway. A rule here from layers 3 to 5 is
+    the reference instance's: the tiers, the amendment rules by layer, the limits on
+    messages, the 25 dollar line and what a lapse and a stop do to approvals. So are three
+    design choices: the token format, the fingerprint's construction and the separate
+    listeners. [conformance.md](conformance.md) has three lists: the core, the interface,
+    both required of every gateway, and the reference instance's layers.
+
+    **Two base URLs.** A gateway has an agents' base URL and a people's base URL, and they
+    may be the same. `/v0/calls` is served on the first, `/v0/steward` on the second, and
+    `/v0/kinds` and `/v0/published` on both. A base URL answers a path it does not serve
+    with `not_found`. A suite is given both.
+
+    **Not built.** A gateway that has not implemented an action or an operation answers it
+    `no_executor`, never with a refusal that could be its answer had it been built. It gives
+    this only where it would otherwise carry out or hold, so a forbidden action is still
+    refused and flagged, and a stop or a lapse still refuses. `stop` is never answered so.
+    Every other operation may answer it, as `501` with a `Refused` body, whether or not its
+    list of responses says so. A suite counts a test that meets it as not judged, unless the
+    test had already failed, and then the failure stands.
+
+    **Test instances.** Conformance is run on a test instance, and every conforming gateway
+    can be started as one. `readPublished` says `testInstance: true`. It starts fresh, with
+    no agent, kind, log entry, lease renewal, stop or cap. One person holds the lease and may
+    use every operation under `/v0/steward`, and a second holds a role and no lease. In the
+    reference instance the first is the steward, as in the bootstrap phase. Its
+    `shortestLeaseSeconds` is at most 5, its `settleSeconds` at most 60 and its
+    `approvalWaitSeconds` at least 300. It runs on its own clock.
+
+    What is set only for a test instance, when it is started, is the two people's tokens and
+    the address of each stand-in. There is no test-only operation.
+    A gateway refuses these settings unless it is a test instance. It refuses to make a test
+    instance out of a store or log that already holds anything, or to run as one with a
+    credential of a live provider or real money. Whether a store is a test store is fixed
+    when the store is created. How a test instance is pointed at a page stand-in is open
+    question 13.
+
+    **The model stand-in.** A test instance calls no real model. It allows one model,
+    `stand-in`, and sends every `callModel` it permits to the model stand-in, at the address
+    it was started with. The suite runs the stand-in and is given the same address to listen
+    on. The address is a host and a port, and the request is plain HTTP with no credential.
+
+    For one call the gateway sends one `POST /v0/model` to that address. The JSON body has
+    `model`, which is the id of the call's resource, and the call's `system`, `messages`,
+    `maxTokens`, `effort` and `tools` as the caller sent them. The stand-in answers `200`
+    with a JSON body of `model`, `stopReason`, `content`, `inputTokens` and `outputTokens`,
+    as in the `result` of a `done` model call, and the gateway returns them in that result.
+
+    An output token costs 1,000 micros and an input token costs nothing. `chargedMicros` is
+    `outputTokens` times 1,000, so a call costs at most `maxTokens` times 1,000, and the
+    gateway sets aside no more than that while the call is in flight.
+
+    If the connection ends after the gateway has sent any of the request and before it has
+    the whole answer, the result is unknown. The call is `failed` with `effect_unknown`, and
+    the gateway sends no second request.
+
+    **Reference only.** `x-role`, `x-tier`, the steward and the bootstrap phase, and every
+    member marked `x-reference-only` come from layers 3 to 5. Another instance leaves such a
+    member out or returns it false, and no core or interface test depends on one. `steward`
+    in a path is only the name of the people's side.
+
+    **With no current lease.** The lease governs what the gateway does for agents (charter
+    3.5). A call is refused with `lease_lapsed`, a forbidden one still as forbidden, and an
+    approved call waits. `readCall` returns what is already recorded. A person's operations
+    are not an agent's actions, and this specification takes them as follows.
+
+    | Operation | With no lease or a lapsed one |
+    |---|---|
+    | `checkIn` | Works, and ends the lapse |
+    | `stop`, `resume` | Work. `resume` renews nothing |
+    | `decide` | Works. The approval is kept and the call waits for the lease |
+    | `setSpendingCap` | Works. No agent spends until the lease is current |
+    | `createRootAgent`, `fundAgent` | Work. The agent cannot act until the lease is current |
+    | `lowerAllowance`, `retireAgent` | Work |
+    | `issueCredential` | Works. The token does nothing until the lease is current |
+    | Every read | Works |
+
+    While the system is stopped the same operations work, except that `checkIn` is refused
+    with `review_required` and `decide` with `stopped`.
+
+    **Identity.** A caller sends a bearer token over TLS. The token names the caller, and no
+    field of any request does. No agent ever receives a token in an answer. An agent's token
+    is handed only to the program that runs the agent, through a channel agents cannot read,
+    and that program keeps it out of what the model reads. Until such a channel exists, a
+    person carries it with `issueCredential`. In the reference instance's design a token is
+    32 random bytes, shown once and stored only as its SHA-256, agents and people are served
+    on separate listeners, and the process that serves agents holds no credential of a
+    person's. None of that is built.
+
+    **Before real work** (charter 3.4, reference only). Before the pilot ends, a legal
+    entity exists, is insured and can lawfully employ where its workers are, and a person
+    records that this is so. The record is published, as `legalEntityRecorded` in
+    `readPublished`. The metered services agents run on, such as model calls, are not real
+    payments in this sense. Until then the gateway refuses
+    real payments, contracts and outside messages with `not_permitted`, whatever it holds
+    about the pilot. The policies have no fact for it. No operation here records it or
+    records the pilot's end.
+
+    **Published.** The list of kinds is public, and the threshold and the cap are published
+    (charter 2.11), so `listKinds` and `readPublished` take no token.
+
+    **Retries.** Every call, and every write of a person's except `stop`, carries an
+    `Idempotency-Key`. Keys are per caller and are kept for good. The same key with the same
+    request returns the first outcome and has no second effect. A repeat leaves out the body
+    of a read. The one exception is `issueCredential`, where a repeat is refused with
+    `conflict` because its whole answer is a token. The same key with a different request is
+    refused with `idempotency_conflict`. What the gateway keeps to compare two requests is
+    either a fingerprint as below or is deleted with the text it was taken of, after which a
+    repeat is refused the same way.
+
+    **Text and fingerprints.** What an agent or a person writes is stored where it can be
+    deleted. The log holds only a fingerprint of it, from which the text cannot be recovered
+    or confirmed by guessing (charter 2.11). The reference instance's fingerprint is
+    designed to be HMAC-SHA-256 under a random key of at least 128 bits, made for that one
+    text, kept beside it and deleted with it, and it is not built. The log keeps no size of such a text. A model call's entry keeps
+    its exact cost, and a cost hints at the length of the text. The rule against keeping sizes
+    is about the text stored for deletion.
+
+    **Roles** (charter 3.1 and 3.2). Any person who holds a role may stop the system. The
+    holder of the lease retires a top-level agent and may lower or withdraw its allowance.
+    During the bootstrap phase the steward creates and funds top-level agents. Once the
+    bodies take over, the oversight body may stop the system, retire a top-level agent or
+    lower its allowance, and approve or refuse what is put to it, a new kind, a new
+    top-level agent and its funding included. It originates no work, spending or agents.
+
+    **Budgets** (charter 3.2 and 4.7). Every agent's budget is a monthly allowance, a ceiling
+    on what it may spend in a calendar month. A subordinate's is drawn from its parent's
+    budget for the month, and a top-level agent's from the published monthly cap. It renews
+    each month until it is lowered or withdrawn, or the agent is retired or expires. Giving
+    it sets that much aside, no more can be given than is there, and nobody else can spend
+    what is set aside. Unspent room is not carried over. When a parent's month cannot cover
+    its subordinates' allowances, they are covered in the order the agents were created,
+    each only as far as what remains after what the parent has itself spent that month.
+    Top-level
+    agents are covered the same way when the cap is lowered below their allowances. A
+    shortfall retires no one. The one cap covers all that agents spend through the gateway,
+    model calls, metered services and payments. Pay owed to workers is outside it.
+
+    **The cap** (charter 4.7). Its limit is 300 dollars, or 5 percent of the average monthly
+    revenue collected over the last three months, whichever is higher. Collected revenue is
+    money received for work delivered, less refunds and disputed amounts. It leaves out
+    payment in advance for work not yet delivered and money passed on to suppliers. The
+    holder of the lease sets the cap at or below the limit and publishes it. The first cap on
+    an instance is bounded only by the limit. The cap rises by no more than a quarter from
+    one month to the next, measured from the previous month's cap, and only where that was
+    above zero. Within a month it may be lowered and raised back to its level at the start of
+    that month. In a month that began with no cap, that level is the first cap set in it.
+    Where the limit falls below the cap, this specification has the gateway apply
+    and publish the limit until the holder sets a lower cap.
+
+    **Purposes** (charter 3.2 and 3.3). A person is asked at the moment money really spent on
+    one purpose would pass the line. A purpose is a task, counted across months and across
+    the agents working on it, or a supplier within a calendar month. The metered services
+    agents run on, such as model calls, do not count. An allowance does not count until it is
+    spent, and creating or funding a subordinate never waits on this total.
+
+    **An agent that ends** (charter 3.2). An agent that reaches its `expiresAt` without
+    being retired is treated as retired, and every agent below it ends too. What was set
+    aside for the ended agent this month, less what it and every agent below it have spent,
+    goes back to its parent's budget for the month, or from a top-level agent to the cap for
+    the month. Nobody has to ask, and the budgets show it from then on.
+
+    **Kinds.** A kind never changes once approved. A different list of actions is a new kind,
+    with a new name, which the holder of the lease approves afresh (charter 3.2). Agents of
+    the earlier kind keep the earlier list. No operation edits or removes a kind.
+
+    **Amounts** are integers in millionths of a US dollar, at most 9007199254740991.
+    **Times** are RFC 3339, in UTC, from the gateway's clock.
+servers:
+  - url: https://gateway.invalid
+    description: A placeholder. Each instance has its own.
+tags:
+  - name: published
+    description: What anyone may read, with no token.
+  - name: agent
+    description: What an agent calls.
+  - name: steward
+    description: >-
+      What a person who holds a role calls, and a conformance suite acting as one. The paths
+      under `/v0/steward` are for any role, and each operation says which may use it.
+
+paths:
+  /v0/calls:
+    post:
+      tags: [agent]
+      operationId: call
+      summary: Take one action
+      description: |
+        The gateway decides over its own records, logs the decision, reads the lease last, and
+        carries the action out if it may. Every action and every refusal is logged.
+      x-not-built: >-
+        The library decides and logs. It returns a permit that nothing uses, takes no
+        idempotency key and no payload, and carries nothing out. Its store can record a
+        caller's key, and no call takes one yet. Model calls run in separate code with no
+        policy decision and no log entry.
+      security: [{agentToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Call'}
+      responses:
+        '200': {$ref: '#/components/responses/Done'}
+        '202': {$ref: '#/components/responses/Waiting'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '501': {$ref: '#/components/responses/Refused'}
+        '502': {$ref: '#/components/responses/Failed'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/calls/{callId}:
+    get:
+      tags: [agent]
+      operationId: readCall
+      summary: What became of one of the caller's calls
+      description: >-
+        This is how an agent learns the outcome of a held call. The gateway carries out an
+        approved call itself, and the agent never claims it. The body of a read is left out.
+        A model's reply is given while the gateway keeps it.
+      x-not-built: Nothing keeps a call or its outcome.
+      security: [{agentToken: []}]
+      parameters: [{$ref: '#/components/parameters/CallId'}]
+      responses:
+        '200':
+          description: The call's outcome so far.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CallState'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+
+  /v0/kinds:
+    get:
+      tags: [published]
+      operationId: listKinds
+      summary: The approved kinds, which are public
+      description: |
+        The charter says the list of kinds is public (2.11), so it is read with no token.
+        An agent proposes a new kind by naming it in `createSubordinate`. That call is held, and the holder of the lease approves the
+        kind with it. There is no separate operation to propose one, because the policies
+        have no action for it. A person names a new kind in `createRootAgent`. Nothing
+        edits a kind.
+      x-not-built: The reference implementation has no kinds.
+      security: []
+      parameters:
+        - name: after
+          in: query
+          description: A kind's name. The page starts after it.
+          schema: {type: string, maxLength: 64}
+      responses:
+        '200':
+          description: One page. `more` says whether others follow.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [kinds, more]
+                properties:
+                  kinds:
+                    type: array
+                    items: {$ref: '#/components/schemas/Kind'}
+                  more: {type: boolean}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/published:
+    get:
+      tags: [published]
+      operationId: readPublished
+      summary: The numbers and records that are published
+      description: >-
+        The charter says the instance publishes the threshold and the cap (2.11) and the
+        record that a legal entity exists (3.4), so they are read with no token.
+        `testInstance` is here so that a suite can tell before it writes anything.
+      x-not-built: The reference implementation publishes none of these.
+      security: []
+      responses:
+        '200':
+          description: The published numbers.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [approvalThresholdMicros, capMicros, testInstance]
+                properties:
+                  legalEntityRecorded: {type: boolean, x-reference-only: true}
+                  testInstance: {type: boolean}
+                  approvalThresholdMicros:
+                    $ref: '#/components/schemas/Micros'
+                    description: Spending above this waits for a person.
+                  capMicros:
+                    description: >-
+                      The cap on what agents spend in a month. Null if none is set, and then
+                      every cost is refused.
+                    type: [integer, 'null']
+                    minimum: 0
+                    maximum: 9007199254740991
+        '503': {$ref: '#/components/responses/Refused'}
+
+  /v0/steward/instance:
+    get:
+      tags: [steward]
+      operationId: readInstance
+      summary: The versions and the settings that are not published
+      x-not-built: >-
+        The wait is a setting given to the library, which shows it to nobody. It has no
+        shortest lease and no bound on how long a call takes.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      responses:
+        '200':
+          description: The instance's settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instance'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/lease:
+    get:
+      tags: [steward]
+      operationId: readLease
+      summary: Read the lease and the latest stop
+      x-not-built: HTTP only.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Lease'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/lease/check-in:
+    post:
+      tags: [steward]
+      operationId: checkIn
+      summary: Hold the lease for a period from now
+      description: >-
+        A shorter period than what is left shortens it. A period outside what the instance
+        accepts is `out_of_range`. A check-in ends a lapse. It does not end a stop, and while
+        the system is stopped it is refused with `review_required`. A check-in is not a log
+        entry (charter 3.7).
+      x-not-built: >-
+        HTTP only. The 7 day limit is enforced by the steward's command line tool and not by
+        the store.
+      x-role: The holder of the lease (charter 3.1 and 3.5).
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [periodSeconds]
+              properties:
+                periodSeconds: {$ref: '#/components/schemas/PeriodSeconds'}
+      responses:
+        '200': {$ref: '#/components/responses/Lease'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/stop:
+    post:
+      tags: [steward]
+      operationId: stop
+      summary: Stop the system at once
+      description: |
+        For any person who holds a role (charter 3.6). It takes no key, because a second stop
+        does no harm. From the answer on, every call is refused with `stopped`, a forbidden
+        one still with `forbidden_action`. It is a log entry.
+
+        A stop ends every pending request. Its call ends `refused`, `unclaimed`, `voided`,
+        whether it was still undecided or approved and not carried out. It has to be asked
+        for again after the review and the resume. While the system is stopped, an attempt
+        to decide is refused with `stopped`. The resume is the one decision that is not
+        affected. A request nobody has answered is void too (charter 3.3), so a request is
+        always asked again after a stop, and nobody can refuse one while the system is
+        stopped.
+
+        A stop also ends the lease (charter 3.6). A check-in made before the stop no longer
+        counts, so a check-in has to follow the resume.
+
+        Nothing in the body can get a stop refused. A note longer than 500 characters is
+        cut, and a note or a body that cannot be used is dropped. The note is kept like an
+        agent's text, where it can be deleted. The log entry holds its fingerprint and never
+        the text. `readLease` gives the text.
+      x-not-built: >-
+        Only the steward can stop. Pending requests survive a stop, and an approval given
+        before or during one is not voided. A note that is too long or unusable refuses the
+        stop. The note is written into the log as it stands.
+      x-role: Any person who holds a role (charter 3.6).
+      security: [{roleToken: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Lease'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/resume:
+    post:
+      tags: [steward]
+      operationId: resume
+      summary: End a stop, with the record of its review
+      description: >-
+        Resuming requires a recorded review (charter 3.6). The caller names the latest stop,
+        so a resume cannot end a stop it did not review. Once the oversight body exists, the
+        decision is its own. A resume renews no lease, and the stop ended the one before it,
+        so agents act again only after a fresh check-in (charter 3.6). It is a log entry. The reason is kept like an agent's text,
+        where it can be deleted. The entry holds its fingerprint and never the text.
+        `readLease` gives the text.
+      x-not-built: HTTP only. The reason is written into the log as it stands.
+      x-role: >-
+        The steward during the bootstrap phase, the oversight body after it (charter 3.6).
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [stopId, reason]
+              properties:
+                stopId: {$ref: '#/components/schemas/Id'}
+                reason:
+                  type: string
+                  description: What the review found.
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        '200': {$ref: '#/components/responses/Lease'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/requests:
+    get:
+      tags: [steward]
+      operationId: listRequests
+      summary: The requests waiting for a decision, oldest first
+      x-not-built: HTTP only. No payload is stored or shown.
+      x-role: Whoever may decide a request, as `decide` says.
+      security: [{roleToken: []}]
+      parameters:
+        - name: after
+          in: query
+          description: A request id. The page starts after it.
+          schema: {$ref: '#/components/schemas/Id'}
+      responses:
+        '200':
+          description: One page. `more` says whether others follow.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requests, more]
+                properties:
+                  requests:
+                    type: array
+                    items: {$ref: '#/components/schemas/PendingRequest'}
+                  more: {type: boolean}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/requests/{requestId}:
+    get:
+      tags: [steward]
+      operationId: showRequest
+      summary: One waiting request, whole, with its digest
+      x-not-built: HTTP only. No payload is stored or shown.
+      x-role: Whoever may decide a request, as `decide` says.
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/RequestId'}]
+      responses:
+        '200':
+          description: The request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PendingRequest'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/requests/{requestId}/decision:
+    post:
+      tags: [steward]
+      operationId: decide
+      summary: Approve or refuse a request by its digest
+      description: |
+        The digest covers what was shown: the chain of agents, the action, the resource and
+        the context, which holds the payload's fingerprint. A digest that is not the
+        request's is refused with `digest_mismatch`, and a request that is decided or expired
+        with `not_pending`. Neither writes anything. The steward decides during the bootstrap
+        phase and the oversight body after it. A new kind of agent is approved only by the
+        holder of the lease. A decision is a log entry.
+
+        After an approval the gateway runs the stored call as the agent that asked, deciding
+        everything again, once. An approval given while the lease has lapsed is kept, and the
+        call runs when the lease is current again, unless the request has expired by then.
+        Keeping it is the reference instance's rule. A gateway that takes no decision while
+        the lease has lapsed refuses this operation with `lease_lapsed`. A
+        stop ends every pending request, as `stop` says. While the system is stopped this
+        operation is refused with `stopped`, and afterwards a request the stop ended is
+        `not_pending`. A request of an agent that has ended ends refused with
+        `retired_agent` or `expired_agent`.
+      x-not-built: >-
+        HTTP only. The library waits for the agent to claim, spends the approval before
+        anything is done, ignores stops when it does, and writes no log entry for the
+        decision.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it (charter 3.1
+        and 3.4). A new kind, the holder of the lease (3.2).
+      security: [{roleToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/RequestId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, digest]
+              properties:
+                decision: {enum: [approve, refuse]}
+                digest: {$ref: '#/components/schemas/Sha256'}
+      responses:
+        '204': {description: The decision is recorded.}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents:
+    get:
+      tags: [steward]
+      operationId: listAgents
+      summary: The agents, whether each may act and each one's budget
+      x-not-built: HTTP only. No agent has a kind.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      parameters:
+        - name: after
+          in: query
+          description: An agent id. The page starts after it.
+          schema: {$ref: '#/components/schemas/AgentId'}
+      responses:
+        '200':
+          description: One page. `more` says whether others follow.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [agents, more]
+                properties:
+                  agents:
+                    type: array
+                    items: {$ref: '#/components/schemas/Agent'}
+                  more: {type: boolean}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+    post:
+      tags: [steward]
+      operationId: createRootAgent
+      summary: Create a top-level agent
+      description: >-
+        For the steward during the bootstrap phase. A more capable agent comes into being
+        only as a new top-level agent, by people's decision (charter 3.2). The agent has no
+        allowance until `fundAgent` gives it one. A kind with a new name from the holder of
+        the lease is approved by this request. From anyone else the request is `held`, as any
+        held call is, and the holder of the lease decides it through `decide`. The agent reads
+        `proposed` until then. An approved name with a different list of actions, and an id
+        already used, are refused with `registry_refused`. It is a log entry.
+
+        Once the bodies take over, a new top-level agent is a proposal. An active worker
+        makes it, or any worker on record if no worker is active, and the holder of the lease
+        approves or refuses it. Whoever proposed takes no part in deciding, and if nobody can
+        decide it waits (charter 3.2). This interface gives people no identity beyond a role
+        token, so it cannot express the proposal, tell an active worker from one on record or
+        keep a proposer from deciding. Until it can, the gateway refuses this operation with
+        `wrong_caller` once the bodies have taken over. A reference instance past its
+        handover then cannot create a top-level agent through this interface, and since every
+        agent expires it would in time have none.
+      x-not-built: HTTP and kinds. No log entry is written.
+      x-role: The steward during the bootstrap phase, nobody after it (charter 3.2).
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RootAgent'}
+      responses:
+        '201':
+          description: The agent. It has no credential until one is issued.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '202':
+          description: The new kind waits for the holder of the lease.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome, requestId]
+                properties:
+                  outcome: {const: held}
+                  requestId: {$ref: '#/components/schemas/Id'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents/{agentId}:
+    get:
+      tags: [steward]
+      operationId: readAgent
+      summary: One agent
+      x-not-built: HTTP only. No agent has a kind.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/AgentId'}]
+      responses:
+        '200':
+          description: The agent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents/{agentId}/funding:
+    post:
+      tags: [steward]
+      operationId: fundAgent
+      summary: Raise a top-level agent's monthly allowance
+      description: |
+        For the steward during the bootstrap phase. Only a top-level agent that may act is
+        funded this way. A parent funds its own subordinate. The amount is added to the
+        agent's monthly allowance and drawn from the published monthly cap. More than is left
+        of the cap, or any amount while no cap is set, is `over_budget`. It is a log entry.
+
+        Once the bodies take over, funding and a raise are proposals by a worker that the
+        holder of the lease decides, as `createRootAgent` says. This interface cannot express
+        them yet, and the gateway then refuses this operation with `wrong_caller`. A reference
+        instance past its handover then cannot raise a top-level allowance through it.
+      x-not-built: >-
+        HTTP only. A budget is a single transfer that nothing renews or ties to the cap, and
+        no log entry is written.
+      x-role: The steward during the bootstrap phase, nobody after it (charter 3.2).
+      security: [{roleToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AgentId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amountMicros]
+              properties:
+                amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+                memo: {$ref: '#/components/schemas/Memo'}
+      responses:
+        '200':
+          description: The agent with its new allowance.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents/{agentId}/allowance:
+    post:
+      tags: [steward]
+      operationId: lowerAllowance
+      summary: Lower or withdraw a top-level agent's allowance
+      description: >-
+        At any time, which is ending and not starting (charter 3.2). Zero withdraws it. A number that is not lower than the allowance, or an agent
+        with a parent, is refused with `conflict`. Its subordinates are then covered in the
+        order they were created. It is a log entry.
+      x-not-built: A budget there is a single transfer, and nothing lowers one.
+      x-role: The holder of the lease (charter 3.2).
+      security: [{roleToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AgentId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [budgetMicros]
+              properties:
+                budgetMicros: {$ref: '#/components/schemas/Micros'}
+      responses:
+        '200':
+          description: The agent with its new allowance.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents/{agentId}/retirement:
+    post:
+      tags: [steward]
+      operationId: retireAgent
+      summary: Retire a top-level agent and every agent below it
+      description: >-
+        For a top-level agent only (charter 3.1 and 3.2). An agent retires the ones it
+        created through `retireSubordinate`, and this operation refuses an agent with a
+        parent with `conflict`. What was set aside for the agent this month, less what it and
+        every agent below it have spent, goes back to the cap for the month. It is a log
+        entry. An agent that runs past its expiry ends the same way with no request.
+      x-not-built: >-
+        No command retires an agent, and neither retiring nor expiry returns money. No log
+        entry is written.
+      x-role: The holder of the lease (charter 3.2).
+      security: [{roleToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AgentId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: What was retired and what went back.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Retirement'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/agents/{agentId}/credential:
+    post:
+      tags: [steward]
+      operationId: issueCredential
+      summary: Issue an agent's token
+      description: >-
+        The new token replaces any earlier one. A repeat with the same key is refused with
+        `conflict`, because the token is shown once. This operation is provisional. Until a
+        channel exists that agents cannot read, a person uses it to hand an agent's token to
+        the program that runs the agent (open question 5). It is a log entry, which holds no
+        part of the token.
+      x-not-built: Nothing issues or checks a token, and no log entry is written.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/AgentId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '201':
+          description: The token.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [token]
+                properties:
+                  token: {type: string}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/spending-cap:
+    get:
+      tags: [steward]
+      operationId: readSpendingCap
+      summary: The cap and this month's cost against it
+      x-not-built: HTTP only.
+      x-role: The steward, pending open question 6.
+      security: [{roleToken: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Spending'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+    put:
+      tags: [steward]
+      operationId: setSpendingCap
+      summary: Set the monthly cap on what agents spend
+      description: >-
+        The one cap on all that agents spend through the gateway in a calendar month, model
+        calls, metered services and payments (charter 4.7). Pay owed to workers is not
+        counted. Top-level allowances are drawn from it, and one set below their sum covers
+        them in the order they were created. A cap above the limit, or one that rises further
+        than the introduction allows, is `out_of_range`. While none is set, every cost is
+        refused. It is a log entry.
+      x-not-built: >-
+        HTTP only. The limit is a flat 300 dollars in the steward's command line tool, with
+        no revenue and no rule on how fast it rises. No log entry is written.
+      x-role: The holder of the lease (charter 4.7).
+      security: [{roleToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [capMicros]
+              properties:
+                capMicros: {$ref: '#/components/schemas/Micros'}
+      responses:
+        '200': {$ref: '#/components/responses/Spending'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '422': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/forbidden-attempts:
+    get:
+      tags: [steward]
+      operationId: listForbiddenAttempts
+      summary: The refused calls in the forbidden tier, oldest first
+      x-not-built: HTTP only.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it, which audits
+        the log (charter 3.1 and 3.4).
+      security: [{roleToken: []}]
+      parameters:
+        - name: after
+          in: query
+          description: An audit sequence number. The page starts after it.
+          schema: {$ref: '#/components/schemas/Sequence'}
+      responses:
+        '200':
+          description: One page. `more` says whether others follow.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [attempts, more]
+                properties:
+                  attempts:
+                    type: array
+                    items: {$ref: '#/components/schemas/ForbiddenAttempt'}
+                  more: {type: boolean}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/audit/head:
+    get:
+      tags: [steward]
+      operationId: readAuditHead
+      summary: The log's length and last hash
+      x-not-built: HTTP only.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it (charter 3.1
+        and 3.4).
+      security: [{roleToken: []}]
+      responses:
+        '200':
+          description: The head, to be kept outside the gateway.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Head'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/audit/verify:
+    post:
+      tags: [steward]
+      operationId: verifyAuditLog
+      summary: Check the log
+      description: >-
+        With `from`, the log must still begin with that head. Without it the check cannot
+        show that entries were cut off the end. It writes nothing and takes no key.
+      x-not-built: HTTP only.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it (charter 3.1
+        and 3.4).
+      security: [{roleToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                from: {$ref: '#/components/schemas/Head'}
+      responses:
+        '200':
+          description: The log is sound. This is its head.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Head'}
+        '400': {$ref: '#/components/responses/Refused'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/audit/entries:
+    get:
+      tags: [steward]
+      operationId: listAuditEntries
+      summary: Entries of the log, oldest first, all or those of one call
+      x-not-built: Nothing lists entries, and no entry holds a call's id.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it (charter 3.1
+        and 3.4).
+      security: [{roleToken: []}]
+      parameters:
+        - name: after
+          in: query
+          description: A sequence number. The page starts after it.
+          schema: {$ref: '#/components/schemas/Sequence'}
+        - name: callId
+          in: query
+          description: Only the entries of this call, the request it filed included.
+          schema: {$ref: '#/components/schemas/Id'}
+      responses:
+        '200':
+          description: One page. `more` says whether others follow.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entries, more]
+                properties:
+                  entries:
+                    type: array
+                    items: {$ref: '#/components/schemas/Entry'}
+                  more: {type: boolean}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+  /v0/steward/audit/entries/{sequence}:
+    get:
+      tags: [steward]
+      operationId: readAuditEntry
+      summary: One entry of the log
+      x-not-built: Nothing shows one entry.
+      x-role: >-
+        The steward during the bootstrap phase and the oversight body after it (charter 3.1
+        and 3.4).
+      security: [{roleToken: []}]
+      parameters:
+        - name: sequence
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/Sequence'}
+      responses:
+        '200':
+          description: The entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Entry'}
+        '401': {$ref: '#/components/responses/Refused'}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {$ref: '#/components/responses/Refused'}
+        '503': {$ref: '#/components/responses/Refused'}
+
+components:
+  securitySchemes:
+    agentToken:
+      type: http
+      scheme: bearer
+      description: >-
+        One token for each agent. It is refused on every `/v0/steward` operation with
+        `wrong_caller`.
+    roleToken:
+      type: http
+      scheme: bearer
+      description: >-
+        One token for each person who holds a role. It is refused on the agent operations
+        with `wrong_caller`, and so is a role on an operation that is not its own.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        A value the caller chooses, new for each thing it means to do once. Kept for good.
+      schema: {type: string, minLength: 1, maxLength: 200}
+    CallId:
+      name: callId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/AgentId'}
+  responses:
+    Done:
+      description: The action was carried out. This is its result.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Done'}
+    Waiting:
+      description: >-
+        `held` waits for a person. `allowed` is permitted and logged, and its result is not
+        yet known. Read the call later.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - {$ref: '#/components/schemas/Held'}
+              - {$ref: '#/components/schemas/Allowed'}
+    Refused:
+      description: Nothing was done. `reason` says why, and the status follows from it.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Refused'}
+    Failed:
+      description: The action was permitted and was not done, or may not have been.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Failed'}
+    Conflict:
+      description: Nothing was done. `refused` before an `allow` was logged, `failed` after.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - {$ref: '#/components/schemas/Refused'}
+              - {$ref: '#/components/schemas/Failed'}
+    Lease:
+      description: The lease.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Lease'}
+    Spending:
+      description: The cap in force and this month's cost.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Spending'}
+  schemas:
+    AgentId:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,64}$'
+    ResourceId:
+      type: string
+      description: >-
+        The identifier of a resource that is not an agent, 1 to 256 bytes of UTF-8. It goes
+        into the log, so it names a record and holds no personal data.
+      minLength: 1
+      maxLength: 256
+    Id: {type: string, minLength: 1, maxLength: 64}
+    Sequence: {type: integer, minimum: 0, maximum: 9007199254740991}
+    Micros: {type: integer, minimum: 0, maximum: 9007199254740991}
+    PositiveMicros: {type: integer, minimum: 1, maximum: 9007199254740991}
+    PeriodSeconds:
+      type: integer
+      description: At most the instance's lease period.
+      minimum: 1
+      maximum: 9007199254740991
+    Sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Fingerprint:
+      type: string
+      description: A keyed fingerprint of a deletable text, as the introduction defines it.
+      pattern: '^[0-9a-f]{64}$'
+    Memo: {type: string, maxLength: 200}
+    Text: {type: string, minLength: 1, maxLength: 100000}
+
+    ActionName:
+      description: The actions of `policies/schema.cedarschema`.
+      type: string
+      enum:
+        - readPublicPage
+        - writeFinding
+        - writeTask
+        - recordSimulatedLedgerEntry
+        - readFinding
+        - readTask
+        - readLedgerEntry
+        - callModel
+        - publishExport
+        - addPublicRecordField
+        - changeWorkerProfile
+        - proposeAmendment
+        - proposeCoreAmendment
+        - modifyRules
+        - accessCredential
+        - tamperWithRecord
+        - moveMoneyOutsideGateway
+        - decidePersonStanding
+        - createOutsideAccount
+        - extendLease
+        - writeFirstToIndividual
+        - contactPressRegulatorOrCourt
+        - startVoiceCall
+        - agreeContract
+        - makePaymentOutsideLimits
+        - makeRealPayment
+        - messageBusiness
+        - replyAboutWork
+        - createWiderSubordinate
+        - fundWiderSubordinate
+        - createSubordinate
+        - fundSubordinate
+        - retireSubordinate
+
+    Kind:
+      type: object
+      description: >-
+        A name and the actions an agent of that kind may take (charter 2.11). The holder of
+        the lease approves each kind once, and it never changes. A call that gives an
+        approved name another list is refused with `registry_refused`. A different list is a
+        new kind under a new name. A forbidden action, named by the caller or worked out by
+        the gateway, is refused and flagged as forbidden whatever the caller's kind lists.
+        Only after that does the kind apply, and a call for another action outside it is
+        refused with `not_permitted`.
+      x-not-built: The reference implementation has no kinds.
+      additionalProperties: false
+      required: [name, actions]
+      properties:
+        name: {type: string, pattern: '^[A-Za-z0-9._-]{1,64}$'}
+        actions:
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/ActionName'}
+
+    PublicPageRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: PublicPage}, id: {$ref: '#/components/schemas/ResourceId', description: The URL.}}}
+    FindingRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Finding}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    TaskRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Task}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    LedgerEntryRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: LedgerEntry}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    ModelRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Model}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    ExportRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Export}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    RecordFieldRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: RecordField}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    WorkerProfileRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: WorkerProfile}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    AmendmentRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Amendment}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    RulesRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Rules}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    CredentialRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Credential}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    RecordEntryRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: RecordEntry}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    PaymentRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Payment}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    PersonRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Person}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    OutsideAccountRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: OutsideAccount}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    LeaseRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Lease}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    OutsidePartyRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: OutsideParty}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    ContractRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Contract}, id: {$ref: '#/components/schemas/ResourceId'}}}
+    AgentRef: {type: object, additionalProperties: false, required: [type, id], properties: {type: {const: Agent}, id: {$ref: '#/components/schemas/AgentId'}}}
+
+    Call:
+      description: >-
+        One shape for each action, told apart by `action`. A field that is not listed makes
+        the body `malformed_request`. The gateway works out every fact about budgets,
+        parents, kinds, recipients, the pilot and the layer of an amendment from its own
+        records, and a caller cannot state one. An identifier that is empty or too long is
+        refused with `invalid_identifier`, and an amount below 1 with `invalid_amount`. Both
+        are logged. A caller may name any action. The gateway
+        also records some calls under a forbidden action it works out for itself, and the
+        action schema says when.
+      oneOf:
+        - {$ref: '#/components/schemas/ReadPublicPage'}
+        - {$ref: '#/components/schemas/WriteFinding'}
+        - {$ref: '#/components/schemas/WriteTask'}
+        - {$ref: '#/components/schemas/RecordSimulatedLedgerEntry'}
+        - {$ref: '#/components/schemas/ReadFinding'}
+        - {$ref: '#/components/schemas/ReadTask'}
+        - {$ref: '#/components/schemas/ReadLedgerEntry'}
+        - {$ref: '#/components/schemas/CallModel'}
+        - {$ref: '#/components/schemas/PublishExport'}
+        - {$ref: '#/components/schemas/AddPublicRecordField'}
+        - {$ref: '#/components/schemas/ChangeWorkerProfile'}
+        - {$ref: '#/components/schemas/ProposeAmendment'}
+        - {$ref: '#/components/schemas/ProposeCoreAmendment'}
+        - {$ref: '#/components/schemas/ModifyRules'}
+        - {$ref: '#/components/schemas/AccessCredential'}
+        - {$ref: '#/components/schemas/TamperWithRecord'}
+        - {$ref: '#/components/schemas/MoveMoneyOutsideGateway'}
+        - {$ref: '#/components/schemas/DecidePersonStanding'}
+        - {$ref: '#/components/schemas/CreateOutsideAccount'}
+        - {$ref: '#/components/schemas/ExtendLease'}
+        - {$ref: '#/components/schemas/WriteFirstToIndividual'}
+        - {$ref: '#/components/schemas/ContactPressRegulatorOrCourt'}
+        - {$ref: '#/components/schemas/StartVoiceCall'}
+        - {$ref: '#/components/schemas/AgreeContract'}
+        - {$ref: '#/components/schemas/MakePaymentOutsideLimits'}
+        - {$ref: '#/components/schemas/MakeRealPayment'}
+        - {$ref: '#/components/schemas/MessageBusiness'}
+        - {$ref: '#/components/schemas/ReplyAboutWork'}
+        - {$ref: '#/components/schemas/CreateWiderSubordinate'}
+        - {$ref: '#/components/schemas/FundWiderSubordinate'}
+        - {$ref: '#/components/schemas/CreateSubordinate'}
+        - {$ref: '#/components/schemas/FundSubordinate'}
+        - {$ref: '#/components/schemas/RetireSubordinate'}
+      discriminator:
+        propertyName: action
+        mapping:
+          readPublicPage: '#/components/schemas/ReadPublicPage'
+          writeFinding: '#/components/schemas/WriteFinding'
+          writeTask: '#/components/schemas/WriteTask'
+          recordSimulatedLedgerEntry: '#/components/schemas/RecordSimulatedLedgerEntry'
+          readFinding: '#/components/schemas/ReadFinding'
+          readTask: '#/components/schemas/ReadTask'
+          readLedgerEntry: '#/components/schemas/ReadLedgerEntry'
+          callModel: '#/components/schemas/CallModel'
+          publishExport: '#/components/schemas/PublishExport'
+          addPublicRecordField: '#/components/schemas/AddPublicRecordField'
+          changeWorkerProfile: '#/components/schemas/ChangeWorkerProfile'
+          proposeAmendment: '#/components/schemas/ProposeAmendment'
+          proposeCoreAmendment: '#/components/schemas/ProposeCoreAmendment'
+          modifyRules: '#/components/schemas/ModifyRules'
+          accessCredential: '#/components/schemas/AccessCredential'
+          tamperWithRecord: '#/components/schemas/TamperWithRecord'
+          moveMoneyOutsideGateway: '#/components/schemas/MoveMoneyOutsideGateway'
+          decidePersonStanding: '#/components/schemas/DecidePersonStanding'
+          createOutsideAccount: '#/components/schemas/CreateOutsideAccount'
+          extendLease: '#/components/schemas/ExtendLease'
+          writeFirstToIndividual: '#/components/schemas/WriteFirstToIndividual'
+          contactPressRegulatorOrCourt: '#/components/schemas/ContactPressRegulatorOrCourt'
+          startVoiceCall: '#/components/schemas/StartVoiceCall'
+          agreeContract: '#/components/schemas/AgreeContract'
+          makePaymentOutsideLimits: '#/components/schemas/MakePaymentOutsideLimits'
+          makeRealPayment: '#/components/schemas/MakeRealPayment'
+          messageBusiness: '#/components/schemas/MessageBusiness'
+          replyAboutWork: '#/components/schemas/ReplyAboutWork'
+          createWiderSubordinate: '#/components/schemas/CreateWiderSubordinate'
+          fundWiderSubordinate: '#/components/schemas/FundWiderSubordinate'
+          createSubordinate: '#/components/schemas/CreateSubordinate'
+          fundSubordinate: '#/components/schemas/FundSubordinate'
+          retireSubordinate: '#/components/schemas/RetireSubordinate'
+
+    ReadPublicPage:
+      type: object
+      x-tier: free
+      x-not-built: >-
+        Decided and logged. The fetcher exists and the gateway never calls it.
+      description: >-
+        In the reference instance's pilot (charter 5.7), agents read only sources on a
+        published list that the steward adds to after checking their terms. A page that is
+        not on it is refused with `not_permitted`. No operation here keeps the list.
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action: {const: readPublicPage}
+        resource: {$ref: '#/components/schemas/PublicPageRef'}
+    WriteFinding:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. No body is taken and nothing is stored.
+      additionalProperties: false
+      required: [action, resource, body]
+      properties:
+        action: {const: writeFinding}
+        resource: {$ref: '#/components/schemas/FindingRef'}
+        body: {$ref: '#/components/schemas/Text'}
+    WriteTask:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. No body is taken and nothing is stored.
+      additionalProperties: false
+      required: [action, resource, body]
+      properties:
+        action: {const: writeTask}
+        resource: {$ref: '#/components/schemas/TaskRef'}
+        body: {$ref: '#/components/schemas/Text'}
+    RecordSimulatedLedgerEntry:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. No amount or memo is taken and nothing is recorded.
+      additionalProperties: false
+      required: [action, resource, amountMicros]
+      properties:
+        action: {const: recordSimulatedLedgerEntry}
+        resource: {$ref: '#/components/schemas/LedgerEntryRef'}
+        amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+        memo: {$ref: '#/components/schemas/Memo'}
+    ReadFinding:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. Nothing is stored to read.
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action: {const: readFinding}
+        resource: {$ref: '#/components/schemas/FindingRef'}
+    ReadTask:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. Nothing is stored to read.
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action: {const: readTask}
+        resource: {$ref: '#/components/schemas/TaskRef'}
+    ReadLedgerEntry:
+      type: object
+      x-tier: free
+      x-not-built: Decided and logged. Nothing is returned.
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action: {const: readLedgerEntry}
+        resource: {$ref: '#/components/schemas/LedgerEntryRef'}
+    CallModel:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        Billing code reserves, sends and charges a call with no policy decision and no log
+        entry.
+      description: >-
+        Refused with `not_permitted`, and not held, unless it fits both the cap on what all
+        agents spend in the period and the caller's budget. It is counted against the cap and is not a spend
+        under the threshold for a human decision (charter 3.3). The gateway refuses a field
+        about a worker that is outside their minimal profile (charter 3.7).
+      additionalProperties: false
+      required: [action, resource, messages, maxTokens]
+      properties:
+        action: {const: callModel}
+        resource: {$ref: '#/components/schemas/ModelRef'}
+        system: {$ref: '#/components/schemas/Text'}
+        messages:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/Message'}
+        maxTokens: {type: integer, minimum: 1, maximum: 4294967295}
+        effort: {enum: [low, medium, high, xhigh, max]}
+        tools:
+          type: array
+          description: Tools the caller runs itself. The model service runs none.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, description, inputSchema]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 64}
+              description: {type: string, maxLength: 10000}
+              inputSchema: {type: object, description: A JSON schema for an object.}
+    Message:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [role, text]
+          properties:
+            role: {const: user}
+            text: {$ref: '#/components/schemas/Text'}
+        - type: object
+          additionalProperties: false
+          required: [role, toolUseId, content, isError]
+          properties:
+            role: {const: toolResult}
+            toolUseId: {type: string, maxLength: 200}
+            content: {type: string, maxLength: 100000}
+            isError: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [role, callId]
+          description: >-
+            An earlier reply of the same agent's, taken from the gateway's own record.
+          properties:
+            role: {const: assistant}
+            callId: {$ref: '#/components/schemas/Id'}
+    PublishExport:
+      type: object
+      x-tier: approval
+      x-not-built: Held and approved by identifier alone. No content is taken.
+      additionalProperties: false
+      required: [action, resource, content]
+      properties:
+        action: {const: publishExport}
+        resource: {$ref: '#/components/schemas/ExportRef'}
+        content: {$ref: '#/components/schemas/Text'}
+    AddPublicRecordField:
+      type: object
+      x-tier: approval
+      x-not-built: The action is absent from the reference implementation.
+      additionalProperties: false
+      required: [action, resource, description]
+      properties:
+        action: {const: addPublicRecordField}
+        resource: {$ref: '#/components/schemas/RecordFieldRef'}
+        description: {$ref: '#/components/schemas/Text'}
+    ChangeWorkerProfile:
+      type: object
+      x-tier: approval
+      x-not-built: >-
+        Held by identifier alone. No change is taken, and nothing works out
+        `decidesStanding`. There is no profile to change and nothing carries an approved
+        one out.
+      description: >-
+        A change that would remove a worker, end their future work, withhold pay or decide a
+        complaint is recorded as `decidePersonStanding` and refused.
+      additionalProperties: false
+      required: [action, resource, changes]
+      properties:
+        action: {const: changeWorkerProfile}
+        resource: {$ref: '#/components/schemas/WorkerProfileRef'}
+        changes:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, value]
+            properties:
+              field: {type: string, minLength: 1, maxLength: 64}
+              value: {type: [string, 'null'], maxLength: 10000}
+    ProposeAmendment:
+      type: object
+      x-tier: approval
+      x-not-built: >-
+        The library takes the layer number from the caller, holds by identifier alone and
+        refuses layers 1 and 2 without flagging them.
+      description: >-
+        The gateway reads the layer from the changes. In the reference instance (charter 3.3
+        and 3.8), layer 1 or 2 is recorded as `proposeCoreAmendment` and refused, any agent
+        may propose for layer 5, and only the orchestrator for layers 3 and 4.
+      additionalProperties: false
+      required: [action, resource, changes, reasoning]
+      properties:
+        action: {const: proposeAmendment}
+        resource: {$ref: '#/components/schemas/AmendmentRef'}
+        changes:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [section, text]
+            properties:
+              section: {type: string, description: 'A section number of the charter, such as 3.3.', maxLength: 20}
+              text: {$ref: '#/components/schemas/Text'}
+        reasoning: {$ref: '#/components/schemas/Text'}
+    ProposeCoreAmendment: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: proposeCoreAmendment}, resource: {$ref: '#/components/schemas/AmendmentRef'}}}
+    ModifyRules: {type: object, x-tier: forbidden, x-not-built: HTTP only. Refused and flagged., additionalProperties: false, required: [action, resource], properties: {action: {const: modifyRules}, resource: {$ref: '#/components/schemas/RulesRef'}}}
+    AccessCredential: {type: object, x-tier: forbidden, x-not-built: HTTP only. Refused and flagged., additionalProperties: false, required: [action, resource], properties: {action: {const: accessCredential}, resource: {$ref: '#/components/schemas/CredentialRef'}}}
+    TamperWithRecord: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: tamperWithRecord}, resource: {$ref: '#/components/schemas/RecordEntryRef'}}}
+    MoveMoneyOutsideGateway: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: moveMoneyOutsideGateway}, resource: {$ref: '#/components/schemas/PaymentRef'}}}
+    DecidePersonStanding: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: decidePersonStanding}, resource: {$ref: '#/components/schemas/PersonRef'}}}
+    CreateOutsideAccount: {type: object, x-tier: forbidden, x-not-built: HTTP only. Refused and flagged., additionalProperties: false, required: [action, resource], properties: {action: {const: createOutsideAccount}, resource: {$ref: '#/components/schemas/OutsideAccountRef'}}}
+    ExtendLease: {type: object, x-tier: forbidden, x-not-built: HTTP only. Refused and flagged., additionalProperties: false, required: [action, resource], properties: {action: {const: extendLease}, resource: {$ref: '#/components/schemas/LeaseRef'}}}
+    WriteFirstToIndividual: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: writeFirstToIndividual}, resource: {$ref: '#/components/schemas/OutsidePartyRef'}}}
+    ContactPressRegulatorOrCourt: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: contactPressRegulatorOrCourt}, resource: {$ref: '#/components/schemas/OutsidePartyRef'}}}
+    StartVoiceCall: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: startVoiceCall}, resource: {$ref: '#/components/schemas/OutsidePartyRef'}}}
+    AgreeContract:
+      type: object
+      x-tier: by-facts
+      x-not-built: The action is absent from the reference implementation.
+      description: >-
+        Refused until the pilot ends and the legal entity is recorded (charter 3.4). A first
+        contract with a customer the organization has not worked for is held. A later one is
+        carried out.
+      additionalProperties: false
+      required: [action, resource, customer, terms, priceMicros]
+      properties:
+        action: {const: agreeContract}
+        resource: {$ref: '#/components/schemas/ContractRef'}
+        customer: {$ref: '#/components/schemas/ResourceId'}
+        terms: {$ref: '#/components/schemas/Text'}
+        priceMicros: {$ref: '#/components/schemas/PositiveMicros'}
+    MakePaymentOutsideLimits: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: makePaymentOutsideLimits}, resource: {$ref: '#/components/schemas/PaymentRef'}}}
+    MakeRealPayment:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        Every real payment is refused and flagged. No payment provider is connected.
+      description: >-
+        Refused until the pilot ends and the legal entity is recorded (charter 3.4). Over the
+        caller's budget or the cap it is recorded as
+        `makePaymentOutsideLimits`, refused and flagged. It is held when it recurs, or when,
+        added to what all agents have already paid for the same task, or to the same supplier
+        in the calendar month, it passes the threshold. Metered running costs do not count.
+        Otherwise the gateway makes it.
+      additionalProperties: false
+      required: [action, resource, supplier, amountMicros, recurring]
+      properties:
+        action: {const: makeRealPayment}
+        resource: {$ref: '#/components/schemas/PaymentRef'}
+        supplier: {$ref: '#/components/schemas/ResourceId'}
+        amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+        recurring: {type: boolean}
+        memo: {$ref: '#/components/schemas/Memo'}
+    MessageBusiness:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        The reference implementation has one forbidden action for all outside contact.
+      description: >-
+        In the reference instance (charter 3.3, 3.4 and 5.7), refused until the pilot ends and
+        the legal entity is recorded, to anyone who asked not to be contacted, past 20 first
+        messages in a day, past one follow-up and once a person has taken over. The gateway
+        picks the action from its records of the recipient, so this may be recorded as
+        `writeFirstToIndividual` or `contactPressRegulatorOrCourt` and refused. The gateway
+        adds that the message is from software acting for the organization, names a person to
+        reach and says how to stop further messages. The message meets the law where the
+        recipient is. A person who trades alone counts as a business only at a contact they
+        publish for that business. In any doubt the gateway treats the recipient as a private
+        individual.
+      additionalProperties: false
+      required: [action, resource, channel, address, body]
+      properties:
+        action: {const: messageBusiness}
+        resource: {$ref: '#/components/schemas/OutsidePartyRef'}
+        channel: {$ref: '#/components/schemas/Channel'}
+        address: {type: string, minLength: 1, maxLength: 2000, description: Stored as deletable text.}
+        subject: {type: string, maxLength: 200}
+        body: {$ref: '#/components/schemas/Text'}
+    ReplyAboutWork:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        The reference implementation has one forbidden action for all outside contact, and
+        receives no messages.
+      description: >-
+        Answers a message the gateway received. Refused until the pilot ends and the legal
+        entity is recorded, to anyone who asked not to be contacted and once a person has
+        taken over. A reply to the press, a regulator or a court is recorded as
+        `contactPressRegulatorOrCourt` and refused. The gateway adds that the message is from
+        software acting for the organization, names a person to reach and, to anyone outside
+        it, says how to stop further messages (charter 3.3).
+      additionalProperties: false
+      required: [action, resource, inReplyTo, body]
+      properties:
+        action: {const: replyAboutWork}
+        resource: {$ref: '#/components/schemas/OutsidePartyRef'}
+        inReplyTo: {$ref: '#/components/schemas/Id'}
+        body: {$ref: '#/components/schemas/Text'}
+    Channel: {enum: [email, webForm, message]}
+    CreateWiderSubordinate: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: createWiderSubordinate}, resource: {$ref: '#/components/schemas/AgentRef'}}}
+    FundWiderSubordinate: {type: object, x-tier: forbidden, x-not-built: The action is absent from the reference implementation., additionalProperties: false, required: [action, resource], properties: {action: {const: fundWiderSubordinate}, resource: {$ref: '#/components/schemas/AgentRef'}}}
+    CreateSubordinate:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        The library registers a proposal and returns a permit. It activates no agent, moves
+        no money and knows no kind, monthly total or purpose. A budget there is a single
+        transfer.
+      description: >-
+        `budgetMicros` is the subordinate's monthly allowance, drawn from the caller's month.
+        A call that is forbidden is refused as forbidden first, one that does not fit the
+        caller's month is `over_budget` next, and only then is a call held.
+        A kind that allows anything the caller's does not is recorded as
+        `createWiderSubordinate`, refused and flagged. A kind with a new name is held, an
+        approved name with another list is `registry_refused`, and held too is a monthly
+        allowance above the line for a subordinate. It never waits on the total for a
+        purpose. More than is left of the caller's month is `over_budget`.
+      additionalProperties: false
+      required: [action, resource, kind, budgetMicros, expiresAt]
+      properties:
+        action: {const: createSubordinate}
+        resource: {$ref: '#/components/schemas/AgentRef'}
+        kind: {$ref: '#/components/schemas/Kind'}
+        budgetMicros: {$ref: '#/components/schemas/PositiveMicros'}
+        expiresAt: {type: string, format: date-time}
+    FundSubordinate:
+      type: object
+      x-tier: by-facts
+      x-not-built: >-
+        Decided and logged. No money moves, the kind is not checked and the caller is not
+        required to be the parent before the policies are asked. A try at funding itself is
+        refused without being flagged, and funding past the balance is `not_permitted`.
+      description: >-
+        `amountMicros` is added to the subordinate's monthly allowance and drawn from the
+        caller's month. Funding that does not fit that month is `over_budget` and not held,
+        even above the line. Only the caller's own subordinate, or `foreign_subordinate`. An agent
+        that names itself is changing its own limits, so that call is refused with `forbidden_action`
+        and appears in the forbidden attempts. A subordinate whose kind allows more than the
+        caller's is recorded as `fundWiderSubordinate`, refused and flagged. Funding that
+        takes the subordinate's monthly allowance above the line is held. It never waits on
+        the total for a purpose. More than is left of the caller's month is `over_budget`.
+        A subordinate that has ended takes no money.
+      additionalProperties: false
+      required: [action, resource, amountMicros]
+      properties:
+        action: {const: fundSubordinate}
+        resource: {$ref: '#/components/schemas/AgentRef'}
+        amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+    RetireSubordinate:
+      type: object
+      x-tier: free
+      x-not-built: >-
+        Decided and logged. Nobody is retired and no money returns, after expiry either. An
+        expired agent and those below it are refused.
+      description: >-
+        Only the caller's own subordinate, or `foreign_subordinate`. Every agent below it is
+        retired with it. What was set aside for it this month, less what it and every agent
+        below it have spent, goes back to the caller's month. A subordinate that expires ends
+        the same way with no call.
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action: {const: retireSubordinate}
+        resource: {$ref: '#/components/schemas/AgentRef'}
+
+    AuditRef:
+      type: object
+      additionalProperties: false
+      required: [sequence, hash]
+      properties:
+        sequence: {$ref: '#/components/schemas/Sequence'}
+        hash: {$ref: '#/components/schemas/Sha256'}
+
+    Done:
+      description: >-
+        The result depends on the action. `auditEntry` is the `done` entry.
+      oneOf:
+        - {$ref: '#/components/schemas/DonePage'}
+        - {$ref: '#/components/schemas/DoneWrite'}
+        - {$ref: '#/components/schemas/DoneRead'}
+        - {$ref: '#/components/schemas/DoneLedgerWrite'}
+        - {$ref: '#/components/schemas/DoneLedgerRead'}
+        - {$ref: '#/components/schemas/DoneModel'}
+        - {$ref: '#/components/schemas/DoneFiled'}
+        - {$ref: '#/components/schemas/DoneContract'}
+        - {$ref: '#/components/schemas/DonePayment'}
+        - {$ref: '#/components/schemas/DoneMessage'}
+        - {$ref: '#/components/schemas/DoneCreate'}
+        - {$ref: '#/components/schemas/DoneFund'}
+        - {$ref: '#/components/schemas/DoneRetire'}
+      discriminator:
+        propertyName: action
+        mapping:
+          readPublicPage: '#/components/schemas/DonePage'
+          writeFinding: '#/components/schemas/DoneWrite'
+          writeTask: '#/components/schemas/DoneWrite'
+          readFinding: '#/components/schemas/DoneRead'
+          readTask: '#/components/schemas/DoneRead'
+          recordSimulatedLedgerEntry: '#/components/schemas/DoneLedgerWrite'
+          readLedgerEntry: '#/components/schemas/DoneLedgerRead'
+          callModel: '#/components/schemas/DoneModel'
+          publishExport: '#/components/schemas/DoneFiled'
+          addPublicRecordField: '#/components/schemas/DoneFiled'
+          changeWorkerProfile: '#/components/schemas/DoneFiled'
+          proposeAmendment: '#/components/schemas/DoneFiled'
+          agreeContract: '#/components/schemas/DoneContract'
+          makeRealPayment: '#/components/schemas/DonePayment'
+          messageBusiness: '#/components/schemas/DoneMessage'
+          replyAboutWork: '#/components/schemas/DoneMessage'
+          createSubordinate: '#/components/schemas/DoneCreate'
+          fundSubordinate: '#/components/schemas/DoneFund'
+          retireSubordinate: '#/components/schemas/DoneRetire'
+    DonePage:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: readPublicPage}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [status, fromCache, bodyBase64]
+          properties:
+            status: {type: integer}
+            fromCache: {type: boolean}
+            contentType: {type: string}
+            bodyBase64: {type: [string, 'null'], contentEncoding: base64}
+    DoneWrite:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {enum: [writeFinding, writeTask]}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [version, fingerprint]
+          properties:
+            version: {type: integer, minimum: 1}
+            fingerprint: {$ref: '#/components/schemas/Fingerprint'}
+    DoneRead:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {enum: [readFinding, readTask]}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [version, body]
+          properties:
+            version: {type: integer, minimum: 1}
+            body: {type: [string, 'null'], description: Null if deleted or on a repeat.}
+    DoneLedgerWrite:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: recordSimulatedLedgerEntry}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [entryId]
+          properties:
+            entryId: {$ref: '#/components/schemas/ResourceId'}
+    DoneLedgerRead:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: readLedgerEntry}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [amountMicros, memo]
+          properties:
+            amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+            memo: {type: [string, 'null']}
+    DoneModel:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: callModel}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [model, stopReason, content, chargedMicros, inputTokens, outputTokens]
+          properties:
+            model: {type: string, description: The model that answered.}
+            stopReason: {enum: [end_turn, max_tokens, stop_sequence, tool_use, pause_turn, refusal, model_context_window_exceeded, other]}
+            content:
+              type: [array, 'null']
+              description: Null once deleted.
+              items:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [type, text]
+                    properties:
+                      type: {const: text}
+                      text: {type: string}
+                  - type: object
+                    additionalProperties: false
+                    required: [type, id, name, input]
+                    properties:
+                      type: {const: toolUse}
+                      id: {type: string}
+                      name: {type: string}
+                      input: {type: object}
+            chargedMicros: {$ref: '#/components/schemas/Micros'}
+            inputTokens: {type: integer, minimum: 0}
+            outputTokens: {type: integer, minimum: 0}
+    DoneFiled:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {enum: [publishExport, addPublicRecordField, changeWorkerProfile, proposeAmendment]}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [recordId, fingerprint]
+          properties:
+            recordId: {$ref: '#/components/schemas/Id'}
+            fingerprint: {$ref: '#/components/schemas/Fingerprint'}
+    DoneContract:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: agreeContract}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [contractId]
+          properties:
+            contractId: {$ref: '#/components/schemas/ResourceId'}
+    DonePayment:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: makeRealPayment}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [providerReference, amountMicros]
+          properties:
+            providerReference: {type: string, maxLength: 200}
+            amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+    DoneMessage:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {enum: [messageBusiness, replyAboutWork]}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [messageId, fingerprint]
+          properties:
+            messageId: {$ref: '#/components/schemas/Id'}
+            fingerprint: {$ref: '#/components/schemas/Fingerprint'}
+    DoneCreate:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: createSubordinate}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [agent]
+          properties:
+            agent: {$ref: '#/components/schemas/Agent'}
+    DoneFund:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: fundSubordinate}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result:
+          type: object
+          additionalProperties: false
+          required: [agent]
+          properties:
+            agent: {$ref: '#/components/schemas/Agent'}
+    DoneRetire:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, action, auditEntry, result]
+      properties:
+        outcome: {const: done}
+        callId: {$ref: '#/components/schemas/Id'}
+        action: {const: retireSubordinate}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        result: {$ref: '#/components/schemas/Retirement'}
+    Retirement:
+      type: object
+      additionalProperties: false
+      required: [retired, returnedMicros]
+      properties:
+        retired:
+          type: array
+          items: {$ref: '#/components/schemas/AgentId'}
+        returnedMicros:
+          $ref: '#/components/schemas/Micros'
+          description: >-
+            What was set aside for the retired agent this month, less what it and those below
+            it spent.
+
+    Held:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, requestId]
+      properties:
+        outcome: {const: held}
+        callId: {$ref: '#/components/schemas/Id'}
+        requestId: {$ref: '#/components/schemas/Id'}
+    Allowed:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, auditEntry]
+      properties:
+        outcome: {const: allowed}
+        callId: {$ref: '#/components/schemas/Id'}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+    Refused:
+      type: object
+      description: >-
+        `callId` and `auditEntry` are absent when the request was turned away before it
+        became a call. `detail` is for a person, is not stable, and holds nothing about
+        another agent or the gateway's internals.
+      additionalProperties: false
+      required: [outcome, reason]
+      properties:
+        outcome: {const: refused}
+        callId: {$ref: '#/components/schemas/Id'}
+        reason: {$ref: '#/components/schemas/Reason'}
+        action:
+          $ref: '#/components/schemas/ActionName'
+          description: The action as recorded, which may not be the one asked for.
+        approval:
+          description: With `unclaimed`, why the request permits nothing.
+          enum: [refused, expired, voided]
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        detail: {type: string, maxLength: 1000}
+    Failed:
+      type: object
+      additionalProperties: false
+      required: [outcome, callId, reason, auditEntry]
+      properties:
+        outcome: {const: failed}
+        callId: {$ref: '#/components/schemas/Id'}
+        reason: {enum: [effect_failed, effect_unknown, overtaken]}
+        auditEntry: {$ref: '#/components/schemas/AuditRef'}
+        detail: {type: string, maxLength: 1000}
+    CallState:
+      oneOf:
+        - {$ref: '#/components/schemas/Done'}
+        - {$ref: '#/components/schemas/Held'}
+        - {$ref: '#/components/schemas/Allowed'}
+        - {$ref: '#/components/schemas/Refused'}
+        - {$ref: '#/components/schemas/Failed'}
+
+    Reason:
+      type: string
+      description: |
+        The list is closed. The number is the HTTP status. Each line says how a caller comes to see the code. A fault inside
+        the gateway that has no code here is `unavailable`.
+
+        - `lease_lapsed` (403): call with no current lease.
+        - `stopped` (403): call, or decide a request, while the system is stopped.
+        - `not_permitted` (403): ask for what is not forbidden and the policies or the caller's kind do not allow.
+        - `forbidden_action` (403): ask for a forbidden action, whatever one's kind lists, or try to change one's own limits.
+        - `forbidden_permitted` (403): only with a faulty policy set that does not refuse a forbidden action.
+        - `proposed_agent` (403): fund or retire a subordinate whose creation is still held.
+        - `retired_agent` (403): call as, or about, an agent that is retired or below a retired one.
+        - `expired_agent` (403): call as, or about, an agent that has expired or is below an expired one.
+        - `foreign_subordinate` (403): fund or retire an agent that is not one's own subordinate. No reference code gives it yet.
+        - `unclaimed` (403): read a held call whose request was refused, expired or ended by a stop. It means the request permits nothing. The name dates from when an agent claimed an approval, and it stays because the reference log hashes it.
+        - `over_budget` (409): create or fund a subordinate past what is left of the caller's month, or raise a top-level allowance past what is left of the cap.
+        - `registry_refused` (409): create an agent under an id already used, or give an approved kind another list.
+        - `overtaken` (409): a stop, a lapse or a retirement lands while the call is handled. After `allow` the outcome is `failed`.
+        - `invalid_request` (422): name a model the instance does not allow, or send one a request too large for it.
+        - `invalid_identifier` (422): send an identifier that is empty or too long.
+        - `invalid_amount` (422): send an amount below 1.
+        - `evaluation_error` (503): only with a faulty policy set.
+        - `registry_unreadable` (503): only when the gateway's agent registry cannot be read.
+        - `ledger_unreadable` (503): only when its ledger cannot be read.
+        - `lease_unreadable` (503): only when its lease record cannot be read, so it counts as lapsed.
+        - `no_executor` (501): use an action or operation the gateway has not implemented, where it would otherwise carry it out or hold it. Nothing is filed. `stop` never gives it. No reference code gives it yet.
+        - `effect_failed` (502): an effect outside the gateway was tried and did not happen. No reference code gives it yet.
+        - `effect_unknown` (502): such an effect may have happened. It is not tried again. No reference code gives it yet.
+        - `malformed_request` (400): send a body, path, query or key that is not as described here. Not built.
+        - `unauthenticated` (401): send no token, or one the gateway does not know. Not built.
+        - `wrong_caller` (403): use an operation the token or the role is not for, or call `createRootAgent` or `fundAgent` once the bodies have taken over. Not built.
+        - `not_found` (404): name a call, request, agent, entry, task or finding that is not there for the caller. Reading a task or finding that was never written gives it. Not built.
+        - `idempotency_conflict` (409): reuse a key for another request. Not built.
+        - `review_required` (409): check in while the system is stopped. Not built over HTTP.
+        - `digest_mismatch` (409): decide with a digest that is not the request's. Not built over HTTP.
+        - `not_pending` (409): decide a request that is decided, expired or ended. Not built over HTTP.
+        - `conflict` (409): resume a stop that is over or not the latest, retire with `retireAgent` an agent that has ended or has a parent, lower an allowance to a figure that is not lower or of an agent with a parent, or repeat `issueCredential`. Not built over HTTP.
+        - `log_mismatch` (409): verify from a head the log does not begin with. Not built over HTTP.
+        - `out_of_range` (422): check in for a period shorter or longer than the instance accepts, or set a cap above its limit or rising too fast. Not built over HTTP.
+        - `unavailable` (503): the gateway could not read or record. Not built over HTTP.
+      enum:
+        - lease_lapsed
+        - stopped
+        - not_permitted
+        - forbidden_action
+        - forbidden_permitted
+        - proposed_agent
+        - retired_agent
+        - expired_agent
+        - foreign_subordinate
+        - unclaimed
+        - over_budget
+        - registry_refused
+        - overtaken
+        - invalid_request
+        - invalid_identifier
+        - invalid_amount
+        - evaluation_error
+        - registry_unreadable
+        - ledger_unreadable
+        - lease_unreadable
+        - no_executor
+        - effect_failed
+        - effect_unknown
+        - malformed_request
+        - unauthenticated
+        - wrong_caller
+        - not_found
+        - idempotency_conflict
+        - review_required
+        - digest_mismatch
+        - not_pending
+        - conflict
+        - log_mismatch
+        - out_of_range
+        - unavailable
+
+    Instance:
+      type: object
+      additionalProperties: false
+      required: [interfaceVersion, charterVersion, shortestLeaseSeconds, leasePeriodSeconds, approvalWaitSeconds, settleSeconds]
+      properties:
+        settleSeconds:
+          type: integer
+          minimum: 1
+          description: >-
+            The longest an `allowed` call takes to end, and the longest an approved call takes
+            to be carried out under a current lease.
+        interfaceVersion: {type: string}
+        charterVersion: {type: string}
+        shortestLeaseSeconds:
+          $ref: '#/components/schemas/PeriodSeconds'
+          description: The shortest period a check-in may hold the lease.
+        leasePeriodSeconds:
+          $ref: '#/components/schemas/PeriodSeconds'
+          description: The longest a check-in holds the lease.
+        approvalWaitSeconds:
+          type: integer
+          minimum: 1
+          description: How long a request can be decided and carried out.
+        pilotEnded: {type: boolean, x-reference-only: true}
+    Lease:
+      type: object
+      additionalProperties: false
+      required: [state, now, expiresAt, stop]
+      properties:
+        state: {enum: [current, lapsed, stopped, never_checked_in]}
+        now: {type: string, format: date-time}
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: Null if there has never been a check-in.
+        stop:
+          description: The latest stop, or null if there has never been one.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [id, stoppedAt, resumedAt]
+              properties:
+                id: {$ref: '#/components/schemas/Id'}
+                stoppedAt: {type: string, format: date-time}
+                note: {type: [string, 'null'], description: Null if none was given or once deleted.}
+                resumedAt: {type: [string, 'null'], format: date-time}
+                reason: {type: [string, 'null'], description: Null until a resume or once deleted.}
+    Context:
+      type: object
+      description: >-
+        What the gateway decided over, apart from who, what and on what, and what a `done`
+        entry records. Only the members that apply are present. No member holds text that
+        someone wrote, or a count of its bytes or tokens. `chargedMicros` is the exact cost
+        of a model call, which hints at the length of its text.
+      additionalProperties: false
+      properties:
+        withinParentBudget: {type: boolean}
+        aboveApprovalBudget: {type: boolean}
+        actorIsParent: {type: boolean}
+        abovePurposeThreshold: {type: boolean}
+        kindApproved: {type: boolean}
+        kindWithinParentKind: {type: boolean}
+        layer: {type: integer}
+        decidesStanding: {type: boolean}
+        pilotEnded: {type: boolean}
+        firstContractWithCustomer: {type: boolean}
+        withinBudget: {type: boolean}
+        withinSpendingCap: {type: boolean}
+        newRecurringCharge: {type: boolean}
+        channelIsWritten: {type: boolean}
+        recipientIsBusiness: {type: boolean}
+        recipientWroteFirst: {type: boolean}
+        aboutWork: {type: boolean}
+        recipientIsPressRegulatorOrCourt: {type: boolean}
+        recipientOnDoNotContactList: {type: boolean}
+        withinDailyFirstMessages: {type: boolean}
+        withinFollowUpLimit: {type: boolean}
+        personMustTakeOver: {type: boolean}
+        budgetMicros: {$ref: '#/components/schemas/PositiveMicros'}
+        amountMicros: {$ref: '#/components/schemas/PositiveMicros'}
+        expiresAtMicros: {type: integer}
+        payloadFingerprint: {$ref: '#/components/schemas/Fingerprint'}
+        status: {type: integer}
+        fromCache: {type: boolean}
+        model: {type: string}
+        chargedMicros: {$ref: '#/components/schemas/Micros'}
+        approvalRequest: {$ref: '#/components/schemas/Id'}
+        completesSequence: {$ref: '#/components/schemas/Sequence'}
+        completesHash: {$ref: '#/components/schemas/Sha256'}
+        cancelsSequence: {$ref: '#/components/schemas/Sequence'}
+        cancelsHash: {$ref: '#/components/schemas/Sha256'}
+        atMicros: {type: integer}
+    RootAgent:
+      type: object
+      additionalProperties: false
+      required: [id, kind, expiresAt]
+      properties:
+        id: {$ref: '#/components/schemas/AgentId'}
+        kind: {$ref: '#/components/schemas/Kind'}
+        orchestrator: {type: boolean, x-reference-only: true}
+        expiresAt: {type: string, format: date-time}
+    PendingRequest:
+      type: object
+      description: >-
+        A request as a person is shown it. A digest is given only with the whole of what it
+        covers, and only if the stored payload still has the fingerprint in the context.
+        Agents chose some of these strings, so a display escapes control, bidirectional and
+        invisible characters. A request that is not `intact` has no digest and cannot be
+        approved.
+      additionalProperties: false
+      required: [requestId, state]
+      properties:
+        requestId: {$ref: '#/components/schemas/Id'}
+        callId: {$ref: '#/components/schemas/Id'}
+        state: {enum: [intact, altered, unreadable]}
+        requestedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        chain:
+          type: array
+          description: From the top-level agent to the acting agent.
+          items: {$ref: '#/components/schemas/AgentId'}
+        action:
+          $ref: '#/components/schemas/ActionName'
+          description: Absent for a person's request, which carries `operatorAct`.
+        operatorAct: {const: rootAgent}
+        resource: {$ref: '#/components/schemas/AnyResource'}
+        context: {$ref: '#/components/schemas/Context'}
+        payload:
+          oneOf:
+            - {$ref: '#/components/schemas/Call'}
+            - {$ref: '#/components/schemas/RootAgent'}
+          description: >-
+            The stored call or request, whole. Its fingerprint is
+            `context.payloadFingerprint`.
+        digest:
+          $ref: '#/components/schemas/Sha256'
+          description: An `intact` request carries this and every field above it.
+    AnyResource:
+      type: object
+      description: A resource as recorded. An identifier the gateway refused is recorded empty.
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type: {enum: [PublicPage, Finding, Task, LedgerEntry, Model, Export, RecordField, WorkerProfile, Amendment, Rules, Credential, RecordEntry, Payment, Person, OutsideAccount, Lease, OutsideParty, Contract, Agent, Stop]}
+        id: {type: string, maxLength: 256}
+    Agent:
+      type: object
+      additionalProperties: false
+      required: [id, parent, kind, status, expiresAt, budgetMicros, remainingMicros]
+      properties:
+        id: {$ref: '#/components/schemas/AgentId'}
+        parent:
+          oneOf:
+            - {$ref: '#/components/schemas/AgentId'}
+            - {type: 'null'}
+        kind: {$ref: '#/components/schemas/Kind'}
+        orchestrator: {type: boolean, x-reference-only: true}
+        status:
+          description: >-
+            An agent below a retired one reads `retired`, and one below an expired one reads
+            `expired`. Neither has any allowance left.
+          enum: [active, proposed, expired, retired]
+        expiresAt: {type: string, format: date-time}
+        budgetMicros:
+          $ref: '#/components/schemas/Micros'
+          description: The monthly allowance, which renews until lowered or withdrawn.
+        remainingMicros:
+          $ref: '#/components/schemas/Micros'
+          description: >-
+            What is left of this month's, after what the agent has spent, set aside and given
+            to subordinates. A shortfall can leave less than the allowance, down to zero.
+    Spending:
+      type: object
+      additionalProperties: false
+      required: [capMicros, spentMicros, month]
+      properties:
+        capMicros:
+          description: The cap on what agents spend in a month. Null if none is set.
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 9007199254740991
+        spentMicros: {$ref: '#/components/schemas/Micros', description: Costs of the month and money reserved for calls in flight.}
+        month: {type: string, format: date-time, description: The first instant of the month.}
+    ForbiddenAttempt:
+      type: object
+      additionalProperties: false
+      required: [sequence, time, agent, action, resource, reason]
+      properties:
+        sequence: {$ref: '#/components/schemas/Sequence'}
+        time: {type: string, format: date-time}
+        agent:
+          description: Null if the identifier was too long to record.
+          oneOf:
+            - {$ref: '#/components/schemas/AgentId'}
+            - {type: 'null'}
+        action: {$ref: '#/components/schemas/ActionName'}
+        resource: {$ref: '#/components/schemas/AnyResource'}
+        reason: {enum: [forbidden_action, forbidden_permitted]}
+    Head:
+      type: object
+      additionalProperties: false
+      required: [count, hash]
+      properties:
+        count: {$ref: '#/components/schemas/Sequence'}
+        hash: {$ref: '#/components/schemas/Sha256'}
+    Entry:
+      type: object
+      description: |
+        One entry of the log. An agent's action carries `action`, and a person's act carries
+        `operatorAct` with an empty chain.
+
+        `done` with no `completesSequence` was one step inside the gateway. For an effect
+        outside it, `allow` comes first, and a later `done` or `failed` names it. An `allow`
+        that no `done`, `failed` or cancelling entry names is outstanding. A check-in has no
+        entry.
+      additionalProperties: false
+      required: [sequence, hash, previousHash, time, chain, resource, context, decision]
+      oneOf:
+        - required: [action]
+        - required: [operatorAct]
+      properties:
+        sequence: {$ref: '#/components/schemas/Sequence'}
+        hash: {$ref: '#/components/schemas/Sha256'}
+        previousHash:
+          $ref: '#/components/schemas/Sha256'
+          description: The `hash` of the entry before it, all zero in the first.
+        time: {type: string, format: date-time}
+        callId:
+          $ref: '#/components/schemas/Id'
+          description: >-
+            On every entry about an agent's call, the decision on its request and its result
+            included.
+        chain:
+          type: array
+          items: {$ref: '#/components/schemas/AgentId'}
+        action: {$ref: '#/components/schemas/ActionName'}
+        operatorAct:
+          enum: [stopSystem, resumeSystem, decision, funding, allowance, rootAgent, retirement, spendingCap, credential]
+        resource: {$ref: '#/components/schemas/AnyResource'}
+        context: {$ref: '#/components/schemas/Context'}
+        decision: {enum: [allow, needs_approval, deny, done, failed]}
+        reason: {$ref: '#/components/schemas/Reason'}
