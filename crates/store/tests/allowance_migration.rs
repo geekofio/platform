@@ -47,7 +47,6 @@ async fn a_database_that_holds_a_budget_is_refused(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn allowances_need_no_role_of_their_owners(pool: PgPool) {
     let owned = Owned::migrate(&pool).await;
-    let migrator = &owned.migrator;
     any::seed(&pool).await;
     let gateway = session(&pool, AS_GATEWAY).await;
     let steward = session(&pool, AS_STEWARD).await;
