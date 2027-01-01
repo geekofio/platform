@@ -3,6 +3,7 @@ members = [
     "crates/anchor",
     "crates/audit",
     "crates/billing",
+    "crates/connect",
     "crates/fetch",
     "crates/fetch/default-policy",
     "crates/gateway",

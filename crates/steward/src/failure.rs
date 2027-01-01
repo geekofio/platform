@@ -49,6 +49,15 @@ impl Failure {
     }
 }
 
+impl From<geekofio_connect::Error> for Failure {
+    fn from(error: geekofio_connect::Error) -> Self {
+        match error {
+            geekofio_connect::Error::Usage(message) => Self::Usage(message),
+            geekofio_connect::Error::Database(message) => Self::Database(message),
+        }
+    }
+}
+
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
         let Some(server) = error.as_database_error() else {

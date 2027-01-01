@@ -429,8 +429,12 @@ jobs:
             select: --package geekofio-billing
             shard: 0/1
             advisory: true
+          - name: connect
+            select: --package geekofio-connect
+            shard: 0/1
+            advisory: true
           - name: rest
-            select: --workspace --exclude crates/audit/src/** --exclude crates/billing/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/model/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
+            select: --workspace --exclude crates/audit/src/** --exclude crates/billing/src/** --exclude crates/connect/src/** --exclude crates/fetch/src/** --exclude crates/gateway/src/** --exclude crates/model/src/** --exclude crates/service/src/** --exclude crates/steward/src/** --exclude crates/store/src/**
             shard: 0/1
             advisory: true
     services:

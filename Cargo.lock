@@ -1222,6 +1222,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-connect"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "geekofio-fetch"
 version = "0.1.0"
 dependencies = [
@@ -1308,10 +1318,10 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "geekofio-audit",
+ "geekofio-connect",
  "geekofio-gateway",
  "geekofio-service",
  "geekofio-store",
- "percent-encoding",
  "rcgen",
  "rustix",
  "rustls",
@@ -1319,7 +1329,6 @@ dependencies = [
  "sqlx",
  "time",
  "tokio",
- "url",
 ]
 
 [[package]]

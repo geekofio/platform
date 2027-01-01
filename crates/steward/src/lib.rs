@@ -20,7 +20,6 @@ mod cap;
 mod charter;
 mod checkout;
 mod cli;
-mod connect;
 mod failure;
 mod flagged;
 mod kinds;
@@ -34,7 +33,6 @@ mod reservations;
 mod schema;
 mod status;
 mod stop;
-mod target;
 mod text;
 
 use std::ffi::OsString;
@@ -43,6 +41,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::error::ErrorKind;
+use geekofio_connect as connect;
 use geekofio_store::reservation::ReservationId;
 use geekofio_store::stop::StopId;
 use sqlx::PgPool;
@@ -55,7 +54,8 @@ use failure::Failure;
 use report::{Progress, Report};
 use text::say;
 
-pub use connect::URL_VARIABLE;
+/// The environment variable that holds the database URL.
+pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
 
 const NOT_STOPPED: &str = "THIS DID NOT STOP THE SYSTEM.";
 
@@ -156,7 +156,7 @@ pub async fn run_into(
     let stopping = matches!(cli.command, Command::Stop { .. });
     let mut report = Report::new(setup.columns, screen);
     let done = async {
-        let url = connect::url(cli.url_file.as_deref(), url)?;
+        let url = connect::url("--url-file", cli.url_file.as_deref(), URL_VARIABLE, url)?;
         // `flagged` reads its list past a summary that may still be waiting on the first. A
         // `stop` takes one, so that nothing more stands between it and its write.
         let connections = match cli.command {
@@ -177,7 +177,15 @@ pub async fn run_into(
         };
         // Whoever holds a role must be able to stop.
         let fallback = stopping.then_some(connect::ROLE_HOLDER);
-        let (pool, holder) = connect::open(&url, roots, setup, connections, role, fallback).await?;
+        let settings = connect::Settings {
+            application: "geekofio-steward",
+            connect_timeout: setup.connect_timeout,
+            lock_timeout: setup.lock_timeout,
+            statement_timeout: setup.statement_timeout,
+            idle_timeout: setup.idle_timeout,
+        };
+        let (pool, holder) =
+            connect::open(&url, roots, settings, connections, role, fallback).await?;
         report.holder = holder;
         let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {

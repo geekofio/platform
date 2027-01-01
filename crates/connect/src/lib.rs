@@ -1,6 +1,23 @@
-//! A connection that is the role a command asks for, or none.
+//! A connection that is the role a program asks for, or none.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing
+    )
+)]
+
+mod target;
 
 use std::ffi::OsString;
+use std::fmt::Write;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -13,63 +30,98 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
 use tokio::sync::mpsc;
 
-use crate::Setup;
-use crate::failure::Failure;
-use crate::target;
-use crate::text::escape;
-
-/// The environment variable that holds the database URL.
-pub const URL_VARIABLE: &str = "GEEKOFIO_STEWARD_DATABASE_URL";
-
-/// The role a command runs as, and what takes a session there.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Role {
-    pub(crate) name: &'static str,
-    pub(crate) assume: &'static str,
+/// Why there is no connection. No message holds the URL or any part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// What the program was given cannot be used.
+    Usage(String),
+    /// The database could not be reached, or it takes us for someone else.
+    Database(String),
 }
 
-pub(crate) const STEWARD: Role = Role {
+impl Error {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Usage(message) | Self::Database(message) => message,
+        }
+    }
+}
+
+/// Who connects and how long it waits.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// The name the session gives the server.
+    pub application: &'static str,
+    /// The longest connecting and checking the role may take.
+    pub connect_timeout: Duration,
+    /// The longest a statement may wait for a lock.
+    pub lock_timeout: Duration,
+    /// The longest the server may spend on one statement.
+    pub statement_timeout: Duration,
+    /// The longest a transaction may sit idle before the server ends the session.
+    pub idle_timeout: Duration,
+}
+
+/// The role a program runs as, and what takes a session there.
+#[derive(Debug, Clone, Copy)]
+pub struct Role {
+    pub name: &'static str,
+    pub assume: &'static str,
+}
+
+pub const GATEWAY: Role = Role {
+    name: "geekofio_gateway",
+    assume: "set role geekofio_gateway",
+};
+pub const STEWARD: Role = Role {
     name: "geekofio_steward",
     assume: "set role geekofio_steward",
 };
-pub(crate) const ROLE_HOLDER: Role = Role {
+pub const ROLE_HOLDER: Role = Role {
     name: "geekofio_role_holder",
     assume: "set role geekofio_role_holder",
 };
-pub(crate) const AUDITOR: Role = Role {
+pub const AUDITOR: Role = Role {
     name: "geekofio_auditor",
     assume: "set role geekofio_auditor",
 };
 
+/// The database URL, from the file given to `flag` or else from the environment variable
+/// `name`, whose value is `variable`.
 // No message here holds the URL, any part of it or an error that might quote it.
-pub(crate) fn url(file: Option<&Path>, variable: Option<OsString>) -> Result<String, Failure> {
+pub fn url(
+    flag: &str,
+    file: Option<&Path>,
+    name: &str,
+    variable: Option<OsString>,
+) -> Result<String, Error> {
     let url = match file {
-        Some(file) => private(file)?,
+        Some(file) => private(flag, file)?,
         None => variable
-            .ok_or_else(|| Failure::Usage(format!("set {URL_VARIABLE} or use --url-file")))?
+            .ok_or_else(|| Error::Usage(format!("set {name} or use {flag}")))?
             .into_string()
-            .map_err(|_| Failure::Usage(format!("{URL_VARIABLE} is not text")))?,
+            .map_err(|_| Error::Usage(format!("{name} is not text")))?,
     };
     let url = url.trim();
     if url.is_empty() {
-        return Err(Failure::Usage("the database URL is empty".to_owned()));
+        return Err(Error::Usage("the database URL is empty".to_owned()));
     }
     Ok(url.to_owned())
 }
 
-/// The text of a file that holds a password, refused if others can get at it.
-fn private(path: &Path) -> Result<String, Failure> {
+/// The text of the file given to `flag`, refused if others can get at it.
+pub fn private(flag: &str, path: &Path) -> Result<String, Error> {
     let unread = |error: std::io::Error| {
-        Failure::Usage(format!(
-            "cannot read the file given to --url-file: {}",
+        Error::Usage(format!(
+            "cannot read the file given to {flag}: {}",
             error.kind()
         ))
     };
     let mut file = File::open(path).map_err(unread)?;
     if file.metadata().map_err(unread)?.permissions().mode() & 0o077 != 0 {
-        return Err(Failure::Usage(
-            "the file given to --url-file is open to group or others: chmod 600 it".to_owned(),
-        ));
+        return Err(Error::Usage(format!(
+            "the file given to {flag} is open to group or others: chmod 600 it"
+        )));
     }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(unread)?;
@@ -79,15 +131,15 @@ fn private(path: &Path) -> Result<String, Failure> {
 /// A pool of at most `connections`, on each of which `current_user` is `role`, or `fallback`
 /// where the login cannot become `role`, and whether it is the latter. The `assume` runs on each
 /// ahead of the check.
-pub(crate) async fn open(
+pub async fn open(
     url: &str,
     roots: Option<&Path>,
-    setup: Setup,
+    setup: Settings,
     connections: u32,
     role: Role,
     fallback: Option<Role>,
-) -> Result<(PgPool, bool), Failure> {
-    let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
+) -> Result<(PgPool, bool), Error> {
+    let options = self::options(url, roots, setup.application)?;
     // Sent as the session starts, so that it holds before anything runs.
     let options = options.options([
         ("lock_timeout", setup.lock_timeout.as_millis().to_string()),
@@ -135,6 +187,16 @@ pub(crate) async fn open(
     }
 }
 
+/// The options for `url`, with nothing taken from the environment.
+pub fn options(
+    url: &str,
+    roots: Option<&Path>,
+    application: &str,
+) -> Result<PgConnectOptions, Error> {
+    let is_set = |name: &str| std::env::var_os(name).is_some();
+    target::options(url, roots, application, is_set)
+}
+
 /// What one more attempt says, the pool having dropped the reason for those it retried.
 async fn why_not(options: &PgConnectOptions) -> sqlx::Error {
     let attempt = PgConnection::connect_with(options);
@@ -144,7 +206,7 @@ async fn why_not(options: &PgConnectOptions) -> sqlx::Error {
     }
 }
 
-fn unreachable_because(error: &sqlx::Error) -> Failure {
+fn unreachable_because(error: &sqlx::Error) -> Error {
     let why = match error {
         sqlx::Error::Io(error) => error.kind().to_string(),
         sqlx::Error::Tls(_) => "TLS failed".to_owned(),
@@ -155,7 +217,35 @@ fn unreachable_because(error: &sqlx::Error) -> Failure {
         ),
         _ => "the connection failed".to_owned(),
     };
-    Failure::Database(format!("could not connect to the database: {why}"))
+    Error::Database(format!("could not connect to the database: {why}"))
+}
+
+/// Printable ASCII as it is, everything else as `\u{hex}`. For text that already writes its
+/// own backslashes unambiguously.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            ' '..='~' => out.push(character),
+            _ => drop(write!(out, "\\u{{{:x}}}", u32::from(character))),
+        }
+    }
+    out
+}
+
+/// [`printable`], with each backslash doubled so that no two strings read the same. Letters
+/// outside ASCII are escaped, so none passes for another, and so are the spaces at either end,
+/// which would not be seen.
+pub fn escape(text: &str) -> String {
+    let inner = text.trim_matches(' ');
+    let leading = text.len() - text.trim_start_matches(' ').len();
+    let trailing = text.len() - leading - inner.len();
+    format!(
+        "{}{}{}",
+        r"\u{20}".repeat(leading),
+        printable(&inner.replace('\\', r"\\")),
+        r"\u{20}".repeat(trailing)
+    )
 }
 
 /// Whether the server says the role is one this login may not have, or does not exist.
@@ -181,7 +271,7 @@ async fn adopt(
     connection: &mut PgConnection,
     role: Role,
     fallback: Option<Role>,
-) -> Result<bool, Failure> {
+) -> Result<bool, Error> {
     let mut name = role.name.to_owned();
     let mut wanted = role.name;
     let mut current = assumed(connection, role.assume).await;
@@ -195,7 +285,7 @@ async fn adopt(
     let fell_back = wanted != role.name;
     let current = current.map_err(|error| {
         if role_refused(&error) {
-            Failure::Database(format!(
+            Error::Database(format!(
                 "this login cannot become {name}: grant it that role, or check the database is \
                  migrated"
             ))
@@ -206,7 +296,7 @@ async fn adopt(
     if current.as_deref() == Some(wanted) {
         Ok(fell_back)
     } else {
-        Err(Failure::Database(format!(
+        Err(Error::Database(format!(
             "the session is not {wanted}, so nothing is done"
         )))
     }
@@ -216,8 +306,8 @@ async fn adopt(
 mod tests {
     use super::*;
 
-    fn message(failure: Failure) -> String {
-        failure.report().1
+    fn message(failure: Error) -> String {
+        failure.message().to_owned()
     }
 
     #[test]
@@ -241,7 +331,7 @@ mod tests {
 
     #[test]
     fn the_url_comes_trimmed_from_the_variable() {
-        let url = url(None, Some(" postgres://x\n".into())).unwrap();
+        let url = url("--url-file", None, "URL", Some(" postgres://x\n".into())).unwrap();
         assert_eq!(url, "postgres://x");
     }
 }
