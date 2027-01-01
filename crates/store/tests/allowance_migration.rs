@@ -54,6 +54,7 @@ async fn allowances_need_no_role_of_their_owners(pool: PgPool) {
         &pool,
         format!(
             "drop schema geekofio, geekofio_migrations cascade;
+             drop role if exists {owner};
              create role {owner} nologin;
              grant create on database \"{name}\" to {owner}"
         ),
@@ -115,6 +116,7 @@ async fn an_owners_allowance_takes_the_months_total_before_any_account(pool: PgP
         &pool,
         format!(
             "drop schema geekofio, geekofio_migrations cascade;
+             drop role if exists {owner};
              create role {owner} nologin;
              grant create on database \"{name}\" to {owner}"
         ),
