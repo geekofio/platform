@@ -5,21 +5,23 @@ use geekofio_store::stop::{self, NoteError, Stop, StopId, Written};
 use geekofio_store::text;
 use sqlx::PgPool;
 
-use crate::connect::ROLE_HOLDER;
 use crate::failure::{Failure, confirmed, failed_resume, failed_stop};
 use crate::report::Report;
 use crate::text::{escape, say, utc};
-
-const CURRENT_ROLE: &str = "select current_user::pg_catalog.text";
 
 const STOPPED_UNTIL: &str = "The engine refuses every decision on a lease read from now on, \
      until a `resume` and a check-in. What was already allowed or approved is not called back.";
 
 /// A stop that was written, with the system not read back since.
 pub(crate) fn unconfirmed(out: &mut Report<'_>, why: &str) -> Failure {
+    let next = if out.holder {
+        "ask the steward to run `status`"
+    } else {
+        "run `status`"
+    };
     say!(
         out,
-        "the stop was written. It could not be read back: run `status`."
+        "the stop was written. It could not be read back: {next}."
     );
     Failure::Unconfirmed(format!(
         "not confirmed stopped: {why}\nRunning `stop` again is harmless."
@@ -45,14 +47,11 @@ pub(crate) async fn stop(
         say!(out.notes, "{line}");
     }
     // A role holder reads the stop record, and neither the lease nor what was written.
-    let holder = match sqlx::query_scalar::<_, String>(CURRENT_ROLE)
-        .fetch_one(pool)
-        .await
-    {
-        Ok(role) => role == ROLE_HOLDER.name,
-        Err(error) => return Err(unconfirmed(out, &escape(&error.to_string()))),
-    };
-    if holder {
+    if out.holder {
+        say!(
+            out,
+            "written as geekofio_role_holder: this login cannot become geekofio_steward."
+        );
         return confirm_from_record(pool, out).await;
     }
     match lease::read(pool).await.state() {

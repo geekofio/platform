@@ -351,6 +351,8 @@ async fn a_role_holder_stops_and_does_nothing_else(pool: PgPool) {
     assert!(output.out.contains("stopped.\nstop "), "{output:?}");
     assert!(output.out.contains(": in force since "), "{output:?}");
     assert!(output.out.contains("until a `resume`"), "{output:?}");
+    let as_holder = "written as geekofio_role_holder: this login cannot become geekofio_steward.";
+    assert!(output.out.contains(as_holder), "{output:?}");
     // The note it wrote is not its to read, and is not called deleted.
     assert!(!output.out.contains("deleted"), "{output:?}");
     let roles: Vec<String> =
@@ -370,6 +372,7 @@ async fn a_member_of_both_roles_stops_as_the_steward(pool: PgPool) {
     let both = Login::new(&pool, Some("geekofio_steward, geekofio_role_holder")).await;
     let output = tool_with(ASSUME, &both.url, &["stop", "--yes"]).await;
     assert_eq!(output.code, DONE, "{output:?}");
+    assert!(!output.out.contains("role_holder"), "{output:?}");
     let role: String = sqlx::query_scalar("select by_role from geekofio.steward_stop")
         .fetch_one(&pool)
         .await
@@ -441,4 +444,21 @@ async fn a_role_holders_stop_that_cannot_be_read_back_is_not_confirmed(pool: PgP
         output.err.contains("the stop record cannot be read"),
         "{output:?}"
     );
+    let next = "could not be read back: ask the steward to run `status`.";
+    assert!(output.out.contains(next), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_a_refused_role_sends_a_stop_to_the_role_holders(pool: PgPool) {
+    migrate(&pool).await;
+    // A superuser could become a role holder, and must not be tried as one.
+    let superuser = url(&pool);
+    let output = tool_with("select 1/0", &superuser, &["stop", "--yes"]).await;
+    assert_eq!(output.code, UNTRUSTED, "{output:?}");
+    assert!(output.err.contains("SQLSTATE 22012"), "{output:?}");
+    let stops: i64 = sqlx::query_scalar("select count(*) from geekofio.steward_stop")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stops, 0);
 }

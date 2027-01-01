@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -75,7 +77,8 @@ fn private(path: &Path) -> Result<String, Failure> {
 }
 
 /// A pool of at most `connections`, on each of which `current_user` is `role`, or `fallback`
-/// where the login cannot become `role`. The `assume` runs on each ahead of the check.
+/// where the login cannot become `role`, and whether it is the latter. The `assume` runs on each
+/// ahead of the check.
 pub(crate) async fn open(
     url: &str,
     roots: Option<&Path>,
@@ -83,7 +86,7 @@ pub(crate) async fn open(
     connections: u32,
     role: Role,
     fallback: Option<Role>,
-) -> Result<PgPool, Failure> {
+) -> Result<(PgPool, bool), Failure> {
     let options = target::options(url, roots, |name| std::env::var_os(name).is_some())?;
     // Sent as the session starts, so that it holds before anything runs.
     let options = options.options([
@@ -99,14 +102,19 @@ pub(crate) async fn open(
     ]);
     // The pool retries a failing `after_connect` until it times out, and loses the reason.
     let (refused, mut refusals) = mpsc::unbounded_channel();
+    let fell_back = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&fell_back);
     let pool = PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(setup.connect_timeout)
         .test_before_acquire(false)
         .after_connect(move |connection, _| {
             let refused = refused.clone();
+            let seen = Arc::clone(&seen);
             Box::pin(async move {
-                adopt(connection, role, fallback).await.map_err(|failure| {
+                let adopted = adopt(connection, role, fallback).await;
+                let adopted = adopted.map(|other| seen.store(other, Ordering::Relaxed));
+                adopted.map_err(|failure| {
                     // Only the first reason is read.
                     let _ = refused.send(failure);
                     sqlx::Error::Protocol("not the role".to_owned())
@@ -121,7 +129,7 @@ pub(crate) async fn open(
         first = pool.acquire() => first,
     };
     match first {
-        Ok(_) => Ok(pool),
+        Ok(_) => Ok((pool, fell_back.load(Ordering::Relaxed))),
         Err(sqlx::Error::PoolTimedOut) => Err(unreachable_because(&why_not(&options).await)),
         Err(error) => Err(unreachable_because(&error)),
     }
@@ -173,7 +181,7 @@ async fn adopt(
     connection: &mut PgConnection,
     role: Role,
     fallback: Option<Role>,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     let mut name = role.name.to_owned();
     let mut wanted = role.name;
     let mut current = assumed(connection, role.assume).await;
@@ -184,6 +192,7 @@ async fn adopt(
         wanted = other.name;
         current = assumed(connection, other.assume).await;
     }
+    let fell_back = wanted != role.name;
     let current = current.map_err(|error| {
         if role_refused(&error) {
             Failure::Database(format!(
@@ -195,7 +204,7 @@ async fn adopt(
         }
     })?;
     if current.as_deref() == Some(wanted) {
-        Ok(())
+        Ok(fell_back)
     } else {
         Err(Failure::Database(format!(
             "the session is not {wanted}, so nothing is done"

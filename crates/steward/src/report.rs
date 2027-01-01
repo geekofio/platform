@@ -28,6 +28,8 @@ pub(crate) struct Report<'a> {
     pub(crate) progress: Progress,
     /// Whether the write is a `stop`.
     pub(crate) stopping: bool,
+    /// Whether the login could not become the steward, and runs as a role holder.
+    pub(crate) holder: bool,
     /// What goes to standard error beside a command that did not fail.
     pub(crate) notes: String,
     /// The terminal's width, or none when there is no terminal.
@@ -48,6 +50,7 @@ impl<'a> Report<'a> {
             screen,
             progress: Progress::Reading,
             stopping: false,
+            holder: false,
             notes: String::new(),
             columns,
         }

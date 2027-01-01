@@ -177,7 +177,8 @@ pub async fn run_into(
         };
         // Whoever holds a role must be able to stop.
         let fallback = stopping.then_some(connect::ROLE_HOLDER);
-        let pool = connect::open(&url, roots, setup, connections, role, fallback).await?;
+        let (pool, holder) = connect::open(&url, roots, setup, connections, role, fallback).await?;
+        report.holder = holder;
         let command = dispatch(&pool, cli.command, setup, &mut report);
         let done = match tokio::time::timeout(setup.command_timeout, command).await {
             Ok(done) => done,
