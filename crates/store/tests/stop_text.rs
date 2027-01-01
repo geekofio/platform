@@ -417,24 +417,63 @@ async fn a_text_belongs_to_one_act(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn the_stops_still_in_force_below_the_latest_are_listed_with_their_notes(pool: PgPool) {
+async fn every_stop_in_force_is_listed_oldest_first_with_its_note(pool: PgPool) {
     let (_, steward) = roles(&pool).await;
-    let before = async |id| stop::unresumed_before(&steward, id, 10).await.unwrap();
+    let listed = async || {
+        let standing = stop::in_force(&steward).await.unwrap();
+        let stops: Vec<_> = standing
+            .stops
+            .into_iter()
+            .map(|stop| (stop.id, stop.by_role, stop.body))
+            .collect();
+        (standing.recorded, stops)
+    };
+    assert_eq!(listed().await, (0, Vec::new()));
     let noted = stop::stop(&steward, Some(NOTE)).await.unwrap().id;
-    let note = note_of(&steward).await.unwrap();
-    assert_eq!(before(noted).await, []);
-
+    let written = note_of(&steward).await.unwrap();
     let bare = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(bare).await, [(noted, Some(note))]);
-    let third = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(third).await, [(bare, None), (noted, Some(note))]);
-    let shortened = stop::unresumed_before(&steward, third, 1).await.unwrap();
-    assert_eq!(shortened, [(bare, None)]);
+    let by = || Some("geekofio_steward".to_owned());
+    let note = Some(NOTE.to_owned());
+    assert_eq!(
+        listed().await,
+        (2, vec![(noted, by(), note), (bare, by(), None)])
+    );
+
+    assert!(text::delete(&steward, written.text).await.unwrap());
+    let first = stop::in_force(&steward).await.unwrap().stops.remove(0);
+    assert_eq!((first.note, first.body), (Some(written), None));
 
     // A resume covers every stop up to the one it names.
-    common::resume(&steward, third, "reviewed").await.unwrap();
+    common::resume(&steward, bare, "reviewed").await.unwrap();
+    assert_eq!(listed().await, (0, Vec::new()));
     let last = stop::stop(&steward, None).await.unwrap().id;
-    assert_eq!(before(last).await, []);
+    assert_eq!(listed().await, (3, vec![(last, by(), None)]));
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_resumes_entry_carries_the_count_of_stops_reviewed(pool: PgPool) {
+    let (gateway, steward) = roles(&pool).await;
+    // A stop that is rolled back takes a number, so no stop's number is the count.
+    let mut undone = steward.begin().await.unwrap();
+    sqlx::query("insert into geekofio.steward_stop default values")
+        .execute(&mut *undone)
+        .await
+        .unwrap();
+    undone.rollback().await.unwrap();
+    stop::stop(&steward, None).await.unwrap();
+    let latest = stop::stop(&steward, None).await.unwrap().id;
+    common::resume(&steward, latest, "reviewed").await.unwrap();
+    append(&gateway).await;
+
+    let logged = contexts(&pool).await;
+    let nodes: Vec<(Option<String>, String, serde_json::Value)> =
+        serde_json::from_str(logged.last().unwrap()).unwrap();
+    let reviewed = nodes
+        .iter()
+        .find(|node| node.0.as_deref() == Some("stopsReviewed"))
+        .and_then(|node| node.2.as_i64());
+    assert_eq!(reviewed, Some(2), "{logged:?}");
+    assert_eq!(latest.0, 3);
 }
 
 #[sqlx::test(migrations = false)]

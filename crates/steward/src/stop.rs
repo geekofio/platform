@@ -152,72 +152,75 @@ fn lost_note(lost: NoteError) -> String {
     }
 }
 
-/// The stop's number and times, and what was written about it. Fails if a text that may still
-/// be there cannot be read.
+/// What was written about the latest stop: every stop in force and its note, or how the last
+/// one was resumed. Fails if a text that may still be there cannot be read.
 pub(crate) async fn describe(
     pool: &PgPool,
     out: &mut Report<'_>,
     stop: &Stop,
 ) -> Result<(), Failure> {
-    let since = utc(stop.stopped_at);
-    match &stop.resumed {
-        None => say!(out, "stop {}: in force since {since}", stop.id.0),
-        Some(resume) => say!(
-            out,
-            "stop {}: made {since}, resumed {}",
-            stop.id.0,
-            utc(resume.resumed_at)
-        ),
-    }
+    let Some(resume) = &stop.resumed else {
+        return in_force(pool, out).await;
+    };
+    say!(
+        out,
+        "stop {}: made {}, resumed {}",
+        stop.id.0,
+        utc(stop.stopped_at),
+        utc(resume.resumed_at)
+    );
     let mut read = Ok(());
     if let Some(note) = stop.note {
         read = written(pool, out, "note", note).await;
     }
-    if stop.resumed.is_none() {
-        read = read.and(in_force(pool, out, stop).await);
-    }
-    if let Some(resume) = &stop.resumed {
-        read = read.and(written(pool, out, "reason", resume.reason).await);
-    }
-    read
+    read.and(written(pool, out, "reason", resume.reason).await)
 }
 
-/// The most earlier stops one screen lists.
-const LISTED: usize = 20;
-
-/// The stops in force below the latest, and what a resume of them all is to name.
-async fn in_force(pool: &PgPool, out: &mut Report<'_>, stop: &Stop) -> Result<(), Failure> {
-    let mut read = Ok(());
-    // One more than is listed, to tell whether there are more.
-    let asked = i64::try_from(LISTED + 1).unwrap_or(i64::MAX);
-    match stop::unresumed_before(pool, stop.id, asked).await {
-        Ok(earlier) => {
-            for (id, note) in earlier.iter().take(LISTED) {
-                match note {
-                    Some(note) => {
-                        say!(out, "  from stop {}, never resumed:", id.0);
-                        read = read.and(written(pool, out, "note", *note).await);
-                    }
-                    None => say!(out, "  stop {}, never resumed, has no note", id.0),
-                }
-            }
-            if earlier.len() > LISTED {
-                say!(out, "  and earlier stops that are not listed here");
-            }
-        }
+/// Every stop a resume would end, oldest first, and what that resume is to name. None is left
+/// out, since a resume ends them all.
+async fn in_force(pool: &PgPool, out: &mut Report<'_>) -> Result<(), Failure> {
+    let standing = match stop::in_force(pool).await {
+        Ok(standing) => standing,
         Err(error) => {
-            say!(out, "  the stops before this one CANNOT BE READ");
-            read = Err(error.into());
+            say!(out, "  the stops in force and their notes [CANNOT BE READ]");
+            return Err(error.into());
+        }
+    };
+    for stop in &standing.stops {
+        let by = match stop.by_role.as_deref() {
+            Some("geekofio_steward") => ", by the steward",
+            Some("geekofio_role_holder") => ", by a role holder",
+            Some(_) => ", by another writer",
+            None => "",
+        };
+        say!(
+            out,
+            "stop {}: in force since {}{by}",
+            stop.id.0,
+            utc(stop.stopped_at)
+        );
+        match (&stop.note, &stop.body) {
+            (Some(_), Some(body)) => {
+                out.field("note", &escape(body), None);
+            }
+            (Some(_), None) => {
+                say!(out, "  {:<10}[the text has been deleted]", "note");
+            }
+            (None, _) => {
+                say!(out, "  {:<10}none", "note");
+            }
         }
     }
-    say!(
-        out,
-        "  stops recorded: {}. After reviewing them: resume {} --seen {}",
-        stop.recorded,
-        stop.id.0,
-        stop.recorded
-    );
-    read
+    if let Some(latest) = standing.stops.last() {
+        say!(
+            out,
+            "  stops recorded: {}. After reviewing them: resume {} --seen {}",
+            standing.recorded,
+            latest.id.0,
+            standing.recorded
+        );
+    }
+    Ok(())
 }
 
 async fn written(

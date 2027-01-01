@@ -117,7 +117,7 @@ async fn stop_records_a_stop_that_holds_until_it_is_resumed(pool: PgPool) {
     assert!(out.contains("| again\n"), "{out}");
     let out = done(&pool, &["status"]).await;
     assert!(
-        out.starts_with("lease: stopped by the steward\nstop 2: in force since 2"),
+        out.starts_with("lease: stopped by the steward\nstop 1: in force since 2"),
         "{out}"
     );
 }
@@ -396,41 +396,55 @@ async fn a_stop_that_writes_nothing_says_it_did_not_stop(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_resume_names_the_count_of_stops_the_status_gave(pool: PgPool) {
     migrate(&pool).await;
-    done(&pool, &["stop", "--yes"]).await;
+    done(&pool, &["stop", "--note", "the first reason", "--yes"]).await;
     let out = done(&pool, &["status"]).await;
     let next = "stops recorded: 1. After reviewing them: resume 1 --seen 1\n";
     assert!(out.contains(next), "{out}");
-    done(&pool, &["stop", "--note", "again", "--yes"]).await;
+    done(&pool, &["stop", "--yes"]).await;
 
     let stale = ["resume", "2", "--seen", "1", "--reason", "x", "--yes"];
     refused(&pool, &stale, "run `status` and review them").await;
+
+    // A resume ends them all, so each of them is shown, however many there are.
+    let as_holder = session(&pool, "set role geekofio_role_holder").await;
+    for _ in 0..23 {
+        run(
+            &as_holder,
+            "insert into geekofio.steward_stop default values",
+        )
+        .await;
+    }
     let out = done(&pool, &["status"]).await;
+    let heads: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_once(": in force since ").map(|part| part.0))
+        .collect();
+    let every: Vec<String> = (1..=25).map(|id| format!("stop {id}")).collect();
+    assert_eq!(heads, every, "{out}");
     assert!(
-        out.contains("stop 1, never resumed, has no note\n"),
+        out.contains("UTC, by the steward\n  note      | the first reason\n"),
         "{out}"
     );
-    assert!(out.contains("resume 2 --seen 2\n"), "{out}");
+    assert!(
+        out.contains("UTC, by a role holder\n  note      none\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("  note      none\n").count(), 24, "{out}");
+    assert!(out.contains("resume 25 --seen 25\n"), "{out}");
+
+    run(&pool, "delete from geekofio.kept_text").await;
+    let out = done(&pool, &["status"]).await;
+    assert!(
+        out.contains("  note      [the text has been deleted]\n"),
+        "{out}"
+    );
+
     done(
         &pool,
-        &["resume", "2", "--seen", "2", "--reason", "x", "--yes"],
+        &["resume", "25", "--seen", "25", "--reason", "x", "--yes"],
     )
     .await;
     let out = done(&pool, &["status"]).await;
-    assert!(!out.contains("never resumed"), "{out}");
+    assert!(!out.contains("in force since"), "{out}");
     assert!(!out.contains("--seen"), "{out}");
-
-    // One screen lists twenty stops below the latest.
-    for _ in 0..21 {
-        run(&pool, "insert into geekofio.steward_stop default values").await;
-    }
-    let out = done(&pool, &["status"]).await;
-    assert_eq!(out.matches("never resumed").count(), 20, "{out}");
-    assert!(!out.contains("not listed here"), "{out}");
-    run(&pool, "insert into geekofio.steward_stop default values").await;
-    let out = done(&pool, &["status"]).await;
-    assert_eq!(out.matches("never resumed").count(), 20, "{out}");
-    assert!(
-        out.contains("and earlier stops that are not listed here"),
-        "{out}"
-    );
 }

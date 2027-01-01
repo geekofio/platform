@@ -43,7 +43,7 @@ pub struct Resume {
 pub struct Stopped {
     pub id: StopId,
     /// Why the stop was recorded without the note it was given. With [`NoteError::Unknown`], an
-    /// earlier stop may hold it, which [`unresumed_before`] reads.
+    /// earlier stop may hold it, which [`in_force`] reads.
     pub note_lost: Option<NoteError>,
 }
 
@@ -132,16 +132,20 @@ const LATEST: &str = "
      limit 1
 ";
 
-// The stops below `$1` that no resume covers. A resume covers every stop up to the one it names.
-const BEFORE: &str = "
-    select s.id, s.text_id, s.fingerprint
+// The stops no resume covers, since a resume covers every stop up to the one it names. One
+// statement, so that the count and the list are of one moment.
+const IN_FORCE: &str = "
+    select s.id,
+           (pg_catalog.extract('epoch', s.stopped_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+           s.by_role, s.text_id, s.fingerprint, t.body,
+           (select pg_catalog.count(*) from geekofio.steward_stop)
       from geekofio.steward_stop s
-     where s.id operator(pg_catalog.<) $1
-       and s.id operator(pg_catalog.>) coalesce(
+      left join geekofio.kept_text t on t.id operator(pg_catalog.=) s.text_id
+     where s.id operator(pg_catalog.>) coalesce(
                (select r.stop_id from geekofio.steward_resume r order by r.stop_id desc limit 1),
                0)
-     order by s.id desc
-     limit $2
+     order by s.id
 ";
 
 /// SQLSTATE `character_not_in_repertoire`, which a NUL in a text raises.
@@ -296,21 +300,55 @@ pub async fn latest(pool: &PgPool) -> Result<Option<Stop>, StoreError> {
     }))
 }
 
-/// The stops before `id` that no resume has ended, the latest first and at most `limit`, each
-/// with its note.
-pub async fn unresumed_before(
-    pool: &PgPool,
-    id: StopId,
-    limit: i64,
-) -> Result<Vec<(StopId, Option<Written>)>, StoreError> {
-    sqlx::query_as::<_, (i64, Option<i64>, Option<Vec<u8>>)>(BEFORE)
-        .bind(id.0)
-        .bind(limit)
+/// A stop that no resume has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub id: StopId,
+    pub stopped_at: SystemTime,
+    /// The database role it was made as, or `None` for a stop from before that was recorded.
+    pub by_role: Option<String>,
+    pub note: Option<Written>,
+    /// The note's words, or `None` where they were deleted or the role may not read them.
+    pub body: Option<String>,
+}
+
+/// Every stop in force, the oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InForce {
+    pub stops: Vec<Standing>,
+    /// How many stops there had been, which a resume of these names. Zero where none is in
+    /// force.
+    pub recorded: i64,
+}
+
+/// The stops in force and their notes. The pool must hold the steward's role.
+pub async fn in_force(pool: &PgPool) -> Result<InForce, StoreError> {
+    type Columns = (
+        i64,
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<Vec<u8>>,
+        Option<String>,
+        i64,
+    );
+    let rows = sqlx::query_as::<_, Columns>(IN_FORCE)
         .fetch_all(pool)
-        .await?
+        .await?;
+    let recorded = rows.first().map_or(0, |row| row.6);
+    let stops = rows
         .into_iter()
-        .map(|(id, text, fingerprint)| Ok((StopId(id), written(text, fingerprint)?)))
-        .collect()
+        .map(|(id, stopped_at, by_role, note, print, body, _)| {
+            Ok(Standing {
+                id: StopId(id),
+                stopped_at: from_micros(stopped_at).ok_or(StoreError::Time)?,
+                by_role,
+                note: written(note, print)?,
+                body,
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+    Ok(InForce { stops, recorded })
 }
 
 fn written(text: Option<i64>, fingerprint: Option<Vec<u8>>) -> Result<Option<Written>, StoreError> {

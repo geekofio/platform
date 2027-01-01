@@ -95,7 +95,7 @@ async fn the_earlier_note_is_shown_only_while_the_system_is_stopped(pool: PgPool
     migrate(&pool).await;
     done(&pool, &["stop", "--note", "odd spending", "--yes"]).await;
     done(&pool, &["stop", "--yes"]).await;
-    let earlier = "  from stop 1, never resumed:\n  note      | odd spending\n";
+    let earlier = "UTC, by the steward\n  note      | odd spending\nstop 2: in force";
     let out = done(&pool, &["status"]).await;
     assert!(out.contains(earlier), "{out}");
 
@@ -115,7 +115,7 @@ async fn the_earlier_note_is_shown_only_while_the_system_is_stopped(pool: PgPool
 
     let out = done(&pool, &["status"]).await;
     assert!(out.contains("stop 2: made"), "{out}");
-    assert!(!out.contains("never resumed"), "{out}");
+    assert!(!out.contains("in force since"), "{out}");
     assert!(!out.contains("odd spending"), "{out}");
 }
 
@@ -177,7 +177,7 @@ async fn a_lost_commit_reply_leaves_the_note_on_the_earlier_stop(pool: PgPool) {
         assert!(output.err.contains(said), "{output:?}");
     }
     assert!(!output.out.contains("WAS NOT KEPT"), "{output:?}");
-    let earlier = "  from stop 1, never resumed:\n  note      | odd spending\n";
+    let earlier = "UTC, by the steward\n  note      | odd spending\nstop 2: in force";
     let out = done(&pool, &["status"]).await;
     assert!(out.contains("stop 2: in force"), "{out}");
     assert!(out.contains(earlier), "{out}");
