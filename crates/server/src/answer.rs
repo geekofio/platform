@@ -87,3 +87,46 @@ pub(crate) fn refused(refusal: &Refusal) -> Response<Full<Bytes>> {
         &json!({"outcome": "refused", "reason": reason.name(), "detail": detail}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_reason_the_server_answers_says_what_it_means() {
+        for (reason, said) in [
+            (Reason::NotFound, "there is nothing at this address"),
+            (
+                Reason::Unauthenticated,
+                "no token, or one that is not known",
+            ),
+            (Reason::WrongCaller, "this caller may not use the operation"),
+            (Reason::NoExecutor, "the operation is not built"),
+            (
+                Reason::MalformedRequest,
+                "the body is too large or did not arrive in time",
+            ),
+            (Reason::Stopped, "the system is stopped"),
+            (
+                Reason::ReviewRequired,
+                "the system is stopped until the stop is reviewed",
+            ),
+            (Reason::Unavailable, "the gateway could not read or record"),
+        ] {
+            assert_eq!(detail(reason), said);
+        }
+    }
+
+    #[test]
+    fn a_database_failure_is_named_by_its_kind_and_quotes_nothing() {
+        let secret = "hunter2";
+        let lost = std::io::Error::new(std::io::ErrorKind::ConnectionReset, secret);
+        for (error, said) in [
+            (sqlx::Error::Io(lost), "the connection: connection reset"),
+            (sqlx::Error::PoolTimedOut, "no connection in time"),
+            (sqlx::Error::Protocol(secret.to_owned()), "the database"),
+        ] {
+            assert_eq!(kind_of(&error), said);
+        }
+    }
+}

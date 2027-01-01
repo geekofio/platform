@@ -299,3 +299,34 @@ async fn a_connection_over_the_number_waits_for_one_to_close(pool: PgPool) {
     idle.pop();
     assert_eq!(answer(fourth).await.unwrap().status, 200);
 }
+
+// A socket that is connected and not listening, whose every accept fails once the far end has
+// closed it.
+#[sqlx::test(migrations = false)]
+async fn a_connection_that_cannot_be_accepted_is_logged_and_tried_again_at_a_pace(pool: PgPool) {
+    let store = Store::new(&pool, false).await;
+    let mut server = store.agents().await;
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logged = Arc::clone(&lines);
+    server.log = Arc::new(move |line| logged.lock().unwrap().push(line.to_owned()));
+
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let connected = std::net::TcpStream::connect(other.local_addr().unwrap()).unwrap();
+    drop(other.accept().unwrap());
+    connected.set_nonblocking(true).unwrap();
+    let broken = std::net::TcpListener::from(std::os::fd::OwnedFd::from(connected));
+    let broken = tokio::net::TcpListener::from_std(broken).unwrap();
+
+    let task = tokio::spawn(listen::serve(Arc::new(server), broken, None));
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    task.abort();
+
+    let lines = lines.lock().unwrap().clone();
+    assert!((2..=7).contains(&lines.len()), "{} lines", lines.len());
+    for line in lines {
+        assert!(
+            line.starts_with("a connection was not accepted: "),
+            "{line}"
+        );
+    }
+}

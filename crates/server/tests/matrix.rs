@@ -22,6 +22,20 @@ fn filled(path: &str) -> String {
     segments.join("/")
 }
 
+/// What a refusal says beside its reason, or none for an answer that is not one.
+fn detail(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "" => return None,
+        "not_found" => "there is nothing at this address",
+        "unauthenticated" => "no token, or one that is not known",
+        "wrong_caller" => "this caller may not use the operation",
+        "no_executor" => "the operation is not built",
+        "stopped" => "the system is stopped",
+        "review_required" => "the system is stopped until the stop is reviewed",
+        other => panic!("no detail is expected for {other}"),
+    })
+}
+
 #[test]
 fn the_operations_are_the_interfaces() {
     let listed = interface::operations();
@@ -91,6 +105,15 @@ async fn each_caller_of_each_operation_gets_the_answer_the_interface_gives(pool:
                     "{} on {base:?} with {token:?}",
                     operation.id
                 );
+                // The whole of a refusal, so that nothing of the request is in it.
+                if let Some(detail) = detail(expected.1) {
+                    let whole = serde_json::json!({
+                        "outcome": "refused",
+                        "reason": expected.1,
+                        "detail": detail,
+                    });
+                    assert_eq!(answer.body, whole);
+                }
             }
         }
     }

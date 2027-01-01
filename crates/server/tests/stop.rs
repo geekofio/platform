@@ -308,7 +308,9 @@ async fn a_stop_that_cannot_be_written_is_unavailable(pool: PgPool) {
         logged.contains("POST stop 503 unavailable: SQLSTATE 42501"),
         "{logged}"
     );
-    assert!(logged.contains("a try at a stop failed"), "{logged}");
+    // One try for each of the holder's three connections, and one more.
+    let tries = logged.matches("a try at a stop failed").count();
+    assert_eq!(tries, 4, "{logged}");
     for secret in [ROLE_HOLDER, &hex(ROLE_HOLDER), "quiet words"] {
         assert!(!logged.contains(secret), "{logged}");
     }

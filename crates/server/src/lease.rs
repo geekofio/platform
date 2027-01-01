@@ -61,3 +61,19 @@ pub(crate) async fn after_stop(gateway: &PgPool, written: i64) -> Result<Value, 
         "stop": stop,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_failure_is_logged_by_its_kind() {
+        let database = store(StoreError::Database(sqlx::Error::PoolTimedOut));
+        assert_eq!(database.cause.as_deref(), Some("no connection in time"));
+        let other = store(StoreError::Time);
+        assert_eq!(
+            other.cause.as_deref(),
+            Some("what the database holds cannot be read")
+        );
+    }
+}
