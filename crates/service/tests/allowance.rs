@@ -146,8 +146,8 @@ async fn approved(world: &World) -> RequestId {
     request
 }
 
-/// Only the tables' owner can lower a subordinate's allowance.
-fn lowered(to: i64) -> String {
+/// The gateway has no call that sets a subordinate's allowance, so the row is written as SQL.
+fn allowed(to: i64) -> String {
     format!(
         "insert into geekofio.agent_allowance (agent_id, monthly_micros)
          select id, {to} from geekofio.agent where uid = '{}'",
@@ -184,7 +184,7 @@ async fn an_approval_is_not_used_once_more_was_funded_under_the_line(pool: PgPoo
 async fn an_approval_is_not_used_once_the_allowance_was_lowered(pool: PgPool) {
     let world = World::new(pool).await;
     approved(&world).await;
-    world.sql(lowered(1)).await;
+    world.sql(allowed(1)).await;
 
     let acted = act(&world, "lead", "b", fund("worker", LARGE)).await;
 
@@ -202,7 +202,24 @@ async fn an_allowance_that_moves_under_the_approved_action_stops_it(pool: PgPool
 
     let (acted, ()) = tokio::join!(act(&world, "lead", "b", fund("worker", LARGE)), async {
         world.until_waiting(1, "ledger_transaction").await;
-        world.sql(lowered(1)).await;
+        world.sql(allowed(1)).await;
+        held.commit().await.unwrap();
+    });
+
+    assert_not_carried_out(&world, acted, WORKER_HOLDS + PART).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_allowance_raised_under_the_approved_action_stops_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    approved(&world).await;
+    let held = world
+        .hold("select from geekofio.ledger_account for update".to_owned())
+        .await;
+
+    let (acted, ()) = tokio::join!(act(&world, "lead", "b", fund("worker", LARGE)), async {
+        world.until_waiting(1, "ledger_transaction").await;
+        world.sql(allowed(PART + 100)).await;
         held.commit().await.unwrap();
     });
 
