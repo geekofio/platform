@@ -80,6 +80,8 @@ pub(crate) struct Judged {
     pub(crate) record: Pairs,
     /// The proposed subordinate this call registered, to be retired if it is refused.
     pub(crate) registered: Option<EntityUid>,
+    /// The subordinate's monthly allowance if a create or a fund is carried out.
+    pub(crate) allowance_after: Option<i64>,
     pub(crate) decision: Decision,
 }
 

@@ -63,8 +63,8 @@ async fn funding_is_bounded_by_the_balance_and_the_threshold(pool: PgPool) {
     let filed = world.pending().await;
     assert_eq!(
         filed.last().unwrap().context,
-        "{\"aboveApprovalBudget\": true, \"actorIsParent\": true, \"amountMicros\": 3000, \
-         \"kindApproved\": true, \"kindWithinParentKind\": true, \"withinParentBudget\": true}"
+        "{\"aboveApprovalBudget\": true, \"actorIsParent\": true, \"allowanceAfterMicros\": 3000, \
+         \"amountMicros\": 3000, \"kindApproved\": true, \"kindWithinParentKind\": true, \"withinParentBudget\": true}"
     );
 
     let over = world.call("lead", fund("worker", LEAD_HOLDS + 1)).await;

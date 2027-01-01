@@ -5,7 +5,9 @@ mod common;
 use common::act::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_service::Acted;
+use geekofio_gateway::PolicyFiles;
+use geekofio_service::{Acted, Config, Gateway};
+use geekofio_store::approval::RequestId;
 use geekofio_store::ledger;
 use sqlx::PgPool;
 
@@ -121,9 +123,163 @@ async fn an_allowance_that_cannot_be_read_refuses(pool: PgPool) {
         .sql("revoke select on geekofio.agent_allowance from geekofio_gateway")
         .await;
 
-    // The log reads the table too, for the steward's acts, so not even the refusal is written.
-    let acted = try_act(&world, "lead", "a", fund("worker", 1)).await;
+    let acted = act(&world, "lead", "a", fund("worker", 1)).await;
 
-    assert!(acted.is_err(), "{acted:?}");
+    assert_eq!(refusal(acted), ReasonCode::LedgerUnreadable);
+    assert_eq!(
+        world.last().await.reason.as_deref(),
+        Some("ledger_unreadable")
+    );
     assert_eq!(movements(&world).await, 0);
+}
+
+/// A sum that takes the worker's allowance over the line after `PART`.
+const LARGE: i64 = THRESHOLD;
+
+/// `worker` has `PART` a month, and a fund of `LARGE` more is held and then approved.
+async fn approved(world: &World) -> RequestId {
+    done(act(world, "lead", "a", fund("worker", PART)).await);
+    let request = waiting(act(world, "lead", "b", fund("worker", LARGE)).await);
+    let filed = format!(r#"["allowanceAfterMicros","long",{}]"#, PART + LARGE);
+    assert!(world.last().await.context.contains(&filed));
+    world.answer(request, true).await;
+    request
+}
+
+/// Only the tables' owner can lower a subordinate's allowance.
+fn lowered(to: i64) -> String {
+    format!(
+        "insert into geekofio.agent_allowance (agent_id, monthly_micros)
+         select id, {to} from geekofio.agent where uid = '{}'",
+        text("worker")
+    )
+}
+
+/// The action ended with nothing moved and the approval not used.
+async fn assert_not_carried_out(world: &World, acted: Acted, holds: i64) {
+    assert_eq!(refusal(acted), ReasonCode::Overtaken);
+    let detail = "the subordinate's allowance has changed since the request was filed";
+    assert_eq!(world.last().await.detail(), detail);
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    assert_eq!(world.holds("worker").await, holds);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_approval_is_not_used_once_more_was_funded_under_the_line(pool: PgPool) {
+    let world = World::new(pool).await;
+    approved(&world).await;
+    done(act(&world, "lead", "c", fund("worker", THRESHOLD - PART)).await);
+
+    let acted = act(&world, "lead", "b", fund("worker", LARGE)).await;
+
+    assert_not_carried_out(&world, acted, WORKER_HOLDS + THRESHOLD).await;
+    assert_eq!(allowance(&world, "worker").await, THRESHOLD);
+    // Asked again, the person is shown the new figure.
+    waiting(act(&world, "lead", "d", fund("worker", LARGE)).await);
+    let filed = format!(r#"["allowanceAfterMicros","long",{}]"#, THRESHOLD + LARGE);
+    assert!(world.last().await.context.contains(&filed));
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_approval_is_not_used_once_the_allowance_was_lowered(pool: PgPool) {
+    let world = World::new(pool).await;
+    approved(&world).await;
+    world.sql(lowered(1)).await;
+
+    let acted = act(&world, "lead", "b", fund("worker", LARGE)).await;
+
+    assert_not_carried_out(&world, acted, WORKER_HOLDS + PART).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_allowance_that_moves_under_the_approved_action_stops_it(pool: PgPool) {
+    let world = World::new(pool).await;
+    approved(&world).await;
+    // The action is judged, and then waits here to move the money.
+    let held = world
+        .hold("select from geekofio.ledger_account for update".to_owned())
+        .await;
+
+    let (acted, ()) = tokio::join!(act(&world, "lead", "b", fund("worker", LARGE)), async {
+        world.until_waiting(1, "ledger_transaction").await;
+        world.sql(lowered(1)).await;
+        held.commit().await.unwrap();
+    });
+
+    assert_not_carried_out(&world, acted, WORKER_HOLDS + PART).await;
+}
+
+/// Puts `body` in place of the month's roll, with the month due.
+async fn roll_that(world: &World, body: &str) {
+    world
+        .sql(format!(
+            "create sequence public.rolls;
+             grant usage on sequence public.rolls to public;
+             create or replace function geekofio.month_roll() returns void
+                 language plpgsql as $$ begin {body} end $$;
+             update geekofio.spending_total set rolled = '-infinity'"
+        ))
+        .await;
+}
+
+const BUSY: &str = "raise exception using errcode = 'lock_not_available';";
+
+#[sqlx::test(migrations = false)]
+async fn a_busy_roll_is_tried_again(pool: PgPool) {
+    let world = World::new(pool).await;
+    let once = format!("if nextval('public.rolls') = 1 then {BUSY} end if;");
+    roll_that(&world, &once).await;
+
+    done(act(&world, "lead", "a", fund("worker", 1)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_roll_that_stays_busy_refuses_after_four_tries(pool: PgPool) {
+    let world = World::new(pool).await;
+    let always = format!("perform nextval('public.rolls'); {BUSY}");
+    roll_that(&world, &always).await;
+
+    let acted = act(&world, "lead", "a", fund("worker", 1)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::LedgerUnreadable);
+    assert_eq!(movements(&world).await, 0);
+    // A sequence keeps what a rolled back transaction took.
+    let tries: i64 = sqlx::query_scalar("select last_value from public.rolls")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap();
+    assert_eq!(tries, 4);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_that_cannot_be_made_refuses(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql(
+            "revoke execute on function geekofio.month_roll() from geekofio_gateway;
+             update geekofio.spending_total set rolled = '-infinity'",
+        )
+        .await;
+
+    let acted = act(&world, "lead", "a", fund("worker", 1)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::LedgerUnreadable);
+    assert_eq!(movements(&world).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_approval_ends_when_the_threshold_moves_past_the_allowance(pool: PgPool) {
+    let world = World::new(pool).await;
+    approved(&world).await;
+    let config = Config {
+        approval_threshold_micros: PART + LARGE,
+        ..common::config()
+    };
+    let moved = Gateway::new(PolicyFiles::CARRIED, world.books.clone(), config).unwrap();
+
+    let acted = act_on(&moved, "lead", "b", fund("worker", LARGE)).await;
+
+    assert_eq!(refusal(acted), ReasonCode::Unclaimed);
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+    assert_eq!(world.holds("worker").await, WORKER_HOLDS + PART);
 }
