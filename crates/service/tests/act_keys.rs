@@ -87,7 +87,7 @@ async fn without_a_connection_for_its_key_a_call_does_nothing(pool: PgPool) {
     books.set_connect_options(options.database("no_such_database"));
 
     let error = gateway
-        .act(&uid("lead"), &key("k"), fund("worker", 1))
+        .act(&uid("lead"), &key("k"), read_task())
         .await
         .unwrap_err();
 
