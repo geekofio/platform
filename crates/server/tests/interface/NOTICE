@@ -1,0 +1,6 @@
+openapi.yaml here is a copy of interface/openapi.yaml from release v0.12.1 of
+https://github.com/geekofio/charter, unmodified.
+
+That repository's LICENSE is Creative Commons Attribution-ShareAlike 4.0
+International. Its README names that licence for the charter text and does not
+name one for interface/, whose own README lists the question as open.
