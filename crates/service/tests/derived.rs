@@ -338,33 +338,76 @@ async fn a_parent_the_gateway_does_not_find_refuses_what_cedar_would_allow(pool:
     assert!(matches!(untold, Decision::Deny(_)), "{untold:?}");
 }
 
+/// Takes the gateway's right to read `table` away, or gives it back.
+async fn readable(world: &World, table: &str, read: bool) {
+    let sql = if read {
+        format!("grant select on geekofio.{table} to geekofio_gateway")
+    } else {
+        format!("revoke select on geekofio.{table} from geekofio_gateway")
+    };
+    world.sql(sql).await;
+}
+
+/// The refusal says which table could not be read.
+fn unreadable(reason: DenyReason, table: &str) {
+    assert!(
+        matches!(&reason, DenyReason::RegistryUnreadable { message } if message.contains(table)),
+        "{table}: {reason:?}"
+    );
+}
+
 #[sqlx::test(migrations = false)]
-async fn an_unread_approval_or_kind_refuses_what_cedar_would_allow(pool: PgPool) {
+async fn an_unread_kind_refuses_what_cedar_would_allow(pool: PgPool) {
     let world = World::new(pool).await;
     for call in ["createSubordinate", "fundSubordinate"] {
         let supplied = cedar(call, "Agent", subordinate_facts());
         assert_eq!(supplied, Decision::Allow, "{call}");
     }
-    for unread in ["agent_kind_approval", "agent_kind_action"] {
-        world
-            .sql(format!(
-                "revoke select on geekofio.{unread} from geekofio_gateway"
-            ))
-            .await;
-        for call in [create("new", 1), fund("worker", 1)] {
-            let reason = denied(world.call("lead", call).await);
-            assert!(
-                matches!(reason, DenyReason::RegistryUnreadable { .. }),
-                "{unread}: {reason:?}"
-            );
-        }
-        world
-            .sql(format!(
-                "grant select on geekofio.{unread} to geekofio_gateway"
-            ))
-            .await;
+
+    readable(&world, "agent_kind_action", false).await;
+    for call in [create("new", 1), fund("worker", 1)] {
+        let reason = denied(world.call("lead", call).await);
+        unreadable(reason, "agent_kind_action");
     }
+
+    readable(&world, "agent_kind_action", true).await;
     allowed(world.call("lead", create("new", 1)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unread_approval_refuses_what_cedar_would_allow(pool: PgPool) {
+    let world = World::new(pool).await;
+    let supplied = cedar("fundSubordinate", "Agent", subordinate_facts());
+    assert_eq!(supplied, Decision::Allow);
+
+    // Whether an approval stands takes the stop it was given after, which the read of the line
+    // does not.
+    readable(&world, "agent_kind_approval", false).await;
+    world
+        .sql("grant select (kind_id) on geekofio.agent_kind_approval to geekofio_gateway")
+        .await;
+    let reason = denied(world.call("lead", fund("worker", 1)).await);
+    unreadable(reason, "agent_kind_approval");
+
+    readable(&world, "agent_kind_approval", true).await;
+    allowed(world.call("lead", fund("worker", 1)).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unread_filed_approval_refuses_a_claim(pool: PgPool) {
+    let world = World::new(pool).await;
+    let sum = || fund("worker", THRESHOLD + 1);
+    let id = held(world.call("lead", sum()).await);
+    world.answer(id, true).await;
+
+    readable(&world, "approval_request", false).await;
+    let reason = denied(world.claim("lead", sum(), id).await);
+    unreadable(reason, "approval_request");
+    assert_eq!(world.count("geekofio.approval_use").await, 0);
+
+    readable(&world, "approval_request", true).await;
+    allowed(world.claim("lead", sum(), id).await);
+    world.finish().await;
 }
 
 #[sqlx::test(migrations = false)]

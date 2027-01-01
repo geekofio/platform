@@ -405,8 +405,12 @@ async fn a_wider_kind_is_flagged_over_every_other_refusal(pool: PgPool) {
     }
 
     world.record(PolicyFiles::CARRIED).await;
-    let reason = beneath(ask(&world, create(1)).await);
-    assert_eq!(reason, DenyReason::LeaseLapsed);
+    for call in [create(1), fund("child", 1)] {
+        let reason = beneath(ask(&world, call).await);
+        assert_eq!(reason, DenyReason::LeaseLapsed);
+        let row = world.last().await;
+        assert!(has(&row, "kindWithinParentKind", false), "{}", row.context);
+    }
     for call in [create(0), fund("child", 0)] {
         let reason = beneath(ask(&world, call).await);
         assert_eq!(reason, DenyReason::InvalidAmount { micros: 0 });
