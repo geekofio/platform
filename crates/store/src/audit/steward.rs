@@ -15,8 +15,9 @@ use crate::time::from_micros;
 use crate::{StoreError, charter};
 
 // Every act the log has no entry for: the stops and resumes in the order they happened, then the
-// end of the pilot, the adoptions in the order recorded, and the retirements of kinds and agents
-// in the order made. The uids are the ones `entry` writes, and the indexes
+// end of the pilot and the allowances by time, an allowance first on a tie, the adoptions in the
+// order recorded, and the retirements of kinds and agents in the order made. The uids are the
+// ones `entry` writes, and the indexes
 // `audit_entry_one_per_steward_act`, `audit_entry_one_pilot_end`,
 // `audit_entry_one_charter_adoption`, `audit_entry_one_kind_retirement`,
 // `audit_entry_one_agent_retirement` and `audit_entry_one_allowance` name the actions.
