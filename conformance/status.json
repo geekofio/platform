@@ -416,8 +416,12 @@
           "test": "crates/store/tests/allowance.rs::a_lowered_cap_covers_the_first_created_first"
         },
         {
-          "says": "The table of allowances cannot be read. Every cost and model call is refused.",
+          "says": "The table of allowances is gone. Every new cost and model call is refused, and a call already made is still recorded.",
           "test": "crates/store/tests/allowance_edges.rs::with_the_month_made_an_unreadable_table_still_refuses"
+        },
+        {
+          "says": "The steward lowers an allowance while the database clock is behind the month being spent. It applies at once.",
+          "test": "crates/store/tests/allowance_edges.rs::a_lowering_behind_the_month_made_applies_at_once"
         },
         {
           "says": "The steward's database role tries to fund a top-level agent by hand. Refused.",
@@ -427,7 +431,8 @@
       "missing": [
         "The threshold for a human decision is not applied to the total spent for one purpose.",
         "A model reply that costs more than was set aside is charged in full, as is a call in flight when the cap is lowered, so a month can end above the cap.",
-        "Model calls are not checked against the agent's kind."
+        "Model calls are not checked against the agent's kind.",
+        "A top-level grant does not set aside what is held for model calls of earlier months, so grants can promise more than the cap leaves, and the one created first is then not covered first for that part."
       ]
     },
     {
