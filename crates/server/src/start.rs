@@ -20,6 +20,8 @@ const SETTINGS: Settings = Settings {
     lock_timeout: Duration::from_secs(5),
     statement_timeout: Duration::from_secs(20),
     idle_timeout: Duration::from_secs(3),
+    // A connection that has gone silent must not keep its place in the pool.
+    release_wait: Some(Duration::from_secs(2)),
 };
 const GATEWAY_CONNECTIONS: u32 = 8;
 

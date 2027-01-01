@@ -60,6 +60,9 @@ pub struct Settings {
     pub statement_timeout: Duration,
     /// The longest a transaction may sit idle before the server ends the session.
     pub idle_timeout: Duration,
+    /// The longest a connection going back to its pool may take to answer. One that takes
+    /// longer is dropped and gives up its place. With none, sqlx waits as long as it is kept.
+    pub release_wait: Option<Duration>,
 }
 
 /// The role a program runs as, and what takes a session there.
@@ -156,10 +159,22 @@ pub async fn open(
     let (refused, mut refusals) = mpsc::unbounded_channel();
     let fell_back = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&fell_back);
-    let pool = PgPoolOptions::new()
+    let mut pool = PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(setup.connect_timeout)
-        .test_before_acquire(false)
+        .test_before_acquire(false);
+    if let Some(wait) = setup.release_wait {
+        pool = pool.after_release(move |connection, _| {
+            Box::pin(async move {
+                // A query that was abandoned is still being answered, and this reads it out.
+                match tokio::time::timeout(wait, connection.ping()).await {
+                    Ok(answered) => answered.map(|()| true),
+                    Err(_) => Err(sqlx::Error::PoolTimedOut),
+                }
+            })
+        });
+    }
+    let pool = pool
         .after_connect(move |connection, _| {
             let refused = refused.clone();
             let seen = Arc::clone(&seen);

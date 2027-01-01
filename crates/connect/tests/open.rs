@@ -14,6 +14,7 @@ const SETTINGS: Settings = Settings {
     lock_timeout: Duration::from_millis(1100),
     statement_timeout: Duration::from_millis(2200),
     idle_timeout: Duration::from_millis(3300),
+    release_wait: None,
 };
 // Built-in roles, so that no test needs the store's schema.
 const MONITOR: Role = Role {
@@ -182,4 +183,27 @@ fn what_the_database_says_reaches_a_terminal_as_printable_ascii() {
     assert_eq!(printable("a b\\~\n\u{e9}"), r"a b\~\u{a}\u{e9}");
     assert_eq!(escape("  a\\b "), r"\u{20}\u{20}a\\b\u{20}");
     assert_eq!(escape("2J\u{1b}"), r"2J\u{1b}");
+}
+
+/// Whether the pool's one place comes free within two seconds of a query being abandoned.
+async fn freed(url: &str, release_wait: Option<Duration>) -> bool {
+    let settings = Settings {
+        statement_timeout: Duration::from_secs(30),
+        release_wait,
+        ..SETTINGS
+    };
+    let (held, _) = open(url, None, settings, 1, MONITOR, None).await.unwrap();
+    let query = sqlx::query("select pg_sleep(6)").execute(&held);
+    let abandoned = tokio::time::timeout(Duration::from_millis(200), query).await;
+    assert!(abandoned.is_err());
+    let next = sqlx::query("select 1").execute(&held);
+    let next = tokio::time::timeout(Duration::from_secs(2), next).await;
+    next.is_ok_and(|done| done.is_ok())
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_connection_that_does_not_answer_gives_up_its_place(pool: PgPool) {
+    let url = own_url(&pool);
+    assert!(!freed(&url, None).await);
+    assert!(freed(&url, Some(Duration::from_millis(300))).await);
 }
