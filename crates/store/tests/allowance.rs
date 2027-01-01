@@ -512,10 +512,11 @@ async fn a_clock_behind_the_month_made_refuses_what_is_not_yet_spent(pool: PgPoo
         ),
         "{held:?}"
     );
-    // A lowered allowance is written, and the balances wait for the clock.
-    top(&books, "boss", 50).await;
-    cap(&books, 500).await;
     assert_eq!(rows(&books).await, before);
+    // A lowered allowance takes effect at once, whatever the clock says.
+    top(&books, "boss", 50).await;
+    assert_eq!(free(&books, ["boss"]).await, [50]);
+    cap(&books, 500).await;
 
     settle(&books.gateway, call, 4).await.unwrap();
 }

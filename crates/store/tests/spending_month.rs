@@ -208,7 +208,8 @@ const REPAIR: &str = "
        set month = date_trunc('month', clock_timestamp(), 'UTC'),
            total_micros = (select coalesce(sum(amount_micros), 0) from geekofio.ledger_transaction
                            where kind = 'cost'
-                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC'))
+                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC')),
+           rolled = '-infinity'
 ";
 
 #[sqlx::test(migrations = false)]

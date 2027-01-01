@@ -6,7 +6,7 @@ use super::{LedgerError, Micros, one_row, run};
 use crate::{Transaction, durable};
 
 const DUE: &str = "
-    select s.rolled operator(pg_catalog.<)
+    select s.redo or s.rolled operator(pg_catalog.<)
            pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
       from geekofio.spending_total s
 ";

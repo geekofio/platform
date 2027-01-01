@@ -10,6 +10,7 @@ mod common;
 mod holds;
 
 use std::future::Future;
+use std::time::Duration;
 
 use allowances::*;
 use books::*;
@@ -79,6 +80,9 @@ async fn a_charge_settled_behind_the_month_made_is_not_given_again(pool: PgPool)
     top(&books, "boss", 100).await;
 
     assert_eq!(free(&books, ["boss"]).await, [70]);
+    // February's total holds it too.
+    let spending = ledger::spending(&books.gateway).await.unwrap();
+    assert_eq!(spending.spent_micros, 30);
 }
 
 #[sqlx::test(migrations = false)]
@@ -222,8 +226,18 @@ async fn takes_accounts_in_order<T>(books: &Books, work: impl Future<Output = T>
 #[sqlx::test(migrations = false)]
 async fn a_roll_locks_the_accounts_in_id_order(pool: PgPool) {
     let books = alone(pool).await;
-    // Withdrawing writes the funding source's row last, so a scan comes to it last.
-    top(&books, "boss", 0).await;
+    // The rows are laid out in the reverse of id order, so that a scan does not give it.
+    ok(
+        &books.owner,
+        "create index backwards on geekofio.ledger_account (id desc);
+         cluster geekofio.ledger_account using backwards",
+    )
+    .await;
+    let scanned: Vec<i64> = sqlx::query_scalar("select id from geekofio.ledger_account")
+        .fetch_all(&books.owner)
+        .await
+        .unwrap();
+    assert!(scanned.is_sorted_by(|a, b| a > b), "{scanned:?}");
     at(&books, FEBRUARY).await;
 
     takes_accounts_in_order(&books, roll(&books)).await;
@@ -450,4 +464,192 @@ async fn a_closed_old_hold_goes_back_to_the_cap(pool: PgPool) {
         matches!(settled, Err(ReservationError::AlreadySettled)),
         "{settled:?}"
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_lowering_behind_the_month_made_applies_at_once(pool: PgPool) {
+    let books = alone(pool).await;
+    at(&books, FEBRUARY).await;
+    roll(&books).await;
+    at(&books, JANUARY).await;
+
+    top(&books, "boss", 50).await;
+    assert_eq!(free(&books, ["boss"]).await, [50]);
+    cap(&books, 30).await;
+    assert_eq!(free(&books, ["boss"]).await, [30]);
+    top(&books, "boss", 0).await;
+    assert_eq!(free(&books, ["boss", "funding"]).await, [0, 0]);
+
+    // The month made is still February, so the clock is still refused.
+    let cost = spend(&books, "boss", 1).await;
+    assert!(matches!(cost, Err(LedgerError::Time)), "{cost:?}");
+}
+
+const GONE: &str = "alter table geekofio.agent_allowance rename to agent_allowance_gone";
+const BACK: &str = "alter table geekofio.agent_allowance_gone rename to agent_allowance";
+
+async fn costs(books: &Books) -> i64 {
+    sqlx::query_scalar(
+        "select coalesce(sum(amount_micros), 0)::int8 from geekofio.ledger_transaction
+          where kind = 'cost'",
+    )
+    .fetch_one(&books.owner)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_charge_is_recorded_though_the_month_due_cannot_be_made(pool: PgPool) {
+    let books = alone(pool).await;
+    let call = reserve(&books.gateway, "boss", 30).await.unwrap();
+    ok(&books.owner, GONE).await;
+    at(&books, FEBRUARY).await;
+
+    settle(&books.gateway, call, 10).await.unwrap();
+
+    assert_eq!(costs(&books).await, 10);
+    ok(&books.owner, BACK).await;
+    roll(&books).await;
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+    assert_balanced(&books.owner).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_old_holds_charge_is_recorded_and_its_rest_taken_back_later(pool: PgPool) {
+    let books = alone(pool).await;
+    let call = reserve(&books.gateway, "boss", 30).await.unwrap();
+    at(&books, FEBRUARY).await;
+    roll(&books).await;
+    ok(&books.owner, GONE).await;
+
+    settle(&books.gateway, call, 10).await.unwrap();
+
+    assert_eq!(costs(&books).await, 10);
+    assert_eq!(free(&books, ["boss"]).await, [120]);
+    ok(&books.owner, BACK).await;
+    // The next write of the same month makes the balances again.
+    roll(&books).await;
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+    let before = rows(&books).await;
+    roll(&books).await;
+    assert_eq!(rows(&books).await, before);
+}
+
+/// The owner's statement after a wrong clock, without and with the month made.
+const MONTH_REPAIR: &str = "
+    update geekofio.spending_total
+       set month = date_trunc('month', clock_timestamp(), 'UTC'),
+           total_micros = (select coalesce(sum(amount_micros), 0) from geekofio.ledger_transaction
+                           where kind = 'cost'
+                             and recorded_at >= date_trunc('month', clock_timestamp(), 'UTC'))
+";
+const ROLLED_REPAIR: &str = "update geekofio.spending_total set rolled = '-infinity'";
+
+#[sqlx::test(migrations = false)]
+async fn a_repair_after_a_wrong_clock_names_the_month_made_too(pool: PgPool) {
+    let books = alone(pool).await;
+    at(&books, FEBRUARY).await;
+    spend(&books, "boss", 30).await.unwrap();
+    at(&books, JANUARY).await;
+
+    ok(&books.owner, MONTH_REPAIR).await;
+    let refused = spend(&books, "boss", 1).await;
+    assert!(matches!(refused, Err(LedgerError::Time)), "{refused:?}");
+    ok(&books.owner, ROLLED_REPAIR).await;
+    spend(&books, "boss", 5).await.unwrap();
+
+    // What was spent under the wrong clock still counts.
+    assert_eq!(free(&books, ["boss"]).await, [65]);
+}
+
+/// Sets the clock to `time` when a row is next written to `table`.
+async fn clock_turns_at(books: &Books, table: &str, time: &str) {
+    ok(
+        &books.owner,
+        format!(
+            "create function public.turn() returns trigger language plpgsql security definer as
+               $$ begin update public.fake_clock set at = '{time}'; return new; end $$;
+             create trigger zzz before insert on geekofio.{table}
+               for each row execute function public.turn()"
+        ),
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_that_turns_while_a_new_cap_applies_is_still_to_be_made(pool: PgPool) {
+    let books = alone(pool).await;
+    at(&books, FEBRUARY).await;
+    clock_turns_at(&books, "ledger_transaction", MARCH).await;
+
+    cap(&books, 500).await;
+
+    ok(
+        &books.owner,
+        "drop trigger zzz on geekofio.ledger_transaction",
+    )
+    .await;
+    let before = rows(&books).await;
+    roll(&books).await;
+    assert!(rows(&books).await > before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_that_turns_inside_a_settlement_is_left_to_the_next_write(pool: PgPool) {
+    let books = alone(pool).await;
+    let call = reserve(&books.gateway, "boss", 30).await.unwrap();
+    // After every account the settlement needs is chosen.
+    clock_turns_at(&books, "model_settlement", FEBRUARY).await;
+    let before = rows(&books).await;
+
+    settle(&books.gateway, call, 10).await.unwrap();
+
+    assert_eq!(rows(&books).await, before + 1);
+    roll(&books).await;
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_raise_behind_the_month_made_counts_that_months_spending(pool: PgPool) {
+    let books = company(pool, 100, &[("boss", None), ("other", None)]).await;
+    top(&books, "other", 50).await;
+    spend(&books, "other", 50).await.unwrap();
+    at(&books, FEBRUARY).await;
+    roll(&books).await;
+    top(&books, "other", 0).await;
+    at(&books, JANUARY).await;
+
+    // What `other` spent in January takes nothing from February.
+    top(&books, "boss", 100).await;
+
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_old_reservation_behind_the_month_made_takes_every_account_first(pool: PgPool) {
+    let books = alone(pool).await;
+    let call = reserve(&books.gateway, "boss", 30).await.unwrap();
+    at(&books, FEBRUARY).await;
+    roll(&books).await;
+    at(&books, JANUARY).await;
+
+    let settled = takes_accounts_in_order(&books, settle(&books.gateway, call, 10)).await;
+
+    settled.unwrap();
+    assert_eq!(free(&books, ["boss"]).await, [100]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn simulated_pay_does_not_wait_for_the_months_total_for_ever(pool: PgPool) {
+    let books = alone(pool).await;
+    let total = hold(
+        &books,
+        "select from geekofio.spending_total for update".to_owned(),
+    )
+    .await;
+
+    let paid = tokio::time::timeout(Duration::from_secs(8), pay(&books, "boss", 1)).await;
+
+    assert!(matches!(paid, Ok(Err(LedgerError::Busy))), "{paid:?}");
+    total.rollback().await.unwrap();
 }

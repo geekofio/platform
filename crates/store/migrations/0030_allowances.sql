@@ -52,8 +52,13 @@ as $$
      where w.top_level
 $$;
 
--- The month whose balances have been made. The database holds no budget yet.
-alter table geekofio.spending_total add column rolled pg_catalog.timestamptz;
+-- `rolled` is the month whose balances have been made, which never moves back. After a wrong
+-- clock the owner repairs `month` and `total_micros` as 0010 says and sets `rolled` to
+-- '-infinity', so that the next write makes the balances again. `redo` asks the same of the
+-- next write when a settlement could not. The database holds no budget yet.
+alter table geekofio.spending_total
+    add column rolled pg_catalog.timestamptz,
+    add column redo pg_catalog.bool not null default false;
 update geekofio.spending_total
    set rolled = pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
 alter table geekofio.spending_total alter column rolled set not null;
@@ -200,6 +205,7 @@ begin
             end if;
         end if;
     end loop;
+    update geekofio.spending_total set redo = false;
 end
 $$;
 
@@ -210,18 +216,21 @@ create function geekofio.month_roll() returns pg_catalog.void
 as $$
 declare
     rolled_to pg_catalog.timestamptz;
+    again pg_catalog.bool;
     this_month pg_catalog.timestamptz;
 begin
     -- The registry comes before the month's total, as everywhere.
-    if (select s.rolled from geekofio.spending_total s) operator(pg_catalog.<)
-        pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
+    if (select s.redo or s.rolled operator(pg_catalog.<)
+               pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
+          from geekofio.spending_total s)
     then
         perform pg_catalog.pg_advisory_xact_lock_shared(
             pg_catalog.hashtextextended('geekofio.agent', 0));
     end if;
-    select s.rolled into rolled_to from geekofio.spending_total s for no key update;
+    select s.rolled, s.redo into rolled_to, again
+      from geekofio.spending_total s for no key update;
     this_month := pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
-    if (rolled_to operator(pg_catalog.<) this_month) is not true then
+    if (again or rolled_to operator(pg_catalog.<) this_month) is not true then
         return;
     end if;
     -- The month turned during the wait for the total, so this may not wait for the registry.
@@ -233,7 +242,7 @@ begin
             message = 'the agent registry is being written';
     end if;
     perform geekofio.allowance_apply();
-    update geekofio.spending_total set rolled = this_month;
+    update geekofio.spending_total set rolled = greatest(rolled_to, this_month);
 end
 $$;
 
@@ -373,17 +382,15 @@ begin
 end
 $$;
 
--- A top-level agent's new allowance applies at once, to it and to all below. Behind the month
--- already made, the clock is wrong and nothing moves.
+-- A top-level agent's new allowance applies at once, to it and to all below, also behind the
+-- month made, whose spending still counts.
 create function geekofio.agent_allowance_apply() returns pg_catalog.trigger
     language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$
 begin
     if exists (
-            select from geekofio.agent a
-             where a.id operator(pg_catalog.=) new.agent_id and a.parent_id is null)
-        and (select s.rolled from geekofio.spending_total s) operator(pg_catalog.<=)
-            pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
+        select from geekofio.agent a
+         where a.id operator(pg_catalog.=) new.agent_id and a.parent_id is null)
     then
         perform geekofio.allowance_apply();
     end if;
@@ -407,14 +414,14 @@ $$;
 create function geekofio.spending_cap_allowances() returns pg_catalog.trigger
     language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 as $$
+declare
+    started pg_catalog.timestamptz;
 begin
-    if exists (select from geekofio.agent_allowance)
-        and (select s.rolled from geekofio.spending_total s) operator(pg_catalog.<=)
-            pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')
-    then
+    if exists (select from geekofio.agent_allowance) then
+        -- Read ahead of the balances, so that a month that turns meanwhile is still to be made.
+        started := pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
         perform geekofio.allowance_apply();
-        update geekofio.spending_total
-           set rolled = pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC');
+        update geekofio.spending_total set rolled = greatest(rolled, started);
     end if;
     return null;
 end
@@ -430,8 +437,11 @@ declare
     this_month pg_catalog.timestamptz;
     spent pg_catalog.int8;
 begin
-    -- Every cost queues on the lock this takes, and the clock is read only once it is held.
-    perform geekofio.month_roll();
+    -- A settlement has tried this already, and may not fail for it.
+    if new.reservation_id is null then
+        perform geekofio.month_roll();
+    end if;
+    -- Every cost queues on this lock, and the clock is read only once it is held.
     select * into held from geekofio.spending_total t for no key update;
     written := pg_catalog.clock_timestamp();
     this_month := pg_catalog.date_trunc('month', written, 'UTC');
@@ -583,17 +593,21 @@ begin
     end if;
     perform pg_catalog.pg_advisory_xact_lock_shared(
         pg_catalog.hashtextextended('geekofio.agent', 0));
-    perform geekofio.month_roll();
+    -- A charge already made is recorded whether or not the month's balances can be.
+    begin
+        perform geekofio.month_roll();
+    exception when others then
+        null;
+    end;
+    -- The month made cannot move while this is held, so the trigger after the settlement
+    -- judges the reservation as this one does.
+    perform from geekofio.spending_total t for no key update;
     select g.id, m.reserved_at into sender, reserved
       from geekofio.model_reservation m
       join geekofio.ledger_account l on l.id operator(pg_catalog.=) m.account_id
       join geekofio.agent g on g.uid operator(pg_catalog.=) l.agent_uid
      where m.id operator(pg_catalog.=) new.reservation_id;
-    if reserved operator(pg_catalog.<) (
-        select greatest(s.rolled,
-                   pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC'))
-          from geekofio.spending_total s)
-    then
+    if reserved operator(pg_catalog.<) (select s.rolled from geekofio.spending_total s) then
         perform geekofio.allowance_lock();
     elsif exists (
         select from geekofio.agent_retirement r
@@ -612,13 +626,15 @@ begin
     if exists (
         select from geekofio.model_reservation m, geekofio.spending_total s
          where m.id operator(pg_catalog.=) new.reservation_id
-           and m.reserved_at operator(pg_catalog.<) greatest(s.rolled,
-                   pg_catalog.date_trunc('month', pg_catalog.clock_timestamp(), 'UTC')))
+           and m.reserved_at operator(pg_catalog.<) s.rolled)
     then
-        -- A statement of its own, which only a reservation of an earlier month reaches.
-        if exists (select from geekofio.agent_allowance) then
-            perform geekofio.allowance_apply();
-        end if;
+        begin
+            if exists (select from geekofio.agent_allowance) then
+                perform geekofio.allowance_apply();
+            end if;
+        exception when others then
+            update geekofio.spending_total set redo = true;
+        end;
     end if;
     return null;
 end
