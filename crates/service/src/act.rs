@@ -19,6 +19,7 @@ use geekofio_store::{StoreError, Transaction, transaction};
 use crate::call::check_actor;
 use crate::effect::{Effect, EffectError};
 use crate::ending::{denied, end, ended_as, replay};
+use crate::flag;
 use crate::logged::{Judged, approval_named, completed};
 use crate::recheck::{Subordinate, current};
 use crate::request::{Stage, to_context};
@@ -92,7 +93,7 @@ impl Gateway {
     ) -> Result<Acted, ServiceError> {
         // Neither is recorded under a key: a forbidden call is flagged whatever its key has
         // done, and the action table cannot hold a name that is no agent's.
-        if call.tier() == Tier::Forbidden || check_actor(agent).is_err() {
+        if check_actor(agent).is_err() || self.forbidden(agent, &call).await {
             return self.unkeyed(agent, &call).await;
         }
         let caller = agent.to_string();
@@ -109,6 +110,11 @@ impl Gateway {
         // A release that fails leaves a broken connection, and the right goes with it.
         let _ = entered.release().await;
         acted
+    }
+
+    async fn forbidden(&self, agent: &EntityUid, call: &Call) -> bool {
+        let wider_kind = self.records().wider_kind(agent, call).await;
+        flag::tier(call, wider_kind) == Tier::Forbidden
     }
 
     /// Refuses and logs a call that no key is recorded for.

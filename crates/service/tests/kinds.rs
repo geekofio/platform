@@ -20,25 +20,6 @@ fn all_but(name: &str, without: &str) -> Kind {
     Kind::new(name, actions).unwrap()
 }
 
-/// An active subordinate of `kind`, registered past the rules of the service and, for the
-/// while, of the database.
-async fn join(world: &World, parent: &str, name: &str, kind: &Kind) {
-    let set = |state: &str| {
-        format!(
-            "alter table geekofio.agent {state} trigger agent_kind_within_parent;
-             alter table geekofio.agent_activation {state} trigger agent_kind_approved;
-             alter table geekofio.agent_activation {state} trigger agent_kind_still_approved"
-        )
-    };
-    world.sql(set("disable")).await;
-    let (parent, name) = (uid(parent), uid(name));
-    registry::propose_subordinate(&world.books, &parent, &name, soon(), kind)
-        .await
-        .unwrap();
-    registry::activate(&world.books, &name).await.unwrap();
-    world.sql(set("enable always")).await;
-}
-
 /// Deletes a kind's list, which only the tables' owner can do.
 async fn unlist(world: &World, name: &str) {
     world
@@ -159,9 +140,10 @@ async fn a_subordinates_kind_is_within_its_parents(pool: PgPool) {
     // Only the action the parent lacks, then the parent's list plus it.
     for wider in [kind("wider", &["readTask"]), any::kind()] {
         let outcome = world.call("top", create_of("new", wider.clone())).await;
-        assert_eq!(denied(outcome), not_permitted("top"));
+        let expected = forbidden_for("top", not_permitted("top"));
+        assert_eq!(denied(outcome), expected);
         let row = world.last().await;
-        assert_eq!(row.reason.as_deref(), Some("not_permitted"));
+        assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
         assert!(has(&row, "kindWithinParentKind", false), "{}", row.context);
         let key = wider.name().to_owned();
         let acted = act(&world, "top", &key, create_of("new", wider)).await;
@@ -169,7 +151,7 @@ async fn a_subordinates_kind_is_within_its_parents(pool: PgPool) {
             matches!(
                 acted,
                 Acted::Refused {
-                    reason: ReasonCode::NotPermitted,
+                    reason: ReasonCode::ForbiddenAction,
                     ..
                 }
             ),
@@ -361,7 +343,8 @@ async fn a_wider_subordinate_is_not_funded(pool: PgPool) {
 
     let outcome = world.call("top", fund("child", 1)).await;
 
-    assert_eq!(denied(outcome), not_permitted("top"));
+    let expected = forbidden_for("top", not_permitted("top"));
+    assert_eq!(denied(outcome), expected);
     let row = world.last().await;
     assert!(has(&row, "kindWithinParentKind", false), "{}", row.context);
     allowed(world.call("top", retire("child")).await);

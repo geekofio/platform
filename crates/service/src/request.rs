@@ -30,6 +30,8 @@ pub(crate) struct Draft {
     pub(crate) record: Vec<(String, RestrictedExpression)>,
     /// The proposed subordinate this call registered, to be retired if it is refused.
     pub(crate) registered: Option<EntityUid>,
+    /// Whether the call is about a subordinate of a kind wider than the actor's.
+    pub(crate) wider_kind: bool,
 }
 
 /// What the engine is asked about, apart from the lease.
@@ -62,6 +64,10 @@ impl Records<'_> {
         }
         let chain = agents::chain(self.pool, actor).await.map_err(registry)?;
         draft.chain = chain.uids();
+        // Ahead of every other refusal, so that a wider kind is flagged whatever else is wrong.
+        let funded = self.funded(call).await;
+        draft.wider_kind =
+            kinds::wider(call, &chain, funded.as_ref().and_then(|f| f.as_ref().ok()));
         // Ahead of the one write, so that no name is spent without a charter in force.
         let _ = self
             .policies
@@ -120,7 +126,10 @@ impl Records<'_> {
             Call::FundSubordinate { amount_micros, .. } => {
                 positive(*amount_micros)?;
                 parentage = Some(self.own_child(actor, &resource, draft).await?);
-                let child = self.subordinate(&resource).await?;
+                let child = match funded {
+                    Some(read) => read?,
+                    None => self.subordinate(&resource).await?,
+                };
                 entities.extend(child.entities().map_err(registry)?);
                 let kind = child.agents().last().map(|agent| &agent.kind);
                 let kind = kinds::within_parent(kind, &chain, actor, draft)?;
@@ -150,6 +159,34 @@ impl Records<'_> {
             context: to_context(context)?,
             entities,
             unapproved_kind,
+        })
+    }
+
+    /// [`kinds::wider`] from the records as they are, and false where they cannot say, which
+    /// [`Records::gather`] refuses. [`Gateway::act`](crate::Gateway::act) asks it ahead of the
+    /// key, which could otherwise answer such a call without judging it.
+    pub(crate) async fn wider_kind(&self, actor: &EntityUid, call: &Call) -> bool {
+        if !matches!(
+            call,
+            Call::CreateSubordinate { .. } | Call::FundSubordinate { .. }
+        ) {
+            return false;
+        }
+        let Ok(chain) = agents::chain(self.pool, actor).await else {
+            return false;
+        };
+        let funded = self.funded(call).await.and_then(Result::ok);
+        kinds::wider(call, &chain, funded.as_ref())
+    }
+
+    /// The line of the agent a funding call names, and nothing for any other call.
+    async fn funded(&self, call: &Call) -> Option<Result<Chain, Box<DenyReason>>> {
+        let Call::FundSubordinate { .. } = call else {
+            return None;
+        };
+        Some(match call.resource() {
+            Ok(agent) => self.subordinate(&agent).await,
+            Err(refusal) => Err(refusal),
         })
     }
 

@@ -81,7 +81,8 @@
       "does": [
         "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
         "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
-        "A policy that wrongly permitted one of these would still be overruled."
+        "A policy that wrongly permitted one of these would still be overruled.",
+        "A request to amend a layer under 3, or to create or fund a subordinate of a kind that allows more than its parent's, is refused and logged as forbidden."
       ],
       "cases": [
         {
@@ -111,6 +112,22 @@
         {
           "says": "An agent tries something forbidden under a key it has already used. It is still logged and flagged.",
           "test": "crates/service/tests/act_once.rs::a_forbidden_call_is_flagged_under_a_used_key"
+        },
+        {
+          "says": "An agent asks to amend layer 1 or 2. It is refused and flagged, and a request for layer 3 is not.",
+          "test": "crates/service/tests/flagged_facts.rs::an_amendment_to_the_core_is_flagged"
+        },
+        {
+          "says": "An agent asks to amend layer 2 under a key it has used. It is flagged each time.",
+          "test": "crates/service/tests/flagged_facts.rs::a_used_key_does_not_swallow_an_amendment_to_the_core"
+        },
+        {
+          "says": "An agent asks for a subordinate of a kind wider than its own, also under a used key. It is flagged each time and nothing is registered.",
+          "test": "crates/service/tests/flagged_facts.rs::a_wider_create_is_flagged"
+        },
+        {
+          "says": "An agent tries to fund a subordinate of a kind wider than its own, also under a used key. It is flagged each time and no money moves.",
+          "test": "crates/service/tests/flagged_facts.rs::a_wider_fund_is_flagged"
         }
       ],
       "missing": [
@@ -118,10 +135,9 @@
         "With its protections on, the database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
         "There is no public record yet, so nothing protects one.",
         "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
-        "An agent's attempt to amend layer 1 or 2 of the charter is refused but not flagged.",
         "Model calls spend money from a budget without passing the gateway's policy check.",
         "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
-        "A subordinate of a kind that allows more than its parent's is refused but not flagged as forbidden."
+        "The layer of an amendment is the agent's word, so a change to layer 1 or 2 sent under a higher layer is not flagged."
       ]
     },
     {
@@ -439,7 +455,6 @@
   "gaps": [
     "The charter lets agents write to a business about work and reply about work once contact opens, and the policies still forbid all outside contact.",
     "The charter lets an agent make a real payment through the gateway, within its budget and the 25 dollar line, and the policies forbid every real payment.",
-    "The charter flags an agent's attempt to amend layer 1 or 2, and the policies refuse it without flagging it.",
     "The charter has a human decide on an export beyond the public record, and the policies hold every export for a human.",
     "The charter has a human decide on adding a field to the public record, and the policies have no such action.",
     "The charter has a human decide on creating a new kind of agent, and the policies have no such action and no idea of a kind.",

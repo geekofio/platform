@@ -19,6 +19,24 @@ pub(crate) fn permits(chain: &Chain, action: &str) -> Result<(), Box<DenyReason>
     kinds::allows(chain, action).map_err(not_permitted)
 }
 
+/// Whether `call` creates a subordinate, or funds one of the actor's own, whose kind has an
+/// action that the actor's lacks. The actor is the last agent of `chain`, and `funded` is the
+/// line of the agent to be funded.
+pub(crate) fn wider(call: &Call, chain: &Chain, funded: Option<&Chain>) -> bool {
+    let Some(parent) = chain.agents().last() else {
+        return false;
+    };
+    let child = match call {
+        Call::CreateSubordinate { kind, .. } => Some(kind),
+        Call::FundSubordinate { .. } => funded.map(Chain::agents).and_then(|line| match line {
+            [.., above, child] if above.uid == parent.uid => Some(&child.kind),
+            _ => None,
+        }),
+        _ => None,
+    };
+    child.is_some_and(|child| !kinds::within(child, &parent.kind))
+}
+
 /// The subordinate's kind, `child`, refused if it has an action that the kind of `actor` lacks.
 /// `actor` is the last agent of `chain`.
 pub(crate) fn within_parent<'a>(

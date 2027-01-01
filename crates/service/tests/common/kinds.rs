@@ -38,3 +38,22 @@ pub fn has(row: &Row, name: &str, value: bool) -> bool {
     row.context
         .contains(&format!(r#"["{name}","bool",{value}]"#))
 }
+
+/// An active subordinate of `kind`, registered past the rules of the service and, for the
+/// while, of the database.
+pub async fn join(world: &World, parent: &str, name: &str, kind: &Kind) {
+    let set = |state: &str| {
+        format!(
+            "alter table geekofio.agent {state} trigger agent_kind_within_parent;
+             alter table geekofio.agent_activation {state} trigger agent_kind_approved;
+             alter table geekofio.agent_activation {state} trigger agent_kind_still_approved"
+        )
+    };
+    world.sql(set("disable")).await;
+    let (parent, name) = (uid(parent), uid(name));
+    registry::propose_subordinate(&world.books, &parent, &name, soon(), kind)
+        .await
+        .unwrap();
+    registry::activate(&world.books, &name).await.unwrap();
+    world.sql(set("enable always")).await;
+}
