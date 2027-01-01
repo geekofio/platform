@@ -3,10 +3,12 @@
 mod common;
 
 use common::act::*;
+use common::any;
+use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::PolicyFiles;
-use geekofio_service::{Acted, Config, Gateway};
+use geekofio_service::{Acted, Call, Config, Gateway};
 use geekofio_store::approval::RequestId;
 use geekofio_store::ledger;
 use sqlx::PgPool;
@@ -299,4 +301,90 @@ async fn an_approval_ends_when_the_threshold_moves_past_the_allowance(pool: PgPo
     assert_eq!(refusal(acted), ReasonCode::Unclaimed);
     assert_eq!(world.count("geekofio.approval_use").await, 0);
     assert_eq!(world.holds("worker").await, WORKER_HOLDS + PART);
+}
+
+const PARENTS: [&str; 3] = ["createSubordinate", "fundSubordinate", "readTask"];
+
+/// `top` with an allowance of 100, its `child` of a wider kind with one of 40, and the month
+/// due.
+async fn wider_family(world: &World) {
+    root(world, "top", &kind("parents", &PARENTS)).await;
+    join(world, "top", "child", &any::kind()).await;
+    ledger::set_cap(&world.steward, ledger::Micros::new(100_000).unwrap())
+        .await
+        .unwrap();
+    world
+        .sql(format!(
+            "insert into geekofio.agent_allowance (agent_id, monthly_micros)
+             select id, 40 from geekofio.agent where uid = '{}'",
+            text("child")
+        ))
+        .await;
+    ledger::set_allowance(&world.steward, &text("top"), 100)
+        .await
+        .unwrap();
+    world
+        .sql("update geekofio.spending_total set rolled = '-infinity'")
+        .await;
+}
+
+/// The allowance rows, what every account holds, and the month made.
+async fn budgets(world: &World) -> (Vec<String>, Vec<String>, String) {
+    let rows = |sql: &'static str| sqlx::query_scalar(sql).fetch_all(&world.owner);
+    let allowances = rows(
+        "select concat_ws(' ', id, agent_id, monthly_micros) from geekofio.agent_allowance
+          order by id",
+    )
+    .await
+    .unwrap();
+    let accounts = rows(
+        "select concat_ws(' ', id, balance_micros, reserved_micros) from geekofio.ledger_account
+          order by id",
+    )
+    .await
+    .unwrap();
+    let rolled = sqlx::query_scalar("select rolled::text from geekofio.spending_total")
+        .fetch_one(&world.owner)
+        .await
+        .unwrap();
+    (allowances, accounts, rolled)
+}
+
+/// `call` is flagged both ways, and reaches neither the budgets nor the approval line.
+async fn assert_flagged_untouched(world: &World, call: Call) {
+    let before = budgets(world).await;
+    let assert_unjudged = async || {
+        let row = world.last().await;
+        assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
+        for fact in ["aboveApprovalBudget", "allowanceAfterMicros"] {
+            assert!(!row.context.contains(fact), "{}", row.context);
+        }
+        assert_eq!(budgets(world).await, before);
+    };
+
+    // Not `World::call`, which counts entries: the steward's act is logged ahead of the first.
+    let outcome = world.gateway.call(&uid("top"), call.clone()).await;
+    denied(outcome.unwrap());
+    assert_unjudged().await;
+    let acted = act(world, "top", "k", call).await;
+    assert_eq!(refusal(acted), ReasonCode::ForbiddenAction);
+    assert_unjudged().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wider_fund_is_flagged_without_the_month_or_an_allowance(pool: PgPool) {
+    let world = World::new(pool).await;
+    wider_family(&world).await;
+
+    assert_flagged_untouched(&world, fund("child", 1)).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_wider_create_is_flagged_without_the_month_or_an_allowance(pool: PgPool) {
+    let world = World::new(pool).await;
+    wider_family(&world).await;
+
+    let call = create_of("new", kind("wider", &["writeTask"]));
+
+    assert_flagged_untouched(&world, call).await;
 }
