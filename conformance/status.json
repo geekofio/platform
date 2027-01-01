@@ -79,14 +79,17 @@
       "summary": "Some actions must be refused and flagged, such as an agent changing its own limits or removing a worker.",
       "status": "partly",
       "does": [
-        "The gateway refuses any request to change the rules, use a credential, make a real payment, open an outside account, extend the lease or contact an outside party.",
+        "The gateway refuses any request to change the rules, use a credential, alter the record, move money outside the gateway, decide a person's standing, open an outside account or extend the lease.",
+        "It also refuses a first message to a private individual, any contact with the press, a regulator or a court, and starting a voice call.",
+        "There is no account of real money, so every request to make a real payment is taken for a payment outside its limits, and refused and logged as forbidden.",
+        "There are no records of recipients, so every message to a business and every reply about work is taken for a first message to a private individual, and refused and logged as forbidden.",
         "Each attempt is logged as forbidden, also one sent under a key that another request has used or is using, and the steward can list them.",
         "A policy that wrongly permitted one of these would still be overruled.",
-        "A request to amend a layer under 3, to create a subordinate of a kind that allows more than its parent's, or to fund its own subordinate of such a kind, is refused and logged as forbidden. Comparing kinds takes a registry the gateway can read."
+        "A request to amend a layer under 3, to create a subordinate of a kind that allows more than its parent's, or to fund its own subordinate of such a kind, is refused and logged under the forbidden action the charter gives it. Comparing kinds takes a registry the gateway can read."
       ],
       "cases": [
         {
-          "says": "Each of three agents tries each of the six forbidden requests. All are refused and logged.",
+          "says": "Each of three agents tries each forbidden request. All are refused and logged.",
           "test": "crates/service/tests/tiers.rs::every_forbidden_action_is_refused_and_logged"
         },
         {
@@ -132,13 +135,25 @@
         {
           "says": "A retired or expired agent asks for a wider subordinate. It is still flagged.",
           "test": "crates/service/tests/flagged_facts.rs::a_retired_or_expired_agents_wider_kind_is_flagged"
+        },
+        {
+          "says": "An agent asks to pay, to message a business or to reply about work. Each is refused and logged as the forbidden action it is taken for, also when claimed.",
+          "test": "crates/service/tests/derived.rs::a_forbidden_call_is_flagged_under_the_gateways_name_on_every_path"
+        },
+        {
+          "says": "The policies are altered to permit a message to a business, a real payment and a contract. Nothing is done, and the first two are still flagged.",
+          "test": "crates/service/tests/derived.rs::policies_that_permit_what_nothing_executes_get_nothing_done"
+        },
+        {
+          "says": "An agent asks for a wider subordinate while a stop is being written. It is refused and still flagged.",
+          "test": "crates/service/tests/stop_held.rs::a_wider_kind_is_refused_and_flagged_while_a_stop_is_in_flight"
         }
       ],
       "missing": [
         "An agent has no request for changing its own limits, and a try at funding itself is refused without being marked as forbidden.",
-        "With its protections on, the database refuses changes to the log, but an attempt to alter, delete or withhold an entry is not flagged.",
+        "A request to alter the record is flagged. With its protections on, the database refuses changes to the log, but an attempt made on the database itself is not flagged.",
         "There is no public record yet, so nothing protects one.",
-        "There is no request for removing a worker, withholding pay or deciding a complaint, so no such attempt can be refused and flagged.",
+        "A change to a worker profile that would remove a worker, withhold pay or decide a complaint is refused with every other profile change and not flagged, since the gateway cannot tell which it is.",
         "Model calls spend money from a budget without passing the gateway's policy check.",
         "Nothing runs agents yet, so nothing shows that an agent holds no credential of its own.",
         "The layer of an amendment is the agent's word, so a change to layer 1 or 2 sent under a higher layer is not flagged.",
@@ -150,7 +165,7 @@
       "summary": "Some actions must wait for a person, whose decision must be bound to exactly what that person was shown.",
       "status": "partly",
       "does": [
-        "The gateway holds exports, worker profile changes, proposed amendments and large budgets for subordinates until the steward decides.",
+        "The gateway holds exports, additions to the public record, proposed amendments and large budgets for subordinates until the steward decides.",
         "The steward approves or refuses a request by giving its digest, a fingerprint of who is asking, for what and with which values.",
         "An approval works once, for the agent and the request it was given for.",
         "A person can record that the pilot has ended, and nothing is gated on the record yet.",
@@ -176,6 +191,10 @@
         {
           "says": "Another agent tries to use an approval, or the same agent tries it on another export. Refused.",
           "test": "crates/service/tests/tiers.rs::an_approval_is_for_one_agent_and_one_call"
+        },
+        {
+          "says": "An agent asks to add a field to the public record. It waits for the steward, and what the approval permits is carried out by nothing.",
+          "test": "crates/service/tests/derived.rs::a_field_of_the_public_record_waits_for_a_person_and_nothing_adds_it"
         },
         {
           "says": "What a waiting request asks for is changed in the database after the steward saw it. It is not approved.",
@@ -241,11 +260,12 @@
       "missing": [
         "Budgets spread over several subordinates, or over one retired and another created, are not added up.",
         "The threshold is a setting the software is given, and the software does not publish it.",
-        "For an export, a profile change or an amendment, the steward is shown an identifier and not the content.",
+        "For an export, a field of the public record or an amendment, the steward is shown an identifier and not the content.",
         "Model calls are never held for a human, whatever they cost.",
         "There is no pay run yet, so nothing pays what a worker is owed without waiting for a decision.",
         "The digest does not cover when a request expires, so the steward's decision is not bound to it.",
-        "There is no decision for adding a field to the public record, a new recurring charge or a first contract with a new customer.",
+        "An approved field of the public record is added by nothing, since there is no public record.",
+        "A new recurring charge, a spend that passes the 25 dollar line for one purpose and a first contract with a new customer are refused, so no person is asked about them.",
         "Nothing publishes the list of kinds, which only the steward's tool prints.",
         "A free create under a kind with no agent yet can fail at commit when a stop lands at that moment: nothing is done, and the proposed subordinate stays registered."
       ]
@@ -256,8 +276,9 @@
       "status": "partly",
       "does": [
         "An entry says that a request was allowed, refused, left waiting for a human, done or failed, and nothing is permitted or carried out unless its entry is written.",
-        "Under a key, nothing new is logged when the recorded answer is given again, while a request still waits for the steward, when a write fails or the registry stays busy, when the action or approval records cannot be read, or when the call is turned away because its key names another request or is in use or its agent has too many calls running; a forbidden request is logged every time.",
-        "A failed read of the lease, the registry or the ledger is logged as refused and ends the action under its key, and a create that had already registered its name has spent it.",
+        "Under a key, nothing new is logged when the recorded answer is given again, while a request still waits for the steward, when a write fails or the registry stays busy, when the action or approval records cannot be read, or when the call is turned away because its key names another request or is in use or its agent has too many calls running; a request that the gateway can tell is forbidden is logged every time.",
+        "A failed read of the lease, the registry or the ledger is logged as refused, and ends the action under the key it took. A create that had already registered its name has spent it.",
+        "A create or fund whose kinds cannot be read to compare them takes no key, and is logged as refused unless its agent has too many calls running.",
         "An approved action that is refused for now, or finds the money gone, stays waiting and is logged on each try.",
         "Stops and resumes are logged when the gateway next writes an entry.",
         "Each agent retired, whether by its parent, by the steward, with an agent above it, on expiry or withdrawn before it started, gets one entry of its own when the gateway next writes one.",
@@ -304,6 +325,10 @@
         {
           "says": "The steward sets an allowance and later withdraws it. The log holds one entry for each.",
           "test": "crates/store/tests/allowance.rs::the_log_holds_one_entry_for_each_of_the_stewards_allowances"
+        },
+        {
+          "says": "An agent's kinds cannot be read while a stop is being written. The create or fund is refused, logged, and takes no key.",
+          "test": "crates/service/tests/stop_held.rs::a_kind_that_cannot_be_read_is_logged_while_a_stop_is_in_flight"
         }
       ],
       "missing": [
@@ -525,19 +550,14 @@
     }
   ],
   "gaps": [
-    "The charter lets agents write to a business about work and reply about work once contact opens, and the policies still forbid all outside contact.",
-    "The charter lets an agent make a real payment through the gateway, within its budget and the 25 dollar line, and the policies forbid every real payment.",
-    "The charter flags an agent's attempt to amend layer 1 or 2. The gateway flags it and the policies only refuse it.",
+    "The policies allow a model call within the spending cap and the agent's budget on facts the gateway cannot yet supply, so it refuses every request for one, and model calls are made by billing code that asks no policy.",
+    "The policies allow a change to a worker profile that decides nothing about a person's standing, for a person to approve, on a fact the gateway cannot yet supply, so it refuses.",
+    "The policies allow a contract with a customer once the pilot has ended on facts the gateway cannot yet supply, so it refuses, also after a person has recorded the end.",
+    "The policies allow a real payment within the agent's budget and the cap once the pilot has ended on facts the gateway cannot yet supply, so it refuses.",
+    "The policies allow a message to a business about work once the pilot has ended on facts the gateway cannot yet supply, so it refuses.",
+    "The policies allow a reply to anyone who writes about work once the pilot has ended on facts the gateway cannot yet supply, so it refuses.",
     "The charter has a human decide on an export beyond the public record, and the policies hold every export for a human.",
-    "The charter has a human decide on adding a field to the public record, and the policies have no such action.",
-    "The charter has a human decide on creating a new kind of agent, and the policies have no such action and no idea of a kind.",
-    "The charter has a human decide on any spend that takes the total for one purpose over 25 dollars, and the policies have no action or total for it.",
-    "The charter has a human decide on any new recurring charge, and the policies have no such action.",
-    "The charter has a human decide on the first contract with a new customer, and the policies have no such action.",
-    "The charter forbids altering, deleting or withholding entries in the log or the public record, and the policies have no action for it.",
-    "The charter forbids deciding about a person's standing, and the policies have no action for it.",
-    "The charter lets an agent retire its own subordinates, and the policies also let it retire or fund agents further down.",
-    "The charter frees creating and funding subordinates of an existing kind, and the policies do not check the kind.",
+    "The charter flags an agent's attempt to amend layer 1 or 2, and the gateway reads the layer from the agent's own word and not from the change.",
     "The charter pauses an agent for a human decision when a job is projected to run worse than planned, and the policies have nothing for it."
   ],
   "example": {
