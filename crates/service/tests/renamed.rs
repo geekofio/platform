@@ -10,6 +10,8 @@ use common::*;
 use geekofio_audit::ReasonCode;
 use geekofio_gateway::DenyReason;
 use geekofio_service::{MAX_CALLS_PER_AGENT, ServiceError};
+use geekofio_store::approval::RequestId;
+use geekofio_store::stop as halt;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -88,4 +90,23 @@ async fn a_claim_under_a_lapsed_lease_still_records_the_kinds_compared(pool: PgP
     let row = world.last().await;
     assert!(has(&row, "kindWithinParentKind", true), "{}", row.context);
     assert_eq!(world.count("geekofio.approval_use").await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_claim_of_a_wider_create_is_refused_for_the_lease_or_the_stop(pool: PgPool) {
+    let world = World::new(pool).await;
+    family(&world).await;
+    let wider = || create_of("new", kind("wider", &["writeTask"]));
+    // The policies are asked ahead of the queue, so the request need not exist.
+    let id = RequestId(1);
+    stop(&world).await;
+
+    let reason = denied(world.claim("middle", wider(), id).await);
+    assert_eq!(reason, forbidden_for("middle", DenyReason::LeaseLapsed));
+
+    // Not `World::claim`, which counts entries: a stop writes one of its own.
+    halt::stop(&world.steward, None).await.unwrap();
+    let claimed = world.gateway.claim(&uid("middle"), wider(), id).await;
+    let reason = denied(claimed.unwrap());
+    assert_eq!(reason, forbidden_for("middle", DenyReason::Stopped));
 }

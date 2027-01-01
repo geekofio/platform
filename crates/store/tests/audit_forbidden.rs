@@ -410,3 +410,23 @@ async fn an_attempt_carries_the_action_its_agent_named(pool: PgPool) {
     reversed.reverse();
     assert_eq!(reversed, expected);
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_attempt_whose_context_cannot_be_decoded_is_listed_with_no_named_action(pool: PgPool) {
+    migrate(&pool).await;
+    seed(&pool, 0, 1, Some("forbidden_action")).await;
+    // A record that says it has two members and holds one, which only raw SQL writes.
+    run(
+        &pool,
+        r#"alter table geekofio.audit_entry disable trigger user;
+           update geekofio.audit_entry set context =
+               '[[null,"record",2],["namedAction","string","messageBusiness"]]';
+           alter table geekofio.audit_entry enable trigger user"#,
+    )
+    .await;
+
+    let found = forbidden_since(&pool, UNIX_EPOCH, None).await.unwrap();
+
+    assert_eq!(of(&found.attempts), [0]);
+    assert_eq!(found.attempts[0].named_action, None);
+}

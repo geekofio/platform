@@ -186,7 +186,8 @@ async fn a_forbidden_call_is_flagged_under_the_gateways_name_on_every_path(pool:
                 Some(entry) => assert!(row.context.contains(entry), "{}", row.context),
                 None => assert!(!row.context.contains("namedAction"), "{}", row.context),
             }
-            // Had the policies been told it, the request would be an invalid one.
+            // A wider create or fund reaches the policies, which find a request that holds the
+            // name invalid. `top`'s kind refuses every other call ahead of them.
             assert!(row.detail().contains("not_permitted"), "{row:?}");
         }
         expected.extend(vec![(uid_of(action), named); 4]);
@@ -406,6 +407,10 @@ async fn an_unread_approval_refuses_what_cedar_would_allow(pool: PgPool) {
         .await;
     let reason = denied(world.call("lead", fund("worker", 1)).await);
     unreadable(reason, "agent_kind_approval");
+    // A create reads it with the name already registered, which is then retired.
+    let reason = denied(world.call("lead", create("new", 1)).await);
+    unreadable(reason, "agent_kind_approval");
+    assert!(retired(&world, "new").await);
 
     readable(&world, "agent_kind_approval", true).await;
     allowed(world.call("lead", fund("worker", 1)).await);
