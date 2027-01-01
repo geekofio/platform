@@ -1101,7 +1101,7 @@ function	geekofio.test_instance_on_a_new_store()	owner	(migrator)
 function	geekofio.test_instance_on_a_new_store()	security	invoker
 function	geekofio.test_instance_on_a_new_store()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.test_instance_on_a_new_store()	signature	kind f () returns trigger language plpgsql volatility v parallel u
-function	geekofio.test_instance_on_a_new_store()	source	c8bbffb3098e958495efe943eae2f394fe10cbddb809f6db7a8626c043b4158f
+function	geekofio.test_instance_on_a_new_store()	source	bdbca47ce93e04ac08ce6c658904be6e7bb9a4c608638746ae9e97cccbb9a72d
 grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes

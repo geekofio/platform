@@ -25,10 +25,21 @@ begin
             constraint = 'test_instance_by_the_owner',
             message = 'only the owner marks a test instance';
     end if;
+    -- Under a stricter level the snapshot predates the locks, and a write committed since would
+    -- not be seen.
+    if pg_catalog.current_setting('transaction_isolation')
+        operator(pg_catalog.<>) 'read committed'
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'test_instance_read_committed',
+            message = 'the mark is set at read committed';
+    end if;
     -- Held to the commit, so that no first write slips in beside the mark.
     lock table geekofio.audit_entry, geekofio.steward_stop, geekofio.steward_check_in,
         geekofio.agent, geekofio.spending_cap, geekofio.approval_request, geekofio.action,
-        geekofio.kept_text in share mode;
+        geekofio.kept_text, geekofio.agent_kind, geekofio.charter_in_force, geekofio.pilot_end
+        in share mode;
     if exists (select from geekofio.audit_entry)
         or exists (select from geekofio.steward_stop)
         or exists (select from geekofio.steward_check_in)
@@ -37,6 +48,9 @@ begin
         or exists (select from geekofio.approval_request)
         or exists (select from geekofio.action)
         or exists (select from geekofio.kept_text)
+        or exists (select from geekofio.agent_kind)
+        or exists (select from geekofio.charter_in_force)
+        or exists (select from geekofio.pilot_end)
     then
         raise exception using
             errcode = 'check_violation',

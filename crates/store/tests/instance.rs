@@ -12,6 +12,8 @@ use common::approval::{file, publish, roles, uid};
 use common::audit::append;
 use common::{DAY, check_in, code, migrate, run, session};
 use geekofio_store::action::{self, Caller, Key};
+use geekofio_store::charter::{self, Release};
+use geekofio_store::pilot::{self, Confirmations};
 use geekofio_store::{StoreError, instance, stop, text};
 use sqlx::PgPool;
 
@@ -179,4 +181,64 @@ async fn a_store_with_a_kept_text_is_not_marked(pool: PgPool) {
     migrate(&pool).await;
     text::keep(&pool, "words").await.unwrap();
     assert_not_marked(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_store_with_a_registered_kind_is_not_marked(pool: PgPool) {
+    migrate(&pool).await;
+    common::any::seed(&pool).await;
+    assert_not_marked(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_store_with_a_charter_adopted_is_not_marked(pool: PgPool) {
+    migrate(&pool).await;
+    let (_, steward) = roles(&pool).await;
+    let release = Release {
+        version: "v1.2.3".to_owned(),
+        commit: [1; 20],
+        policies: [2; 32],
+    };
+    charter::adopt(&steward, &release).await.unwrap();
+    assert_not_marked(&pool).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_store_whose_pilot_has_ended_is_not_marked(pool: PgPool) {
+    migrate(&pool).await;
+    let (_, steward) = roles(&pool).await;
+    let all = Confirmations {
+        legal_entity_exists: true,
+        insured: true,
+        may_lawfully_employ: true,
+        results_published: true,
+    };
+    pilot::end(&steward, all).await.unwrap();
+    assert_not_marked(&pool).await;
+}
+
+// A snapshot taken before the locks would not see a write that has committed since.
+#[sqlx::test(migrations = false)]
+async fn the_mark_is_set_at_read_committed_only(pool: PgPool) {
+    migrate(&pool).await;
+    for level in ["repeatable read", "serializable"] {
+        let mut marking = pool.begin().await.unwrap();
+        let begin = format!("set transaction isolation level {level}; select 1");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(begin))
+            .execute(&mut *marking)
+            .await
+            .unwrap();
+        check_in(&pool, DAY).await;
+        let error = sqlx::query(MARK)
+            .execute(&mut *marking)
+            .await
+            .expect_err(level);
+        let named = error.as_database_error().and_then(|e| e.constraint());
+        assert_eq!(
+            named,
+            Some("test_instance_read_committed"),
+            "{level}: {error}"
+        );
+    }
+    assert_eq!(marks(&pool).await, 0);
 }
