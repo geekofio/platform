@@ -694,6 +694,38 @@ async fn a_resume_between_the_two_reads_is_not_answered_as_stopped(pool: PgPool)
     assert_eq!(answer.body["detail"], UNSEEN);
 }
 
+/// Makes the gateway's reads of the month's total sleep for as long as `public.held` has a
+/// row.
+async fn hold_readers(store: &Store) {
+    store
+        .run(
+            "create table public.held ();
+             insert into public.held default values;
+             create function public.hold() returns boolean language plpgsql volatile
+                 security definer as $$
+             begin
+                 while exists (select from public.held) loop
+                     perform pg_sleep(0.02);
+                 end loop;
+                 return true;
+             end $$;
+             alter table geekofio.spending_total enable row level security;
+             create policy gateway on geekofio.spending_total
+                 for select to geekofio_gateway using (public.hold())",
+        )
+        .await;
+}
+
+async fn sleeping(store: &Store, login: &Login) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from pg_stat_activity where usename = $1 and wait_event = 'PgSleep'",
+    )
+    .bind(&login.name)
+    .fetch_one(&store.owner)
+    .await
+    .unwrap()
+}
+
 // The lease's read finds the system stopped only by a stop that is not committed, which could
 // be rolled back.
 #[sqlx::test(migrations = false)]
@@ -704,14 +736,16 @@ async fn a_stop_still_in_flight_at_the_read_back_is_not_taken_for_made(pool: PgP
     let server = serve(server).await;
     gate_between_the_reads(&store).await;
     // Every connection of the gateway's pool is taken, so that the read-back waits for one.
-    let published = store.lock("geekofio.spending_total").await;
+    // The readers sleep rather than wait for a lock, which the server's sessions give up on
+    // after five seconds. What follows has the ten seconds a caller waits for a connection.
+    hold_readers(&store).await;
     let get = request("GET", "/v0/published", None, &[], b"");
     let mut readers = Vec::new();
     for _ in 0..8 {
         readers.push(open(server.address, &get).await);
     }
     until("the pool taken", async || {
-        store.waiting(&store.gateway_login).await == 8
+        sleeping(&store, &store.gateway_login).await == 8
     })
     .await;
     let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
@@ -729,7 +763,7 @@ async fn a_stop_still_in_flight_at_the_read_back_is_not_taken_for_made(pool: PgP
         .execute(&mut *gate)
         .await
         .unwrap();
-    published.rollback().await.unwrap();
+    store.run("delete from public.held").await;
     until("between the reads", async || {
         let held: bool = sqlx::query_scalar(
             "select exists (select from pg_stat_activity
@@ -803,7 +837,8 @@ async fn three_silent_connections_are_tried_past(pool: PgPool) {
     let mut server = start::people(&holder, gateway, None, Some(people()))
         .await
         .unwrap();
-    server.limits.stop_attempt = Duration::from_secs(1);
+    // Long enough for a loaded machine to connect and write on the fourth try.
+    server.limits.stop_attempt = Duration::from_secs(3);
     let server = serve(server).await;
     proxy.silence_at_begin(3);
 
@@ -815,7 +850,7 @@ async fn three_silent_connections_are_tried_past(pool: PgPool) {
     assert_eq!(answer.status, 200, "{:?}", server.logged());
     assert_eq!(server.logged().len(), 3, "{:?}", server.logged());
     assert!(
-        taken >= Duration::from_secs(3) && taken < Duration::from_secs(8),
+        taken >= Duration::from_secs(9) && taken < Duration::from_secs(20),
         "{taken:?}"
     );
     assert_eq!(store.stops().await.len(), 1);

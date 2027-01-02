@@ -210,7 +210,7 @@ async fn a_stop_is_answered_while_nobody_takes_the_log(pool: PgPool) {
     let address = first.trim().strip_prefix("geekofiod: listening on ");
     let address: SocketAddr = address.unwrap().parse().unwrap();
 
-    // Far more lines than the pipe and the queue hold between them.
+    // A pipe holds at most 64 KiB, so these lines are more than it and the queue hold.
     for _ in 0..4000 {
         let answer = send(address, "GET", "/nothing", None, b"").await;
         assert_eq!(answer.status, 404);
