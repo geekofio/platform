@@ -23,6 +23,7 @@ mod context;
 mod durable;
 mod error;
 pub mod gate;
+pub mod instance;
 pub mod kinds;
 pub mod lease;
 pub mod ledger;

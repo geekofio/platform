@@ -10,23 +10,23 @@ use percent_encoding::percent_decode_str;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use url::Url;
 
-use crate::failure::Failure;
+use crate::Error;
 
 /// sqlx 0.9.1 reads these into its options and has no way to take them out again.
 const UNCLEARABLE: [&str; 4] = ["PGHOSTADDR", "PGOPTIONS", "PGSSLCERT", "PGSSLKEY"];
 /// The TLS library reads these for further roots.
 const MORE_ROOTS: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
-fn usage(message: impl Into<String>) -> Failure {
-    Failure::Usage(message.into())
+fn usage(message: impl Into<String>) -> Error {
+    Error::Usage(message.into())
 }
 
 // No message here holds the URL, any part of it or an error that might quote it.
-fn unreadable<E>(_: E) -> Failure {
+fn unreadable<E>(_: E) -> Error {
     usage("the database URL cannot be read")
 }
 
-fn decoded(part: &str) -> Result<String, Failure> {
+fn decoded(part: &str) -> Result<String, Error> {
     let decoded = percent_decode_str(part).decode_utf8().map_err(unreadable)?;
     Ok(decoded.into_owned())
 }
@@ -39,7 +39,7 @@ fn this_machine(host: &str) -> bool {
 }
 
 /// The one parameter a URL may have.
-fn ssl_mode(url: &Url) -> Result<Option<PgSslMode>, Failure> {
+fn ssl_mode(url: &Url) -> Result<Option<PgSslMode>, Error> {
     let mut mode = None;
     for (name, value) in url.query_pairs() {
         if name != "sslmode" || mode.is_some() {
@@ -51,7 +51,7 @@ fn ssl_mode(url: &Url) -> Result<Option<PgSslMode>, Failure> {
 }
 
 /// The certificates in the file at `path`.
-fn bundle(path: &Path) -> Result<Vec<u8>, Failure> {
+fn bundle(path: &Path) -> Result<Vec<u8>, Error> {
     let pem = std::fs::read(path).map_err(|error| {
         usage(format!(
             "cannot read the file given to --root-certificates: {}",
@@ -73,8 +73,9 @@ fn bundle(path: &Path) -> Result<Vec<u8>, Failure> {
 pub(crate) fn options(
     url: &str,
     roots: Option<&Path>,
+    application: &str,
     is_set: impl Fn(&str) -> bool,
-) -> Result<PgConnectOptions, Failure> {
+) -> Result<PgConnectOptions, Error> {
     let refuse_set = |names: &[&str]| match names.iter().find(|name| is_set(name)) {
         Some(name) => Err(usage(format!("unset {name}: the tool does not take it"))),
         None => Ok(()),
@@ -121,7 +122,7 @@ pub(crate) fn options(
         .password(&password)
         .database(database)
         .ssl_mode(mode)
-        .application_name("geekofio-steward");
+        .application_name(application);
     options = if host.starts_with('/') {
         options.host("localhost").socket(&host)
     } else {
@@ -147,7 +148,7 @@ mod tests {
     fn bundle_file() -> &'static Path {
         static FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
         FILE.get_or_init(|| {
-            let path = std::env::temp_dir().join(format!("steward-roots-{}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("connect-roots-{}", std::process::id()));
             std::fs::write(&path, "-----BEGIN CERTIFICATE-----\n").unwrap();
             path
         })
@@ -155,7 +156,8 @@ mod tests {
 
     fn read(url: &str) -> Result<PgConnectOptions, String> {
         let roots = bundle_file();
-        options(url, Some(roots), |_| false).map_err(|failure| failure.report().1)
+        options(url, Some(roots), "geekofio-test", |_| false)
+            .map_err(|failure| failure.message().to_owned())
     }
 
     fn mode(url: &str) -> String {
@@ -213,7 +215,7 @@ mod tests {
         assert_eq!(options.get_port(), 6000);
         assert_eq!(options.get_username(), "a@b");
         assert_eq!(options.get_database(), Some("the db"));
-        assert_eq!(options.get_application_name(), Some("geekofio-steward"));
+        assert_eq!(options.get_application_name(), Some("geekofio-test"));
         assert_eq!(options.get_socket(), None);
 
         let options = read("postgres://alice@%2Ftmp").unwrap();
@@ -254,9 +256,9 @@ mod tests {
     fn variables_that_cannot_be_overridden_are_refused() {
         let roots = bundle_file();
         let refused = |url, set: &str| {
-            options(url, Some(roots), |name| name == set)
+            options(url, Some(roots), "geekofio-test", |name| name == set)
                 .err()
-                .map(|failure| failure.report().1)
+                .map(|failure| failure.message().to_owned())
         };
         let near = "postgres://u@localhost/d";
         let far = "postgres://u:p@db.example/d";
@@ -275,8 +277,10 @@ mod tests {
 
     #[test]
     fn verification_needs_a_bundle_with_a_certificate() {
-        let why =
-            |url, roots: Option<&Path>| options(url, roots, |_| false).unwrap_err().report().1;
+        let why = |url, roots: Option<&Path>| {
+            let refused = options(url, roots, "geekofio-test", |_| false).unwrap_err();
+            refused.message().to_owned()
+        };
         for url in [
             "postgres://u:p@db.example/d",
             "postgres://u@localhost/d?sslmode=verify-ca",
@@ -288,7 +292,7 @@ mod tests {
         let unread = why(far, Some(missing));
         assert!(unread.contains("cannot read the file"), "{unread}");
         assert!(!unread.contains("secret-name"), "{unread}");
-        let empty = std::env::temp_dir().join(format!("steward-empty-{}", std::process::id()));
+        let empty = std::env::temp_dir().join(format!("connect-empty-{}", std::process::id()));
         // Longer than the marker looked for.
         std::fs::write(&empty, "no certificate here, only words ".repeat(4)).unwrap();
         assert!(why(far, Some(&empty)).contains("holds no certificate"));

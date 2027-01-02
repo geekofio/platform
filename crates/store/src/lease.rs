@@ -202,3 +202,21 @@ pub async fn last_check_in(pool: &PgPool) -> Result<Option<SystemTime>, StoreErr
         .map(|micros| from_micros(micros).ok_or(StoreError::Time))
         .transpose()
 }
+
+const EXPIRY: &str = "
+    select (pg_catalog.extract('epoch', expires_at)
+               operator(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
+      from geekofio.steward_check_in
+     order by id desc
+     limit 1
+";
+
+/// Until when the latest check-in held the lease, or none if there has been none. Unlike
+/// [`read`], it gives the time whether or not a stop or a resume has ended that check-in since,
+/// so it says nothing of whether the lease is current.
+pub async fn expiry(pool: &PgPool) -> Result<Option<SystemTime>, StoreError> {
+    let micros: Option<i64> = sqlx::query_scalar(EXPIRY).fetch_optional(pool).await?;
+    micros
+        .map(|micros| from_micros(micros).ok_or(StoreError::Time))
+        .transpose()
+}

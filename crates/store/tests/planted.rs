@@ -23,6 +23,7 @@ use geekofio_store::action::{self, ActionError, Begun, Caller, Ending, Key, Stat
 use geekofio_store::approval::{self, Claim, Standing};
 use geekofio_store::audit;
 use geekofio_store::charter::{self, InForce, Release};
+use geekofio_store::instance;
 use geekofio_store::lease;
 use geekofio_store::ledger::{self, Account, Written};
 use geekofio_store::pilot::{self, Confirmations, Pilot};
@@ -724,4 +725,30 @@ async fn use_allowances(owner: &PgPool, gateway: &PgPool, steward: &PgPool, audi
     assert_eq!(free.unwrap(), 40);
     append(gateway).await;
     assert_sound(auditor).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn planted_names_reach_no_test_instances_mark(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let owner = session(&pool, SHADOWED).await;
+    run_every_migration(&owner).await;
+    let gateway = shadowed(&pool, "set role geekofio_gateway").await;
+    let steward = shadowed(&pool, "set role geekofio_steward").await;
+
+    instance::mark(&owner).await.unwrap();
+    assert!(instance::is_test(&gateway).await.unwrap());
+    assert!(instance::is_test(&steward).await.unwrap());
+    assert_eq!(lease::expiry(&gateway).await.unwrap(), None);
+    let all = Confirmations {
+        legal_entity_exists: true,
+        insured: true,
+        may_lawfully_employ: true,
+        results_published: true,
+    };
+    assert!(pilot::end(&steward, all).await.is_err());
+
+    assert!(
+        !called(&pool).await,
+        "a mark or a refused end called a planted name"
+    );
 }

@@ -1222,6 +1222,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-connect"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "geekofio-fetch"
 version = "0.1.0"
 dependencies = [
@@ -1289,6 +1299,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "geekofio-server"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "geekofio-connect",
+ "geekofio-gateway",
+ "geekofio-store",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "geekofio-service"
 version = "0.1.0"
 dependencies = [
@@ -1308,10 +1341,10 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "geekofio-audit",
+ "geekofio-connect",
  "geekofio-gateway",
  "geekofio-service",
  "geekofio-store",
- "percent-encoding",
  "rcgen",
  "rustix",
  "rustls",
@@ -1319,7 +1352,6 @@ dependencies = [
  "sqlx",
  "time",
  "tokio",
- "url",
 ]
 
 [[package]]

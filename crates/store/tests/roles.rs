@@ -331,6 +331,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_gateway", "SELECT", "steward_check_in.*"),
             grant("geekofio_gateway", "SELECT", "steward_resume.*"),
             grant("geekofio_gateway", "SELECT", "steward_stop.*"),
+            grant("geekofio_gateway", "SELECT", "test_instance.*"),
             grant("geekofio_gateway", "USAGE", "schema geekofio"),
             grant("geekofio_role_holder", "INSERT", "kept_text.body"),
             grant("geekofio_role_holder", "INSERT", "steward_stop.fingerprint"),
@@ -444,6 +445,7 @@ async fn the_grants_are_exactly_these(pool: PgPool) {
             grant("geekofio_steward", "SELECT", "steward_check_in.*"),
             grant("geekofio_steward", "SELECT", "steward_resume.*"),
             grant("geekofio_steward", "SELECT", "steward_stop.*"),
+            grant("geekofio_steward", "SELECT", "test_instance.*"),
             grant("geekofio_steward", "USAGE", "schema geekofio"),
         ]
     );

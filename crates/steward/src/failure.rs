@@ -49,6 +49,15 @@ impl Failure {
     }
 }
 
+impl From<geekofio_connect::Error> for Failure {
+    fn from(error: geekofio_connect::Error) -> Self {
+        match error {
+            geekofio_connect::Error::Usage(message) => Self::Usage(message),
+            geekofio_connect::Error::Database(message) => Self::Database(message),
+        }
+    }
+}
+
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
         let Some(server) = error.as_database_error() else {
@@ -110,6 +119,15 @@ pub(crate) fn stopped() -> Failure {
          check-in."
             .to_owned(),
     )
+}
+
+/// A test instance's store records no end of a pilot. The database refuses one too, and this
+/// says why.
+pub(crate) async fn not_a_test_store(pool: &sqlx::PgPool) -> Result<(), Failure> {
+    if geekofio_store::instance::is_test(pool).await? {
+        return Err(failed_end(EndError::TestInstance));
+    }
+    Ok(())
 }
 
 /// For a write that gave up waiting for a lock and was rolled back. A read says its own.

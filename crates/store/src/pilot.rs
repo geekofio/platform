@@ -52,6 +52,8 @@ pub enum EndError {
     Unconfirmed,
     #[error("only the steward records the end of the pilot")]
     NotSteward,
+    #[error("this store is a test instance's, which records no end of a pilot")]
+    TestInstance,
     #[error("another writer held the record for too long")]
     Busy,
     #[error("the database refused or could not be reached: {0}")]
@@ -142,6 +144,7 @@ fn refusal(error: sqlx::Error) -> EndError {
             | "pilot_end_results_published",
         ) => EndError::Unconfirmed,
         Some("pilot_end_by_the_steward") => EndError::NotSteward,
+        Some("pilot_end_not_on_a_test_instance") => EndError::TestInstance,
         _ => EndError::Database(error),
     }
 }

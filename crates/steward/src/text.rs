@@ -1,10 +1,11 @@
 //! What reaches the terminal. A string from the database is printed only through `escape` or
 //! `printable`, and only after a `| ` that it cannot get ahead of.
 
-use std::fmt::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use time::OffsetDateTime;
+
+pub(crate) use geekofio_connect::{escape, printable};
 
 /// The most characters of one value shown unless all of it is asked for.
 pub(crate) const SHOWN: usize = 512;
@@ -16,34 +17,6 @@ macro_rules! say {
     }};
 }
 pub(crate) use say;
-
-/// Printable ASCII as it is, everything else as `\u{hex}`. For text that already writes its
-/// own backslashes unambiguously.
-pub(crate) fn printable(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            ' '..='~' => out.push(character),
-            _ => drop(write!(out, "\\u{{{:x}}}", u32::from(character))),
-        }
-    }
-    out
-}
-
-/// [`printable`], with each backslash doubled so that no two strings read the same. Letters
-/// outside ASCII are escaped, so none passes for another, and so are the spaces at either end,
-/// which would not be seen.
-pub(crate) fn escape(text: &str) -> String {
-    let inner = text.trim_matches(' ');
-    let leading = text.len() - text.trim_start_matches(' ').len();
-    let trailing = text.len() - leading - inner.len();
-    format!(
-        "{}{}{}",
-        r"\u{20}".repeat(leading),
-        printable(&inner.replace('\\', r"\\")),
-        r"\u{20}".repeat(trailing)
-    )
-}
 
 /// Millionths of a dollar as dollars, with at least the cents and no other trailing zero.
 pub(crate) fn money(micros: i64) -> String {

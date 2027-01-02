@@ -118,10 +118,9 @@ async fn the_function_and_triggers_are_fixed(pool: PgPool) {
     .await
     .unwrap();
     let path = vec!["search_path=pg_catalog, pg_temp".to_owned()];
-    assert_eq!(
-        functions,
-        [("pilot_end_allowed".to_owned(), false, Some(path), true, 0)]
-    );
+    let expected = ["pilot_end_allowed", "pilot_end_not_on_a_test_instance"]
+        .map(|name| (name.to_owned(), false, Some(path.clone()), true, 0));
+    assert_eq!(functions, expected);
 
     let triggers: Vec<(String, String)> = sqlx::query_as(
         "select tgname::text, tgenabled::text from pg_trigger
@@ -132,7 +131,12 @@ async fn the_function_and_triggers_are_fixed(pool: PgPool) {
     .unwrap();
     assert_eq!(
         triggers,
-        ["pilot_end_allowed", "pilot_end_is_final"].map(|name| (name.to_owned(), "A".to_owned()))
+        [
+            "pilot_end_allowed",
+            "pilot_end_is_final",
+            "pilot_end_not_on_a_test_instance",
+        ]
+        .map(|name| (name.to_owned(), "A".to_owned()))
     );
 }
 

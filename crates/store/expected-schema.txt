@@ -162,6 +162,8 @@ column	geekofio.steward_stop.fingerprint	definition	bytea
 column	geekofio.steward_stop.id	definition	bigint not null identity always
 column	geekofio.steward_stop.stopped_at	definition	timestamp with time zone not null default clock_timestamp()
 column	geekofio.steward_stop.text_id	definition	bigint
+column	geekofio.test_instance.marked_at	definition	timestamp with time zone not null default clock_timestamp()
+column	geekofio.test_instance.singleton	definition	boolean not null default true
 column	geekofio_migrations._sqlx_migrations.checksum	definition	bytea not null
 column	geekofio_migrations._sqlx_migrations.description	definition	text not null
 column	geekofio_migrations._sqlx_migrations.execution_time	definition	bigint not null
@@ -462,6 +464,10 @@ constraint	steward_stop_id_not_null on geekofio.steward_stop	definition	NOT NULL
 constraint	steward_stop_note_whole on geekofio.steward_stop	definition	CHECK (((text_id IS NULL) = (fingerprint IS NULL)))
 constraint	steward_stop_pkey on geekofio.steward_stop	definition	PRIMARY KEY (id)
 constraint	steward_stop_stopped_at_not_null on geekofio.steward_stop	definition	NOT NULL stopped_at
+constraint	test_instance_marked_at_not_null on geekofio.test_instance	definition	NOT NULL marked_at
+constraint	test_instance_once on geekofio.test_instance	definition	PRIMARY KEY (singleton)
+constraint	test_instance_single on geekofio.test_instance	definition	CHECK (singleton)
+constraint	test_instance_singleton_not_null on geekofio.test_instance	definition	NOT NULL singleton
 constraint trigger	action_allowed_of_an_action running RI_FKey_check_ins on geekofio.action_allowed	definition	events 5
 constraint trigger	action_allowed_of_an_action running RI_FKey_check_ins on geekofio.action_allowed	state	origin
 constraint trigger	action_allowed_of_an_action running RI_FKey_check_upd on geekofio.action_allowed	definition	events 17
@@ -1011,6 +1017,11 @@ function	geekofio.pilot_end_allowed()	security	invoker
 function	geekofio.pilot_end_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.pilot_end_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.pilot_end_allowed()	source	51e065438181232bad6b2e0bffd6725853e351c6c2b468f1cc833c9f401ce770
+function	geekofio.pilot_end_not_on_a_test_instance()	owner	(migrator)
+function	geekofio.pilot_end_not_on_a_test_instance()	security	invoker
+function	geekofio.pilot_end_not_on_a_test_instance()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.pilot_end_not_on_a_test_instance()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.pilot_end_not_on_a_test_instance()	source	eab2d725987ea24df3f4135ab5ae914764f6a6bbdaf226cba756f7cec284be11
 function	geekofio.settlement_asks()	owner	(migrator)
 function	geekofio.settlement_asks()	security	invoker
 function	geekofio.settlement_asks()	settings	search_path=pg_catalog, pg_temp
@@ -1091,6 +1102,11 @@ function	geekofio.steward_text_allowed()	security	invoker
 function	geekofio.steward_text_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.steward_text_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.steward_text_allowed()	source	eec288c2742ab78225dbcefa13dfff6ce31f51634285e7580eff117d1ab0324d
+function	geekofio.test_instance_on_a_new_store()	owner	(migrator)
+function	geekofio.test_instance_on_a_new_store()	security	invoker
+function	geekofio.test_instance_on_a_new_store()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.test_instance_on_a_new_store()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.test_instance_on_a_new_store()	source	bdbca47ce93e04ac08ce6c658904be6e7bb9a4c608638746ae9e97cccbb9a72d
 grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_gateway	granted	yes
 grant	EXECUTE on function geekofio.agent_allowance_top() to geekofio_steward	granted	yes
 grant	EXECUTE on function geekofio.agent_retire_expired() to geekofio_gateway	granted	yes
@@ -1276,6 +1292,8 @@ grant	SELECT on table geekofio.steward_stop to geekofio_auditor	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_gateway	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_role_holder	granted	yes
 grant	SELECT on table geekofio.steward_stop to geekofio_steward	granted	yes
+grant	SELECT on table geekofio.test_instance to geekofio_gateway	granted	yes
+grant	SELECT on table geekofio.test_instance to geekofio_steward	granted	yes
 grant	USAGE on schema geekofio to geekofio_auditor	granted	yes
 grant	USAGE on schema geekofio to geekofio_gateway	granted	yes
 grant	USAGE on schema geekofio to geekofio_role_holder	granted	yes
@@ -1396,6 +1414,8 @@ index	geekofio.steward_stop_note_once	definition	CREATE UNIQUE INDEX steward_sto
 index	geekofio.steward_stop_note_once	state	valid, ready, live, immediate
 index	geekofio.steward_stop_pkey	definition	CREATE UNIQUE INDEX steward_stop_pkey ON geekofio.steward_stop USING btree (id)
 index	geekofio.steward_stop_pkey	state	valid, ready, live, immediate
+index	geekofio.test_instance_once	definition	CREATE UNIQUE INDEX test_instance_once ON geekofio.test_instance USING btree (singleton)
+index	geekofio.test_instance_once	state	valid, ready, live, immediate
 index	geekofio_migrations._sqlx_migrations_pkey	definition	CREATE UNIQUE INDEX _sqlx_migrations_pkey ON geekofio_migrations._sqlx_migrations USING btree (version)
 index	geekofio_migrations._sqlx_migrations_pkey	state	valid, ready, live, immediate
 policy	kept_text_gateway_reads on geekofio.kept_text	definition	permissive for r to geekofio_gateway using (NOT by_steward)
@@ -1630,6 +1650,10 @@ table	geekofio.steward_stopping	options	none
 table	geekofio.steward_stopping	owner	(migrator)
 table	geekofio.steward_stopping	persistence	logged
 table	geekofio.steward_stopping	row security	off
+table	geekofio.test_instance	options	none
+table	geekofio.test_instance	owner	(migrator)
+table	geekofio.test_instance	persistence	logged
+table	geekofio.test_instance	row security	off
 table	geekofio_migrations._sqlx_migrations	options	none
 table	geekofio_migrations._sqlx_migrations	owner	(migrator)
 table	geekofio_migrations._sqlx_migrations	persistence	logged
@@ -1822,6 +1846,8 @@ trigger	pilot_end_allowed on geekofio.pilot_end	definition	CREATE TRIGGER pilot_
 trigger	pilot_end_allowed on geekofio.pilot_end	state	always
 trigger	pilot_end_is_final on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.pilot_end FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
 trigger	pilot_end_is_final on geekofio.pilot_end	state	always
+trigger	pilot_end_not_on_a_test_instance on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_not_on_a_test_instance BEFORE INSERT ON geekofio.pilot_end FOR EACH ROW EXECUTE FUNCTION geekofio.pilot_end_not_on_a_test_instance()
+trigger	pilot_end_not_on_a_test_instance on geekofio.pilot_end	state	always
 trigger	settlement_asks on geekofio.ledger_transaction	definition	CREATE TRIGGER settlement_asks BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.reservation_id IS NOT NULL)) EXECUTE FUNCTION geekofio.settlement_asks()
 trigger	settlement_asks on geekofio.ledger_transaction	state	always
 trigger	simulated_pay_month on geekofio.ledger_transaction	definition	CREATE TRIGGER simulated_pay_month BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.kind = 'simulated_pay'::text)) EXECUTE FUNCTION geekofio.simulated_pay_month()
@@ -1856,3 +1882,7 @@ trigger	steward_text_allowed on geekofio.steward_resume	definition	CREATE TRIGGE
 trigger	steward_text_allowed on geekofio.steward_resume	state	always
 trigger	steward_text_allowed on geekofio.steward_stop	definition	CREATE TRIGGER steward_text_allowed BEFORE INSERT ON geekofio.steward_stop FOR EACH ROW WHEN ((new.text_id IS NOT NULL)) EXECUTE FUNCTION geekofio.steward_text_allowed('steward_stop_note', '500')
 trigger	steward_text_allowed on geekofio.steward_stop	state	always
+trigger	test_instance_is_final on geekofio.test_instance	definition	CREATE TRIGGER test_instance_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.test_instance FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
+trigger	test_instance_is_final on geekofio.test_instance	state	always
+trigger	test_instance_on_a_new_store on geekofio.test_instance	definition	CREATE TRIGGER test_instance_on_a_new_store BEFORE INSERT ON geekofio.test_instance FOR EACH ROW EXECUTE FUNCTION geekofio.test_instance_on_a_new_store()
+trigger	test_instance_on_a_new_store on geekofio.test_instance	state	always
