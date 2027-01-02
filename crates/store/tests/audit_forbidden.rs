@@ -8,7 +8,7 @@ use common::audit::{AS_GATEWAY, AS_STEWARD, append, case::Case, database_code, r
 use common::{migrate, run, session};
 use geekofio_audit::{Entry, ReasonCode};
 use geekofio_gateway::cedar_policy::Context;
-use geekofio_gateway::{Decision, DenyReason};
+use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_DEPTH};
 use geekofio_store::StoreError;
 use geekofio_store::audit::{
     self, Attempt, MAX_COUNTED, MAX_FORBIDDEN, More, forbidden_after, forbidden_by_agent,
@@ -429,4 +429,24 @@ async fn an_attempt_whose_context_cannot_be_decoded_is_listed_with_no_named_acti
 
     assert_eq!(of(&found.attempts), [0]);
     assert_eq!(found.attempts[0].named_action, None);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_named_action_is_read_from_the_deepest_context_the_log_keeps(pool: PgPool) {
+    migrate(&pool).await;
+    let deep = (0..MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
+    let context = json!({ "namedAction": "messageBusiness", "deep": deep });
+    let mut case = Case::new(&["a"]);
+    case.context = Context::from_json_value(context, None).unwrap();
+    let decision = Decision::Deny(action_refused());
+    let entry = audit::append(&pool, &request(&case), &decision)
+        .await
+        .unwrap();
+    // The log kept it whole, and not a note that it was too deep.
+    assert!(entry.context.contains_key("deep"), "{entry:?}");
+
+    let found = forbidden_since(&pool, UNIX_EPOCH, None).await.unwrap();
+
+    let named = found.attempts[0].named_action.as_deref();
+    assert_eq!(named, Some("messageBusiness"));
 }
