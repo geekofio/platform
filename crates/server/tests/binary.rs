@@ -15,6 +15,15 @@ use tokio::net::TcpStream;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_geekofiod");
 
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A running `geekofiod`, ended when it is dropped.
 struct Daemon {
     child: Child,
@@ -172,4 +181,51 @@ async fn a_test_instance_is_made_served_and_stopped(pool: PgPool) {
     for secret in [ROLE_HOLDER, "wrong-token", &role_holder, &lease_holder] {
         assert!(!lines.contains(secret), "{lines}");
     }
+}
+
+// Lines that are written on the way to an answer would block every worker once the pipe is
+// full, and no stop would be answered.
+#[sqlx::test(migrations = false)]
+async fn a_stop_is_answered_while_nobody_takes_the_log(pool: PgPool) {
+    geekofio_store::migrate(&pool).await.unwrap();
+    geekofio_store::instance::mark(&pool).await.unwrap();
+    let gateway = Login::new(&pool, &["geekofio_gateway"]).await;
+    let holder = Login::new(&pool, &["geekofio_role_holder"]).await;
+    let mut child = Command::new(PROGRAM)
+        .args(["people", "--listen", "127.0.0.1:0"])
+        .env_clear()
+        .env("GEEKOFIO_GATEWAY_DATABASE_URL", &gateway.url)
+        .env("GEEKOFIO_ROLE_HOLDER_DATABASE_URL", &holder.url)
+        .env("GEEKOFIO_LEASE_HOLDER_TOKEN_SHA256", hex(LEASE_HOLDER))
+        .env("GEEKOFIO_ROLE_HOLDER_TOKEN_SHA256", hex(ROLE_HOLDER))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    // Killed however the test ends.
+    let _child = Killed(child);
+    let mut stderr = BufReader::new(stderr);
+    let mut first = String::new();
+    stderr.read_line(&mut first).unwrap();
+    let address = first.trim().strip_prefix("geekofiod: listening on ");
+    let address: SocketAddr = address.unwrap().parse().unwrap();
+
+    // Far more lines than the pipe and the queue hold between them.
+    for _ in 0..4000 {
+        let answer = send(address, "GET", "/nothing", None, b"").await;
+        assert_eq!(answer.status, 404);
+    }
+    let answer = send(address, "POST", "/v0/steward/stop", Some(ROLE_HOLDER), b"").await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+
+    // Taken at last, the log says that lines were lost.
+    let (said, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            let _ = said.send(line);
+        }
+    });
+    let lost = std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(5)).ok())
+        .find(|line| line.ends_with("lines were dropped for want of room"));
+    assert!(lost.is_some());
 }

@@ -46,12 +46,11 @@ async fn pool_run(pool: &PgPool, sql: &'static str) {
 async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
     let store = Store::new(&pool, false).await;
     let (holder, gateway) = (&store.holder_login.url, &store.gateway_login.url);
-    let roles = [
-        "geekofio_gateway",
+    for other in [
         "geekofio_role_holder",
         "geekofio_steward",
-    ];
-    for other in ["geekofio_role_holder", "geekofio_steward"] {
+        "geekofio_auditor",
+    ] {
         let login = Login::new(&pool, &["geekofio_gateway", other]).await;
         let expected = format!("the login for geekofio_gateway can also become {other}");
         let refused = why(start::agents(&login.url, None, None).await);
@@ -59,7 +58,7 @@ async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
         let refused = why(start::people(holder, &login.url, None, None).await);
         assert!(refused.contains(&expected), "{refused}");
     }
-    for other in ["geekofio_gateway", "geekofio_steward"] {
+    for other in ["geekofio_gateway", "geekofio_steward", "geekofio_auditor"] {
         let login = Login::new(&pool, &["geekofio_role_holder", other]).await;
         let expected = format!("the login for geekofio_role_holder can also become {other}");
         let refused = why(start::people(&login.url, gateway, None, None).await);
@@ -90,7 +89,6 @@ async fn a_login_that_can_become_a_second_role_is_refused(pool: PgPool) {
     let login = Login::new(&pool, &[]).await;
     let refused = why(start::agents(&login.url, None, None).await);
     assert!(refused.contains("cannot become"), "{refused}");
-    assert_eq!(roles.len(), 3);
 }
 
 #[sqlx::test(migrations = false)]

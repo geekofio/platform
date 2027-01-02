@@ -26,7 +26,12 @@ const SETTINGS: Settings = Settings {
 const GATEWAY_CONNECTIONS: u32 = 8;
 
 /// The roles a login of this server's must not reach beside its own.
-const APART: [Role; 3] = [connect::GATEWAY, connect::ROLE_HOLDER, connect::STEWARD];
+const APART: [Role; 4] = [
+    connect::GATEWAY,
+    connect::ROLE_HOLDER,
+    connect::STEWARD,
+    connect::AUDITOR,
+];
 
 // `member` counts a membership that only inherits, which gives the privileges all the same.
 const REACHES: &str = "
@@ -39,7 +44,7 @@ impl From<connect::Error> for StartError {
     }
 }
 
-/// A pool under `role`, whose login can become no other of the three.
+/// A pool under `role`, whose login can become no other of the store's roles.
 async fn pool(
     url: &str,
     roots: Option<&Path>,

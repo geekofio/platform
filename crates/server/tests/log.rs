@@ -56,7 +56,16 @@ fn a_reader_that_stops_holds_up_nothing_and_loses_what_has_no_room() {
         std::iter::from_fn(|| read.recv_timeout(Duration::from_secs(1)).ok()).collect();
     let lines: Vec<&str> = written.lines().collect();
     assert_eq!(lines[0], "geekofiod: line 0");
+    // What was written, and what is said to be lost, make up every line.
+    let (lost, kept): (Vec<&str>, Vec<&str>) = lines
+        .iter()
+        .partition(|line| line.ends_with("for want of room"));
     // One may be with the writer and three waiting.
-    assert!((3..=4).contains(&lines.len()), "{lines:?}");
+    assert!((3..=4).contains(&kept.len()), "{lines:?}");
+    let said = format!(
+        "geekofiod: {} lines were dropped for want of room",
+        100 - kept.len()
+    );
+    assert_eq!(lost, [said]);
     assert_eq!(WAITING_LINES, 1024);
 }
