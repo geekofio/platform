@@ -125,11 +125,7 @@ pub(crate) fn stopped() -> Failure {
 /// says why.
 pub(crate) async fn not_a_test_store(pool: &sqlx::PgPool) -> Result<(), Failure> {
     if geekofio_store::instance::is_test(pool).await? {
-        return Err(Failure::Refused(
-            "nothing was written: this store is a test instance's, which records no end of \
-             a pilot"
-                .to_owned(),
-        ));
+        return Err(failed_end(EndError::TestInstance));
     }
     Ok(())
 }

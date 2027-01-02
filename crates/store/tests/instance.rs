@@ -13,7 +13,7 @@ use common::audit::append;
 use common::{DAY, check_in, code, migrate, run, session};
 use geekofio_store::action::{self, Caller, Key};
 use geekofio_store::charter::{self, Release};
-use geekofio_store::pilot::{self, Confirmations};
+use geekofio_store::pilot::{self, Confirmations, EndError};
 use geekofio_store::{StoreError, instance, stop, text};
 use sqlx::PgPool;
 
@@ -287,7 +287,8 @@ async fn a_test_instances_store_takes_no_end_of_the_pilot_from_the_steward(pool:
     instance::mark(&pool).await.unwrap();
     let (_, steward) = roles(&pool).await;
     refused(&steward, END, CHECK_VIOLATION, Some(NOT_ON_A_TEST_STORE)).await;
-    assert!(pilot::end(&steward, ALL).await.is_err());
+    let ended = pilot::end(&steward, ALL).await;
+    assert!(matches!(ended, Err(EndError::TestInstance)), "{ended:?}");
     // A session that skips ordinary triggers does not skip this one.
     let replica =
         format!("set session_replication_role = replica; set role geekofio_steward; {END}");
