@@ -334,10 +334,18 @@ async fn the_gateways_role_is_not_let_run_it(pool: PgPool) {
     nothing_recorded(&pool).await;
 }
 
+// A gateway refuses everything until a release is in force, on a test instance too.
 #[sqlx::test(migrations = false)]
-async fn a_test_instances_store_records_no_release(pool: PgPool) {
+async fn a_test_instances_store_records_a_release(pool: PgPool) {
     migrate(&pool).await;
     geekofio_store::instance::mark(&pool).await.unwrap();
     let checkout = Checkout::carried();
-    refuses(&pool, &adopt(VERSION, checkout.dir()), "a test instance's").await;
+
+    done(&pool, &adopt(VERSION, checkout.dir())).await;
+
+    let recorded = charter::in_force(&pool).await.unwrap();
+    assert!(
+        matches!(&recorded, InForce::Recorded { version, .. } if version == VERSION),
+        "{recorded:?}"
+    );
 }

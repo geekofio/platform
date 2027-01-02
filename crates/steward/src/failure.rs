@@ -121,12 +121,13 @@ pub(crate) fn stopped() -> Failure {
     )
 }
 
-/// A test instance's store takes no record that stands for something real.
+/// A test instance's store records no end of a pilot. The database refuses one too, and this
+/// says why.
 pub(crate) async fn not_a_test_store(pool: &sqlx::PgPool) -> Result<(), Failure> {
     if geekofio_store::instance::is_test(pool).await? {
         return Err(Failure::Refused(
-            "nothing was written: this store is a test instance's, whose records stand for \
-             nothing real"
+            "nothing was written: this store is a test instance's, which records no end of \
+             a pilot"
                 .to_owned(),
         ));
     }
