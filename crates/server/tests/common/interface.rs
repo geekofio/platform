@@ -7,17 +7,9 @@ const PINNED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../charter/interface/openapi.yaml"
 );
-/// The charter's release 0.12.1, for as long as the pinned charter carries no interface.
-const COPY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/interface/openapi.yaml");
 
 pub fn text() -> String {
-    match (fs::read_to_string(PINNED), fs::read_to_string(COPY)) {
-        (Ok(_), Ok(_)) => {
-            panic!("the pinned charter carries the interface: delete tests/interface")
-        }
-        (Ok(text), Err(_)) | (Err(_), Ok(text)) => text,
-        (Err(error), Err(_)) => panic!("no interface to read: {error}"),
-    }
+    fs::read_to_string(PINNED).unwrap()
 }
 
 #[derive(Debug)]
