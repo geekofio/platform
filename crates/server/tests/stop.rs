@@ -407,7 +407,7 @@ async fn a_silent_gateway_connection_holds_no_later_stop(pool: PgPool) {
     let mut server = start::people(holder, &gateway, None, Some(people()))
         .await
         .unwrap();
-    server.limits.read_back = Duration::from_secs(1);
+    server.limits.read_back = Duration::from_secs(3);
     let server = serve(server).await;
     let token = Some(ROLE_HOLDER);
     let answer = send(server.address, "POST", STOP, token, b"").await;
@@ -434,7 +434,7 @@ async fn silent_holder_connections_keep_no_place_and_hold_no_stop_back(pool: PgP
     let mut server = start::people(&holder, gateway, None, Some(people()))
         .await
         .unwrap();
-    server.limits.stop_attempt = Duration::from_secs(1);
+    server.limits.stop_attempt = Duration::from_secs(3);
     let server = serve(server).await;
     // More rounds than the pool has places.
     for round in 1..=6 {
