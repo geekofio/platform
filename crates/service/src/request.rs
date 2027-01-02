@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use crate::call::check_actor;
 use crate::charter::Policies;
 use crate::error::{ledger as ledger_refusal, registry, registry_refused};
-use crate::{BUSY_PAUSES, Call, kind as kinds};
+use crate::{BUSY_PAUSES, Call, flag, kind as kinds};
 
 /// Whether a proposed subordinate is registered now or was by the call that is claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +40,36 @@ pub(crate) struct Draft {
 pub(crate) struct Asked {
     pub(crate) context: Context,
     pub(crate) entities: Vec<Entity>,
-    /// Whether the call is about a subordinate of a kind nobody has approved.
-    pub(crate) unapproved_kind: bool,
+}
+
+impl Asked {
+    /// A call judged by an action that takes no facts.
+    fn without_facts(entities: Vec<Entity>) -> Result<Self, Box<DenyReason>> {
+        Ok(Self {
+            context: Context::empty(),
+            entities,
+        })
+    }
+}
+
+fn flag_of(name: &str, value: bool) -> (String, RestrictedExpression) {
+    (name.to_owned(), RestrictedExpression::new_bool(value))
+}
+
+/// The agent a forbidden action names, which the registry is not asked to hold. One in the
+/// acting agent's chain is there already.
+fn add_unregistered(entities: &mut Vec<Entity>, agent: &EntityUid) -> Result<(), Box<DenyReason>> {
+    if entities.iter().any(|entity| entity.uid() == *agent) {
+        return Ok(());
+    }
+    let flag = flag_of("orchestrator", false);
+    let entity =
+        Entity::new(agent.clone(), [flag].into(), Default::default()).map_err(|error| {
+            let message = error.to_string();
+            DenyReason::InvalidEntities { message }
+        })?;
+    entities.push(entity);
+    Ok(())
 }
 
 pub(crate) struct Records<'a> {
@@ -88,8 +116,10 @@ impl Records<'_> {
         let resource = call.resource()?;
         let mut entities = chain.entities().map_err(registry)?;
         kinds::permits(&chain, call.action())?;
+        // What the policies are told, besides what is copied into the record as it stands.
         let mut context = Vec::new();
-        let mut unapproved_kind = false;
+        // Facts the record gets apart from `context`.
+        let mut facts = Vec::new();
         // Each subordinate arm sets it, and refuses when the target is not the actor's child.
         let mut parentage = None;
         match call {
@@ -100,7 +130,7 @@ impl Records<'_> {
                 ..
             } => {
                 positive(*budget_micros)?;
-                if stage == Stage::Call {
+                if stage == Stage::Call && !draft.wider_kind {
                     // A registered name is spent for good, so nothing is written for a
                     // call that the lease or the ledger already refuses.
                     let lease = lease::read(self.pool).await;
@@ -108,8 +138,14 @@ impl Records<'_> {
                         return Err(lapsed(&lease).into());
                     }
                 }
-                // Before anything is written, so that a refused kind takes no name.
-                kinds::within_parent(Some(kind), &chain, actor, draft)?;
+                // Before anything is written, so that a wider kind takes no name and reads
+                // no budget. The action it becomes takes no facts.
+                let within = kinds::within_parent(Some(kind), &chain, draft);
+                if !within {
+                    add_unregistered(&mut entities, &resource)?;
+                    return Asked::without_facts(entities);
+                }
+                facts.push(("kindWithinParentKind", within));
                 let (held, flags) = self.budget(actor, *budget_micros, *budget_micros).await?;
                 draft.allowance_after = Some(*budget_micros);
                 context = flags;
@@ -133,7 +169,8 @@ impl Records<'_> {
                     return Err(registry_refused(&other));
                 }
                 entities.extend(proposal.entities().map_err(registry)?);
-                unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
+                let approved = kinds::approved(self.pool, kind, stage, draft).await?;
+                facts.push(("kindApproved", approved));
             }
             Call::FundSubordinate { amount_micros, .. } => {
                 positive(*amount_micros)?;
@@ -144,8 +181,13 @@ impl Records<'_> {
                 };
                 entities.extend(child.entities().map_err(registry)?);
                 let kind = child.agents().last().map(|agent| &agent.kind);
-                let kind = kinds::within_parent(kind, &chain, actor, draft)?;
-                unapproved_kind = kinds::unapproved(self.pool, kind, stage, draft).await?;
+                let within = kinds::within_parent(kind, &chain, draft);
+                let Some(kind) = kind.filter(|_| within) else {
+                    return Asked::without_facts(entities);
+                };
+                facts.push(("kindWithinParentKind", within));
+                let approved = kinds::approved(self.pool, kind, stage, draft).await?;
+                facts.push(("kindApproved", approved));
                 let after = self.allowance_after(&resource, *amount_micros).await?;
                 context = self.budget(actor, *amount_micros, after).await?.1;
                 draft.allowance_after = Some(after);
@@ -156,8 +198,14 @@ impl Records<'_> {
                 entities.extend(child.entities().map_err(registry)?);
             }
             Call::ProposeAmendment { .. } => {
-                context = call.parameters();
+                // One to the core is judged as the action that takes no layer.
+                if flag::action(call, false) == call.action() {
+                    context = call.parameters();
+                }
                 entities.push(Entity::new_no_attrs(resource, Default::default()));
+            }
+            Call::CreateWiderSubordinate { .. } | Call::FundWiderSubordinate { .. } => {
+                add_unregistered(&mut entities, &resource)?;
             }
             _ => entities.push(Entity::new_no_attrs(resource, Default::default())),
         }
@@ -172,12 +220,15 @@ impl Records<'_> {
                 (ALLOWANCE_AFTER_MICROS.to_owned(), after)
             }));
         }
-        // For the log and the steward. The schema gives the engine no such key.
-        draft.record.extend(parentage);
+        if let Some(parentage) = parentage {
+            draft.record.push(parentage.clone());
+            context.push(parentage);
+        }
+        // Added to what is sent only here, as the record has them already.
+        context.extend(facts.into_iter().map(|(name, value)| flag_of(name, value)));
         Ok(Asked {
             context: to_context(context)?,
             entities,
-            unapproved_kind,
         })
     }
 
@@ -226,10 +277,7 @@ impl Records<'_> {
     ) -> Result<(String, RestrictedExpression), Box<DenyReason>> {
         let line = agents::lineage(self.pool, target).await.map_err(registry)?;
         let is_child = line.iter().rev().nth(1) == Some(actor);
-        let flag = (
-            "actorIsParent".to_owned(),
-            RestrictedExpression::new_bool(is_child),
-        );
+        let flag = flag_of("actorIsParent", is_child);
         if is_child {
             return Ok(flag);
         }
@@ -279,10 +327,9 @@ impl Records<'_> {
         let held = ledger::balance(self.pool, Account::Agent(&account))
             .await
             .map_err(|error| ledger_refusal(&error))?;
-        let flag = |name: &str, value| (name.to_owned(), RestrictedExpression::new_bool(value));
         let flags = vec![
-            flag("withinParentBudget", micros <= held),
-            flag(
+            flag_of("withinParentBudget", micros <= held),
+            flag_of(
                 "aboveApprovalBudget",
                 after > self.approval_threshold_micros,
             ),

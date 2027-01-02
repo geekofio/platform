@@ -350,12 +350,15 @@ async fn budgets(world: &World) -> (Vec<String>, Vec<String>, String) {
     (allowances, accounts, rolled)
 }
 
-/// `call` is flagged both ways, and reaches neither the budgets nor the approval line.
-async fn assert_flagged_untouched(world: &World, call: Call) {
+/// `call` is flagged as `action` on every path, for the kind, and reaches neither the budgets
+/// nor the approval line.
+async fn assert_flagged_untouched(world: &World, call: Call, action: &str) {
     let before = budgets(world).await;
     let assert_unjudged = async || {
         let row = world.last().await;
         assert_eq!(row.reason.as_deref(), Some("forbidden_action"));
+        assert_eq!(row.action, format!("Geekofio::Action::\"{action}\""));
+        assert!(has(&row, "kindWithinParentKind", false), "{}", row.context);
         for fact in ["aboveApprovalBudget", "allowanceAfterMicros"] {
             assert!(!row.context.contains(fact), "{}", row.context);
         }
@@ -366,8 +369,11 @@ async fn assert_flagged_untouched(world: &World, call: Call) {
     let outcome = world.gateway.call(&uid("top"), call.clone()).await;
     denied(outcome.unwrap());
     assert_unjudged().await;
-    let acted = act(world, "top", "k", call).await;
+    let acted = act(world, "top", "k", call.clone()).await;
     assert_eq!(refusal(acted), ReasonCode::ForbiddenAction);
+    assert_unjudged().await;
+    let claimed = world.gateway.claim(&uid("top"), call, RequestId(1)).await;
+    denied(claimed.unwrap());
     assert_unjudged().await;
 }
 
@@ -376,7 +382,7 @@ async fn a_wider_fund_is_flagged_without_the_month_or_an_allowance(pool: PgPool)
     let world = World::new(pool).await;
     wider_family(&world).await;
 
-    assert_flagged_untouched(&world, fund("child", 1)).await;
+    assert_flagged_untouched(&world, fund("child", 1), "fundWiderSubordinate").await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -386,5 +392,5 @@ async fn a_wider_create_is_flagged_without_the_month_or_an_allowance(pool: PgPoo
 
     let call = create_of("new", kind("wider", &["writeTask"]));
 
-    assert_flagged_untouched(&world, call).await;
+    assert_flagged_untouched(&world, call, "createWiderSubordinate").await;
 }

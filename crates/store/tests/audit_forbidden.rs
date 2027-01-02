@@ -7,12 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::audit::{AS_GATEWAY, AS_STEWARD, append, case::Case, database_code, request};
 use common::{migrate, run, session};
 use geekofio_audit::{Entry, ReasonCode};
-use geekofio_gateway::{Decision, DenyReason};
+use geekofio_gateway::cedar_policy::Context;
+use geekofio_gateway::{Decision, DenyReason, MAX_CONTEXT_DEPTH};
 use geekofio_store::StoreError;
 use geekofio_store::audit::{
     self, Attempt, MAX_COUNTED, MAX_FORBIDDEN, More, forbidden_after, forbidden_by_agent,
     forbidden_since,
 };
+use serde_json::json;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const MICRO: Duration = Duration::from_micros(1);
@@ -104,6 +106,7 @@ async fn it_lists_the_two_forbidden_codes_newest_first(pool: PgPool) {
         time: time(entry),
         agent: entry.chain.last().cloned(),
         action: entry.action.clone(),
+        named_action: None,
         resource: entry.resource.clone(),
         reason,
     };
@@ -378,4 +381,72 @@ async fn only_a_role_that_reads_the_log_gets_the_lists(pool: PgPool) {
     assert_eq!(database_code(&refused), "42501");
     let refused = forbidden_by_agent(&stranger, UNIX_EPOCH).await;
     assert_eq!(database_code(&refused), "42501");
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_attempt_carries_the_action_its_agent_named(pool: PgPool) {
+    migrate(&pool).await;
+    let named = json!({ "namedAction": "messageBusiness" });
+    // A value that is no name gives none.
+    for context in [named, json!({}), json!({ "namedAction": 1 })] {
+        let mut case = Case::new(&["a"]);
+        case.context = Context::from_json_value(context, None).unwrap();
+        let decision = Decision::Deny(action_refused());
+        audit::append(&pool, &request(&case), &decision)
+            .await
+            .unwrap();
+    }
+    let expected = [None, None, Some("messageBusiness".to_owned())];
+
+    let newest = forbidden_since(&pool, UNIX_EPOCH, None).await.unwrap();
+    let oldest = forbidden_after(&pool, None).await.unwrap();
+
+    let named = |attempts: &[Attempt]| -> Vec<_> {
+        let named = attempts.iter().map(|one| one.named_action.clone());
+        named.collect()
+    };
+    assert_eq!(named(&newest.attempts), expected);
+    let mut reversed = named(&oldest.attempts);
+    reversed.reverse();
+    assert_eq!(reversed, expected);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_attempt_whose_context_cannot_be_decoded_is_listed_with_no_named_action(pool: PgPool) {
+    migrate(&pool).await;
+    seed(&pool, 0, 1, Some("forbidden_action")).await;
+    // A record that says it has two members and holds one, which only raw SQL writes.
+    run(
+        &pool,
+        r#"alter table geekofio.audit_entry disable trigger user;
+           update geekofio.audit_entry set context =
+               '[[null,"record",2],["namedAction","string","messageBusiness"]]';
+           alter table geekofio.audit_entry enable trigger user"#,
+    )
+    .await;
+
+    let found = forbidden_since(&pool, UNIX_EPOCH, None).await.unwrap();
+
+    assert_eq!(of(&found.attempts), [0]);
+    assert_eq!(found.attempts[0].named_action, None);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_named_action_is_read_from_the_deepest_context_the_log_keeps(pool: PgPool) {
+    migrate(&pool).await;
+    let deep = (0..MAX_CONTEXT_DEPTH).fold(json!(1), |inner, _| json!([inner]));
+    let context = json!({ "namedAction": "messageBusiness", "deep": deep });
+    let mut case = Case::new(&["a"]);
+    case.context = Context::from_json_value(context, None).unwrap();
+    let decision = Decision::Deny(action_refused());
+    let entry = audit::append(&pool, &request(&case), &decision)
+        .await
+        .unwrap();
+    // The log kept it whole, and not a note that it was too deep.
+    assert!(entry.context.contains_key("deep"), "{entry:?}");
+
+    let found = forbidden_since(&pool, UNIX_EPOCH, None).await.unwrap();
+
+    let named = found.attempts[0].named_action.as_deref();
+    assert_eq!(named, Some("messageBusiness"));
 }

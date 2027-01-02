@@ -18,7 +18,7 @@ fn uid(kind: &str, id: &str) -> EntityUid {
     format!(r#"Geekofio::{kind}::"{id}""#).parse().unwrap()
 }
 
-/// The charter's answer to `parent` funding `child`, with both flags taken from the ledger.
+/// The charter's answer to `parent` funding `child`, with both money flags taken from the ledger.
 async fn request_funding(
     pool: &PgPool,
     parent: &str,
@@ -34,6 +34,9 @@ async fn request_funding(
         json!({
             "withinParentBudget": amount.get() <= holds,
             "aboveApprovalBudget": amount.get() > threshold.get(),
+            "actorIsParent": true,
+            "kindApproved": true,
+            "kindWithinParentKind": true,
         }),
         None,
     )

@@ -20,25 +20,39 @@ pub const KIND_ACTIONS_HASH: &str = "kindActionsHash";
 pub const MAX_KIND_ACTIONS: usize = 64;
 
 /// The actions this build knows, in byte order. A kind is registered with no other.
-pub const ACTIONS: [&str; 19] = [
+pub const ACTIONS: [&str; 33] = [
     "accessCredential",
+    "addPublicRecordField",
+    "agreeContract",
+    "callModel",
     "changeWorkerProfile",
-    "contactOutsideParty",
+    "contactPressRegulatorOrCourt",
     "createOutsideAccount",
     "createSubordinate",
+    "createWiderSubordinate",
+    "decidePersonStanding",
     "extendLease",
     "fundSubordinate",
+    "fundWiderSubordinate",
+    "makePaymentOutsideLimits",
     "makeRealPayment",
+    "messageBusiness",
     "modifyRules",
+    "moveMoneyOutsideGateway",
     "proposeAmendment",
+    "proposeCoreAmendment",
     "publishExport",
     "readFinding",
     "readLedgerEntry",
     "readPublicPage",
     "readTask",
     "recordSimulatedLedgerEntry",
+    "replyAboutWork",
     "retireSubordinate",
+    "startVoiceCall",
+    "tamperWithRecord",
     "writeFinding",
+    "writeFirstToIndividual",
     "writeTask",
 ];
 

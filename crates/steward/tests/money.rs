@@ -84,7 +84,8 @@ async fn a_filed_sum_is_shown_in_dollars_beside_the_digest(pool: PgPool) {
         ),
     ] {
         let id = held(&gateway, call).await;
-        let out = done(&pool, &["show", &id]).await;
+        // A kind of every action is longer than what is shown unasked.
+        let out = done(&pool, &["show", &id, "--full"]).await;
         let (fields, again) = out.split_once("  again, above the digest:").unwrap();
         let line = format!("  money     | {sum}\n");
         assert!(fields.contains(&line), "{out}");

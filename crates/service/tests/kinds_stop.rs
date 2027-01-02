@@ -6,8 +6,8 @@ use common::act::*;
 use common::kinds::*;
 use common::*;
 use geekofio_audit::ReasonCode;
-use geekofio_gateway::DenyReason;
-use geekofio_service::{Acted, ApprovalRefusal, Call, Kind};
+use geekofio_gateway::{DenyReason, PolicyFiles};
+use geekofio_service::{Acted, ApprovalRefusal, Call, Config, Gateway, Kind};
 use geekofio_store::{agents, approval, kinds, lease, stop};
 use sqlx::PgPool;
 
@@ -131,4 +131,37 @@ async fn nothing_is_created_under_a_retired_kind(pool: PgPool) {
     approval::decide(&world.steward, waiting, false, &digest)
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_filed_word_that_a_kind_was_approved_is_not_told_to_the_policies(pool: PgPool) {
+    let world = World::new(pool).await;
+    let first = held(world.call("lead", create_of("one", reader())).await);
+    // Approved, and no agent is made of it.
+    world.answer(first, true).await;
+    let big = || Call::CreateSubordinate {
+        agent: "big".to_owned(),
+        expires_at: soon(),
+        budget_micros: THRESHOLD + 1,
+        kind: reader(),
+    };
+    // Held for its budget, and filed saying that the kind is approved.
+    let filed = held(world.call("lead", big()).await);
+    halt(&world).await;
+    // With the line moved past the budget, only the kind can hold the call for a person.
+    let raised = Config {
+        approval_threshold_micros: THRESHOLD * 2,
+        ..config()
+    };
+    let gateway = Gateway::new(PolicyFiles::CARRIED, world.books.clone(), raised).unwrap();
+
+    let outcome = gateway.claim(&uid("lead"), big(), filed).await.unwrap();
+
+    unclaimed(outcome);
+    let log = world.log().await;
+    let [.., verdict, _] = log.as_slice() else {
+        panic!("{log:?}");
+    };
+    assert_eq!(verdict.outcome, "needs_approval", "{verdict:?}");
+    assert!(has(verdict, "kindApproved", true), "{}", verdict.context);
 }

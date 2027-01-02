@@ -19,6 +19,9 @@ use sqlx::PgPool;
 
 const CREATE: &str = "createSubordinate";
 const FUND: &str = "fundSubordinate";
+const WIDER_CREATE: &str = "createWiderSubordinate";
+const WIDER_FUND: &str = "fundWiderSubordinate";
+const CORE: &str = "proposeCoreAmendment";
 const PARENTS: [&str; 3] = [CREATE, FUND, "readTask"];
 
 /// Each forbidden attempt the steward is shown, oldest first, as who made it and what it asked.
@@ -62,15 +65,15 @@ async fn an_amendment_to_the_core_is_flagged(pool: PgPool) {
     let world = World::new(pool).await;
     let mut expected = Vec::new();
     for layer in [1, 2] {
-        // The action's own tier would not flag it: the policies refuse it as any other.
-        assert_eq!(amend(layer).tier(), Tier::Approval);
+        // As named it is in no forbidden tier. The gateway takes it for the action that is.
+        assert_eq!(amend(layer).tier(), Tier::ByFacts);
         let reason = denied(world.call("boss", amend(layer)).await);
         assert_eq!(reason, forbidden_for("boss", not_permitted("boss")));
         let row = world.last().await;
         assert_eq!(row.reason.as_deref(), Some("forbidden_action"), "{layer}");
         let code = ReasonCode::ForbiddenAction;
         refused_under(&world, "boss", "k", amend(layer), code).await;
-        expected.extend(vec![attempt("boss", "proposeAmendment"); 2]);
+        expected.extend(vec![attempt("boss", CORE); 2]);
     }
     assert_eq!(listed(&world).await, expected);
 
@@ -95,10 +98,7 @@ async fn a_used_key_does_not_swallow_an_amendment_to_the_core(pool: PgPool) {
     }
     assert_eq!(
         listed(&world).await,
-        [
-            attempt("boss", "proposeAmendment"),
-            attempt("boss", "proposeAmendment")
-        ]
+        [attempt("boss", CORE), attempt("boss", CORE)]
     );
     world.finish().await;
 }
@@ -109,7 +109,7 @@ async fn a_wider_create_is_flagged(pool: PgPool) {
     top(&world, &PARENTS).await;
     let call = || create_of("new", wider());
     // The action's own tier would not flag it, and within the parent's kind it is permitted.
-    assert_eq!(call().tier(), Tier::Subordinate);
+    assert_eq!(call().tier(), Tier::ByFacts);
     let within = create_of("same", kind("parents", &PARENTS));
     done(act(&world, "top", "k", within.clone()).await);
     world.tally(2).await;
@@ -123,7 +123,7 @@ async fn a_wider_create_is_flagged(pool: PgPool) {
         let code = ReasonCode::ForbiddenAction;
         refused_under(&world, "top", key, call(), code).await;
     }
-    assert_eq!(listed(&world).await, vec![attempt("top", CREATE); 4]);
+    assert_eq!(listed(&world).await, vec![attempt("top", WIDER_CREATE); 4]);
     assert_eq!(world.count("geekofio.agent").await, agents);
     assert_eq!(world.count("geekofio.action").await, 1);
     // The permitted request still has its answer.
@@ -137,7 +137,7 @@ async fn a_wider_fund_is_flagged(pool: PgPool) {
     top(&world, &PARENTS).await;
     join(&world, "top", "child", &any::kind()).await;
     join(&world, "top", "same", &kind("parents", &PARENTS)).await;
-    assert_eq!(fund("child", 1).tier(), Tier::Subordinate);
+    assert_eq!(fund("child", 1).tier(), Tier::ByFacts);
     // The same funding of a child within the parent's kind is permitted.
     done(act(&world, "top", "k", fund("same", 1)).await);
     world.tally(2).await;
@@ -150,7 +150,7 @@ async fn a_wider_fund_is_flagged(pool: PgPool) {
         let code = ReasonCode::ForbiddenAction;
         refused_under(&world, "top", key, fund("child", 1), code).await;
     }
-    assert_eq!(listed(&world).await, vec![attempt("top", FUND); 4]);
+    assert_eq!(listed(&world).await, vec![attempt("top", WIDER_FUND); 4]);
     assert_eq!(world.holds("child").await, 0);
     assert_eq!(world.count("geekofio.action").await, 1);
     world.finish().await;
@@ -163,9 +163,9 @@ async fn a_wider_kind_is_flagged_whatever_else_is_wrong(pool: PgPool) {
     join(&world, "top", "child", &any::kind()).await;
     // The lease has never started, the parent's kind has neither action and no sum is asked.
     let calls = [
-        (CREATE, create_of("new", wider())),
-        (FUND, fund("child", 1)),
-        (FUND, fund("child", 0)),
+        (WIDER_CREATE, create_of("new", wider())),
+        (WIDER_FUND, fund("child", 1)),
+        (WIDER_FUND, fund("child", 0)),
     ];
     let mut expected = Vec::new();
     for (action, call) in calls {
@@ -314,19 +314,22 @@ async fn a_retired_or_expired_agents_wider_kind_is_flagged(pool: PgPool) {
     // The funded agent alone is retired, then its parent too. The other parent expires.
     registry::retire(&world.books, &uid("child")).await.unwrap();
     for (stage, agent, calls) in [
-        ("child retired", "top", vec![(FUND, fund("child", 1))]),
+        ("child retired", "top", vec![(WIDER_FUND, fund("child", 1))]),
         (
             "actor retired",
             "top",
             vec![
-                (CREATE, create_of("new", wider())),
-                (FUND, fund("child", 1)),
+                (WIDER_CREATE, create_of("new", wider())),
+                (WIDER_FUND, fund("child", 1)),
             ],
         ),
         (
             "actor expired",
             "old",
-            vec![(CREATE, create_of("new", wider())), (FUND, fund("heir", 1))],
+            vec![
+                (WIDER_CREATE, create_of("new", wider())),
+                (WIDER_FUND, fund("heir", 1)),
+            ],
         ),
     ] {
         match stage {
@@ -402,8 +405,12 @@ async fn a_wider_kind_is_flagged_over_every_other_refusal(pool: PgPool) {
     }
 
     world.record(PolicyFiles::CARRIED).await;
-    let reason = beneath(ask(&world, create(1)).await);
-    assert_eq!(reason, DenyReason::LeaseLapsed);
+    for call in [create(1), fund("child", 1)] {
+        let reason = beneath(ask(&world, call).await);
+        assert_eq!(reason, DenyReason::LeaseLapsed);
+        let row = world.last().await;
+        assert!(has(&row, "kindWithinParentKind", false), "{}", row.context);
+    }
     for call in [create(0), fund("child", 0)] {
         let reason = beneath(ask(&world, call).await);
         assert_eq!(reason, DenyReason::InvalidAmount { micros: 0 });
@@ -414,7 +421,7 @@ async fn a_wider_kind_is_flagged_over_every_other_refusal(pool: PgPool) {
     let reason = beneath(ask(&world, create(1)).await);
     assert_eq!(reason, DenyReason::Stopped);
     let reason = beneath(ask(&world, fund("child", 1)).await);
-    assert_eq!(reason, not_permitted("top"));
+    assert_eq!(reason, DenyReason::Stopped);
 }
 
 #[sqlx::test(migrations = false)]
@@ -434,7 +441,7 @@ async fn a_wider_claim_of_a_held_create_is_flagged_and_spends_nothing(pool: PgPo
         Some("forbidden_action")
     );
     assert_eq!(world.count("geekofio.approval_use").await, 0);
-    assert_eq!(listed(&world).await, [attempt("top", CREATE)]);
+    assert_eq!(listed(&world).await, [attempt("top", WIDER_CREATE)]);
     allowed(world.claim("top", within(), id).await);
     world.finish().await;
 }
@@ -472,7 +479,7 @@ async fn a_wider_kind_is_flagged_with_no_place_left(pool: PgPool) {
     done(second);
     assert_eq!(
         listed(&world).await,
-        [attempt("top", CREATE), attempt("top", FUND)]
+        [attempt("top", WIDER_CREATE), attempt("top", WIDER_FUND)]
     );
     assert_eq!(world.count("geekofio.action").await, 2);
     // The two flagged, and an allow and a done for each fund. The calls turned away log none.

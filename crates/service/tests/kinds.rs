@@ -398,3 +398,52 @@ async fn approvals_that_cannot_be_read_permit_no_subordinate(pool: PgPool) {
         "{reason:?}"
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_stored_kind_gets_nothing_by_an_action_this_build_lacks(pool: PgPool) {
+    let world = World::new(pool).await;
+    world
+        .sql(
+            "insert into geekofio.agent_kind (name) values ('old');
+             insert into geekofio.agent_kind_action (kind_id, action)
+             select id, a from geekofio.agent_kind,
+                    unnest(array['contactOutsideParty', 'createSubordinate', 'readTask'])
+                        as l (a)
+              where name = 'old';
+             insert into geekofio.agent (uid, expires_at, kind_id)
+             select 'Geekofio::Agent::\"elder\"', now() + interval '1 day', id
+               from geekofio.agent_kind where name = 'old';
+             insert into geekofio.agent_kind_approval (kind_id)
+             select id from geekofio.agent_kind where name = 'old'",
+        )
+        .await;
+    let micros = geekofio_store::ledger::Micros::new(10).unwrap();
+    geekofio_store::ledger::fund(&world.owner, &text("elder"), micros, "", None)
+        .await
+        .unwrap();
+    let party = || "x".to_owned();
+
+    allowed(world.call("elder", read_task()).await);
+    for call in [
+        Call::WriteFirstToIndividual { party: party() },
+        Call::ContactPressRegulatorOrCourt { party: party() },
+        Call::StartVoiceCall { party: party() },
+        Call::MessageBusiness { party: party() },
+        Call::ReplyAboutWork { party: party() },
+    ] {
+        let reason = denied(world.call("elder", call).await);
+        assert_eq!(reason, forbidden_for("elder", not_permitted("elder")));
+    }
+
+    let before = kinds_and_agents(&world).await;
+    let asked = kind("asked", &["contactOutsideParty", "readTask"]);
+    let reason = denied(world.call("elder", create_of("new", asked)).await);
+
+    assert!(
+        matches!(&reason, DenyReason::RegistryRefused { message }
+            if message.contains("contactOutsideParty")),
+        "{reason:?}"
+    );
+    assert_eq!(kinds_and_agents(&world).await, before);
+    world.finish().await;
+}

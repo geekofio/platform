@@ -7,11 +7,16 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use geekofio_audit::ReasonCode;
+use geekofio_audit::{ContextValue, ReasonCode};
+use geekofio_gateway::MAX_CONTEXT_DEPTH;
 use sqlx::PgPool;
 
 use crate::time::from_micros;
-use crate::{StoreError, durable};
+use crate::{StoreError, context, durable};
+
+/// The context attribute of an entry logged under another action than the one the agent named,
+/// which holds the named one. The service writes it and the steward is shown it.
+pub const NAMED_ACTION: &str = "namedAction";
 
 /// The most attempts one page holds, and the most agents one summary names.
 pub const MAX_FORBIDDEN: usize = 50;
@@ -33,7 +38,8 @@ macro_rules! forbidden {
 
 macro_rules! columns {
     () => {
-        "sequence, time_micros, chain, action, resource, reason"
+        "sequence, time_micros, chain, action, resource, reason,
+         context::pg_catalog.text as context"
     };
 }
 
@@ -135,6 +141,8 @@ pub struct Attempt {
     /// The agent that asked, absent if its uid was too long to log.
     pub agent: Option<String>,
     pub action: String,
+    /// The action the agent named, where the entry is logged under another.
+    pub named_action: Option<String>,
     pub resource: String,
     /// [`ReasonCode::ForbiddenPermitted`] means the policies did not refuse it.
     pub reason: ReasonCode,
@@ -183,6 +191,7 @@ struct Found {
     action: String,
     resource: String,
     reason: String,
+    context: String,
     total: i64,
 }
 
@@ -308,8 +317,20 @@ impl Found {
             time: from_micros(self.time_micros).ok_or_else(|| bad("time_micros"))?,
             agent: self.chain.pop(),
             action: self.action,
+            named_action: named_action(&self.context),
             resource: self.resource,
             reason: self.reason.parse().map_err(|_| bad("reason"))?,
         })
+    }
+}
+
+/// A context that cannot be read gives none, so that the attempt is listed all the same. The
+/// log's verification is what finds a row that was altered.
+fn named_action(context: &str) -> Option<String> {
+    // The context record is one level more than what the engine takes.
+    let mut context = context::decode(context, MAX_CONTEXT_DEPTH + 1)?;
+    match context.remove(NAMED_ACTION) {
+        Some(ContextValue::String(action)) => Some(action),
+        _ => None,
     }
 }

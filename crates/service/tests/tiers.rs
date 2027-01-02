@@ -76,7 +76,7 @@ async fn every_forbidden_action_is_refused_and_logged(pool: PgPool) {
         }
     }
     assert_eq!(untouched(&world).await, before);
-    assert_eq!(world.entries().await, 18);
+    assert_eq!(world.entries().await, 42);
     world.finish().await;
 }
 

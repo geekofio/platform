@@ -74,7 +74,13 @@ async fn the_charter_judges_the_registrys_chains(pool: PgPool) {
         .await
         .unwrap();
     let expires = tomorrow() - Duration::from_secs(60);
-    let flags = json!({ "withinParentBudget": true, "aboveApprovalBudget": false });
+    let flags = json!({
+        "withinParentBudget": true,
+        "aboveApprovalBudget": false,
+        "actorIsParent": true,
+        "kindApproved": true,
+        "kindWithinParentKind": true,
+    });
 
     // A proposal is the resource of the request that asks whether it may exist.
     agents::propose_subordinate(gateway, &boss, &sub, expires)
@@ -109,7 +115,7 @@ async fn the_charter_judges_the_registrys_chains(pool: PgPool) {
             &sub,
             sub_chain.entities().unwrap(),
             None,
-            json!({}),
+            json!({ "actorIsParent": true }),
         )
     };
     assert_eq!(retire(&boss_chain), Decision::Allow);
