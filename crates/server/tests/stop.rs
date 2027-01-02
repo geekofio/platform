@@ -413,7 +413,7 @@ async fn a_silent_gateway_connection_holds_no_later_stop(pool: PgPool) {
     let answer = send(server.address, "POST", STOP, token, b"").await;
     assert_eq!(answer.status, 200, "{answer:?}");
 
-    proxy.silence();
+    proxy.cut();
     let answer = send(server.address, "POST", STOP, token, b"").await;
     assert_eq!(answer.said(), (503, "unavailable"));
     assert_eq!(

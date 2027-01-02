@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -15,6 +15,7 @@ pub struct Proxy {
     address: SocketAddr,
     silenced: watch::Sender<u32>,
     at_begin: Arc<AtomicUsize>,
+    cut: Arc<AtomicBool>,
     accepting: tokio::task::JoinHandle<()>,
 }
 
@@ -27,13 +28,20 @@ impl Proxy {
         let (silenced, receiver) = watch::channel(0);
         let at_begin = Arc::new(AtomicUsize::new(0));
         let left = Arc::clone(&at_begin);
+        let cut = Arc::new(AtomicBool::new(false));
+        let gone = Arc::clone(&cut);
         let accepting = tokio::spawn(async move {
             while let Ok((mut near, _)) = listener.accept().await {
                 let mut silenced = receiver.clone();
                 silenced.mark_unchanged();
                 let upstream = upstream.clone();
                 let left = Arc::clone(&left);
+                let gone = gone.load(Ordering::SeqCst);
                 tokio::spawn(async move {
+                    // Held open and never answered, for as long as the test runs.
+                    if gone {
+                        std::future::pending::<()>().await;
+                    }
                     let mut far = TcpStream::connect(upstream).await.unwrap();
                     let (mut from_client, mut to_client) = near.split();
                     let (mut from_server, mut to_server) = far.split();
@@ -61,6 +69,7 @@ impl Proxy {
             address,
             silenced,
             at_begin,
+            cut,
             accepting,
         }
     }
@@ -75,6 +84,13 @@ impl Proxy {
     /// Silences each of the next `connections` to begin a write's transaction, as it does.
     pub fn silence_at_begin(&self, connections: usize) {
         self.at_begin.store(connections, Ordering::SeqCst);
+    }
+
+    /// Silences every connection there is and every one made from now on. A pool opens a new
+    /// one whenever its own are busy, so only this leaves it none that answers.
+    pub fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+        self.silence();
     }
 
     /// Silences every connection there is. Those made afterwards are carried.
