@@ -44,11 +44,13 @@ struct Waiting {
     done: watch::Sender<Option<Written>>,
 }
 
-/// The body's `note`, cut to what is kept, or none for a body that cannot be used.
+/// The body's `note`, cut to what is kept, or none for a body that cannot be used. A blank
+/// one is none, so that it takes no other's place in a shared write.
 fn note_of(body: &[u8]) -> Option<String> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let note = body.get("note")?.as_str()?;
-    Some(note.chars().take(NOTE_CHARS).collect())
+    let note: String = note.chars().take(NOTE_CHARS).collect();
+    (!note.trim().is_empty()).then_some(note)
 }
 
 /// Takes the note from the body and joins the credential's queue. It runs as a task of its
@@ -87,6 +89,14 @@ fn join(server: &Arc<Server>, person: Person, note: Option<String>) -> Turn {
     turn
 }
 
+impl Queue {
+    pub(crate) fn callers_waiting(&self) -> usize {
+        let slot = locked(self);
+        let waiting = slot.waiting.as_ref();
+        waiting.map_or(0, |waiting| waiting.done.receiver_count())
+    }
+}
+
 fn locked(queue: &Queue) -> std::sync::MutexGuard<'_, Slot> {
     queue.slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -100,9 +110,17 @@ async fn write_each(server: Arc<Server>, person: Person) {
             slot.writing = next.is_some();
             next
         };
-        let Some(next) = next else { return };
-        let written = write(&server, next.note.as_deref()).await;
-        next.done.send_replace(Some(written));
+        let Some(Waiting { note, done }) = next else {
+            return;
+        };
+        // A task of its own, so that a write that panics does not leave `writing` set with
+        // nothing to write what waits.
+        let writer = Arc::clone(&server);
+        let write = tokio::spawn(async move { write(&writer, note.as_deref()).await });
+        let written = write.await;
+        done.send_replace(Some(
+            written.unwrap_or_else(|_| Err("the write of a stop failed".to_owned())),
+        ));
     }
 }
 

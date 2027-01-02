@@ -72,6 +72,13 @@ impl Server {
         }
     }
 
+    /// How many callers wait on a stop of `person`'s that is not being written yet. Tests
+    /// order their callers by it.
+    #[doc(hidden)]
+    pub fn callers_waiting(&self, person: Person) -> usize {
+        self.queue(person).callers_waiting()
+    }
+
     fn authenticate(&self, headers: &HeaderMap) -> Option<Person> {
         self.people.as_ref()?.authenticate(headers)
     }

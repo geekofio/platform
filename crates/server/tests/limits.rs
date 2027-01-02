@@ -270,6 +270,11 @@ async fn a_request_that_is_not_done_in_its_time_is_unavailable(pool: PgPool) {
     let answer = send(server.address, "GET", PUBLISHED, None, b"").await;
     about(begun.elapsed(), 1000);
     assert_eq!(answer.said(), (503, "unavailable"));
+    // Nothing of a stop, which this is not.
+    assert_eq!(
+        answer.body["detail"],
+        "the gateway could not read or record"
+    );
     held.rollback().await.unwrap();
     assert_eq!(
         server.logged(),
@@ -308,7 +313,10 @@ async fn a_connection_that_cannot_be_accepted_is_logged_and_tried_again_at_a_pac
     let mut server = store.agents().await;
     let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
     let logged = Arc::clone(&lines);
-    server.log = Arc::new(move |line| logged.lock().unwrap().push(line.to_owned()));
+    server.log = Arc::new(move |line| {
+        let line = (Instant::now(), line.to_owned());
+        logged.lock().unwrap().push(line);
+    });
 
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let connected = std::net::TcpStream::connect(other.local_addr().unwrap()).unwrap();
@@ -318,12 +326,18 @@ async fn a_connection_that_cannot_be_accepted_is_logged_and_tried_again_at_a_pac
     let broken = tokio::net::TcpListener::from_std(broken).unwrap();
 
     let task = tokio::spawn(listen::serve(Arc::new(server), broken, None));
-    tokio::time::sleep(Duration::from_millis(550)).await;
+    until("tried three times", async || {
+        lines.lock().unwrap().len() >= 3
+    })
+    .await;
     task.abort();
 
     let lines = lines.lock().unwrap().clone();
-    assert!((2..=7).contains(&lines.len()), "{} lines", lines.len());
-    for line in lines {
+    // Two waits of a tenth of a second lie between the first and the third. Only this side is
+    // bounded, which a loaded machine cannot break.
+    let apart = lines[2].0 - lines[0].0;
+    assert!(apart >= Duration::from_millis(190), "{apart:?}");
+    for (_, line) in lines {
         assert!(
             line.starts_with("a connection was not accepted: "),
             "{line}"

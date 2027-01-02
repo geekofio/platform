@@ -2,8 +2,10 @@
 //! nothing more is carried.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tokio::io::copy_bidirectional;
+use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -12,6 +14,7 @@ use super::Login;
 pub struct Proxy {
     address: SocketAddr,
     silenced: watch::Sender<u32>,
+    at_begin: Arc<AtomicUsize>,
     accepting: tokio::task::JoinHandle<()>,
 }
 
@@ -22,15 +25,33 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (silenced, receiver) = watch::channel(0);
+        let at_begin = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&at_begin);
         let accepting = tokio::spawn(async move {
             while let Ok((mut near, _)) = listener.accept().await {
                 let mut silenced = receiver.clone();
                 silenced.mark_unchanged();
                 let upstream = upstream.clone();
+                let left = Arc::clone(&left);
                 tokio::spawn(async move {
                     let mut far = TcpStream::connect(upstream).await.unwrap();
+                    let (mut from_client, mut to_client) = near.split();
+                    let (mut from_server, mut to_server) = far.split();
+                    let sent = async {
+                        let mut bytes = [0; 8192];
+                        while let Ok(length @ 1..) = from_client.read(&mut bytes).await {
+                            let sent = &bytes[..length];
+                            if begins(sent) && spend(&left) {
+                                std::future::pending::<()>().await;
+                            }
+                            if to_server.write_all(sent).await.is_err() {
+                                break;
+                            }
+                        }
+                    };
                     tokio::select! {
-                        _ = copy_bidirectional(&mut near, &mut far) => {}
+                        () = sent => {}
+                        _ = io::copy(&mut from_server, &mut to_client) => {}
                         Ok(()) = silenced.changed() => std::future::pending().await,
                     }
                 });
@@ -39,6 +60,7 @@ impl Proxy {
         Self {
             address,
             silenced,
+            at_begin,
             accepting,
         }
     }
@@ -48,6 +70,11 @@ impl Proxy {
         login
             .url
             .replace(server_of(&login.url), &self.address.to_string())
+    }
+
+    /// Silences each of the next `connections` to begin a write's transaction, as it does.
+    pub fn silence_at_begin(&self, connections: usize) {
+        self.at_begin.store(connections, Ordering::SeqCst);
     }
 
     /// Silences every connection there is. Those made afterwards are carried.
@@ -60,6 +87,19 @@ impl Drop for Proxy {
     fn drop(&mut self) {
         self.accepting.abort();
     }
+}
+
+fn begins(sent: &[u8]) -> bool {
+    let begin = b"begin isolation level read committed";
+    sent.windows(begin.len()).any(|window| window == begin)
+}
+
+/// Takes one of what is left, if any is.
+fn spend(left: &AtomicUsize) -> bool {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    })
+    .is_ok()
 }
 
 fn server_of(url: &str) -> &str {

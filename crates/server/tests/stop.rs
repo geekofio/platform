@@ -2,10 +2,13 @@
 
 mod common;
 
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::proxy::Proxy;
 use common::*;
+use geekofio_server::auth::Person;
 use geekofio_server::{Server, start};
 use geekofio_store::StoreError;
 use geekofio_store::approval::{self, Pending};
@@ -13,6 +16,7 @@ use geekofio_store::lease::{self, LeaseState};
 use geekofio_store::{stop, text};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 
 const STOP: &str = "/v0/steward/stop";
 
@@ -236,15 +240,13 @@ async fn a_burst_from_one_credential_makes_two_stops_and_answers_every_caller(po
     for _ in 0..20 {
         streams.push(open(server.address, &bytes).await);
     }
+    waiting(&server, 20).await;
     let bytes = request("POST", STOP, Some(LEASE_HOLDER), &[], b"");
     streams.push(open(server.address, &bytes).await);
     until("two waiting", async || {
         store.waiting(&store.holder_login).await == 2
     })
     .await;
-    // Time for the others to have joined them, were there nothing to keep them apart.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(store.waiting(&store.holder_login).await, 2);
     held.rollback().await.unwrap();
     for stream in streams {
         let answer = answer(stream).await.unwrap();
@@ -254,6 +256,8 @@ async fn a_burst_from_one_credential_makes_two_stops_and_answers_every_caller(po
     // The one that was being written, the one the twenty shared, and the other person's.
     assert_eq!(store.stops().await.len(), 3);
     assert_stopped(&store).await;
+    // Nobody offered a note, so nothing is said of one.
+    assert_eq!(server.logged(), [""; 0]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -302,6 +306,7 @@ async fn a_stop_that_cannot_be_written_is_unavailable(pool: PgPool) {
     let token = Some(ROLE_HOLDER);
     let answer = send(server.address, "POST", STOP, token, body).await;
     assert_eq!(answer.said(), (503, "unavailable"));
+    assert_eq!(answer.body["detail"], UNSURE);
     assert_eq!(store.stops().await, [""; 0]);
     let logged = server.logged().join("\n");
     assert!(
@@ -351,11 +356,17 @@ async fn a_shared_write_takes_the_first_note_that_comes(pool: PgPool) {
         store.waiting(&store.holder_login).await == 1
     })
     .await;
-    for body in [&b""[..], br#"{"note":"second"}"#, br#"{"note":"third"}"#] {
+    // The last offers none, and nothing is said of it.
+    let bodies = [
+        &b""[..],
+        br#"{"note":"second"}"#,
+        br#"{"note":"third"}"#,
+        b"",
+    ];
+    for (callers, body) in (1..).zip(bodies) {
         let bytes = request("POST", STOP, token, &[], body);
         streams.push(open(server.address, &bytes).await);
-        // So that they join in this order.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        waiting(&server, callers).await;
     }
     held.rollback().await.unwrap();
     for stream in streams {
@@ -531,4 +542,281 @@ async fn a_system_resumed_before_the_read_back_is_not_answered_as_stopped(pool: 
     held.rollback().await.unwrap();
     let answer = answer(stream).await.unwrap();
     assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
+}
+
+const UNSURE: &str = "the stop may have been or may yet be written: send it again";
+const UNSEEN: &str = "a stop was written, and the system cannot be shown to be stopped";
+
+/// A server whose log panics the first time it is given a line holding `at`, which is the one
+/// way to make the code that logs it unwind.
+async fn panicking(store: &Store, at: &'static str) -> Running {
+    let mut server = store.people_server(Some(people())).await;
+    let fired = AtomicBool::new(false);
+    server.log = Arc::new(move |line| {
+        if line.contains(at) && !fired.swap(true, Ordering::SeqCst) {
+            panic!("the test's own panic");
+        }
+    });
+    server.limits.request = Duration::from_secs(8);
+    listening(server).await
+}
+
+async fn waiting(server: &Running, callers: usize) {
+    until("queued", async || {
+        server.server.callers_waiting(Person::RoleHolder) == callers
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_write_that_panics_leaves_the_queue_to_the_next_stop(pool: PgPool) {
+    let store = marked(&pool).await;
+    // Logged by the write itself, once its stop is made.
+    let server = panicking(&store, "a stop was written without its note").await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let token = Some(ROLE_HOLDER);
+    let bytes = request("POST", STOP, token, &[], br#"{"note":"two\nlines"}"#);
+    let first = open(server.address, &bytes).await;
+    until("writing", async || {
+        store.waiting(&store.holder_login).await == 1
+    })
+    .await;
+    let second = open(server.address, &request("POST", STOP, token, &[], b"")).await;
+    waiting(&server, 1).await;
+    held.rollback().await.unwrap();
+
+    let first = answer(first).await.unwrap();
+    assert_eq!(first.said(), (503, "unavailable"), "{first:?}");
+    assert_eq!(first.body["detail"], UNSURE);
+    // The one that waited behind it, and one that comes after.
+    let second = answer(second).await.unwrap();
+    assert_eq!(second.status, 200, "{second:?}");
+    let third = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(third.status, 200, "{third:?}");
+    assert_eq!(store.stops().await.len(), 3);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_caller_whose_own_task_panics_is_told_the_stop_may_be_written(pool: PgPool) {
+    let store = marked(&pool).await;
+    // Logged by the caller's task as it joins the queue.
+    let server = panicking(&store, "so its note was not kept").await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let token = Some(ROLE_HOLDER);
+    let noted = request("POST", STOP, token, &[], br#"{"note":"drill"}"#);
+    let first = open(server.address, &noted).await;
+    until("writing", async || {
+        store.waiting(&store.holder_login).await == 1
+    })
+    .await;
+    let second = open(server.address, &noted).await;
+    waiting(&server, 1).await;
+
+    let third = answer(open(server.address, &noted).await).await.unwrap();
+
+    assert_eq!(third.said(), (503, "unavailable"), "{third:?}");
+    assert_eq!(third.body["detail"], UNSURE);
+    held.rollback().await.unwrap();
+    assert_eq!(answer(first).await.unwrap().status, 200);
+    assert_eq!(answer(second).await.unwrap().status, 200);
+    let after = send(server.address, "POST", STOP, token, b"").await;
+    assert_eq!(after.status, 200, "{after:?}");
+}
+
+const GATE: i64 = 4_010_322;
+
+/// Makes the gateway's second look at a check-in wait for [`GATE`]. The first is the lease's
+/// own read, so what is changed while it waits falls between that read and the one of the
+/// latest stop.
+async fn gate_between_the_reads(store: &Store) {
+    let sql = format!(
+        "create sequence public.looks;
+         create function public.gate() returns boolean language plpgsql volatile
+             security definer as $$
+         begin
+             if nextval('public.looks') = 2 then
+                 perform pg_advisory_xact_lock({GATE});
+             end if;
+             return true;
+         end $$;
+         alter table geekofio.steward_check_in enable row level security;
+         create policy others on geekofio.steward_check_in
+             to geekofio_steward using (true) with check (true);
+         create policy gateway on geekofio.steward_check_in
+             for select to geekofio_gateway using (public.gate())"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&store.owner)
+        .await
+        .unwrap();
+}
+
+/// A stop whose lease has been read and whose latest stop has not, and what holds it there.
+async fn held_between_the_reads(
+    store: &Store,
+    server: &Running,
+    before: impl AsyncFnOnce(),
+) -> (TcpStream, sqlx::Transaction<'static, sqlx::Postgres>) {
+    gate_between_the_reads(store).await;
+    let mut gate = store.owner.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(GATE)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    before().await;
+    let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
+    let stream = open(server.address, &bytes).await;
+    until("between the reads", async || {
+        store.waiting(&store.gateway_login).await == 1
+    })
+    .await;
+    (stream, gate)
+}
+
+async fn resume_the_latest(store: &Store) {
+    let made = stop::latest(&store.steward).await.unwrap().unwrap();
+    stop::resume(&store.steward, made.id, made.recorded, "reviewed")
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resume_between_the_two_reads_is_not_answered_as_stopped(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let (stream, gate) = held_between_the_reads(&store, &server, async || {}).await;
+    resume_the_latest(&store).await;
+    gate.rollback().await.unwrap();
+
+    let answer = answer(stream).await.unwrap();
+    assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
+    assert_eq!(answer.body["detail"], UNSEEN);
+}
+
+// The lease's read finds the system stopped only by a stop that is not committed, which could
+// be rolled back.
+#[sqlx::test(migrations = false)]
+async fn a_stop_still_in_flight_at_the_read_back_is_not_taken_for_made(pool: PgPool) {
+    let store = marked(&pool).await;
+    let mut server = store.people_server(Some(people())).await;
+    server.limits.read_back = Duration::from_secs(20);
+    let server = serve(server).await;
+    gate_between_the_reads(&store).await;
+    // Every connection of the gateway's pool is taken, so that the read-back waits for one.
+    let published = store.lock("geekofio.spending_total").await;
+    let get = request("GET", "/v0/published", None, &[], b"");
+    let mut readers = Vec::new();
+    for _ in 0..8 {
+        readers.push(open(server.address, &get).await);
+    }
+    until("the pool taken", async || {
+        store.waiting(&store.gateway_login).await == 8
+    })
+    .await;
+    let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
+    let stream = open(server.address, &bytes).await;
+    until("written", async || store.stops().await.len() == 1).await;
+    resume_the_latest(&store).await;
+    let mut other = store.owner.begin().await.unwrap();
+    sqlx::query("insert into geekofio.steward_stop default values")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let mut gate = store.owner.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(GATE)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    published.rollback().await.unwrap();
+    until("between the reads", async || {
+        let held: bool = sqlx::query_scalar(
+            "select exists (select from pg_stat_activity
+              where usename = $1 and wait_event = 'advisory')",
+        )
+        .bind(&store.gateway_login.name)
+        .fetch_one(&store.owner)
+        .await
+        .unwrap();
+        held
+    })
+    .await;
+    // Committed now, so that the read of the latest stop finds it.
+    other.commit().await.unwrap();
+    gate.rollback().await.unwrap();
+
+    let answer = answer(stream).await.unwrap();
+    assert_eq!(answer.said(), (503, "unavailable"), "{answer:?}");
+    assert_eq!(answer.body["detail"], UNSEEN);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_blank_note_does_not_take_the_place_of_a_later_one(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let token = Some(ROLE_HOLDER);
+    let first = open(server.address, &request("POST", STOP, token, &[], b"")).await;
+    until("writing", async || {
+        store.waiting(&store.holder_login).await == 1
+    })
+    .await;
+    let mut streams = vec![first];
+    for (callers, body) in [(1, r#"{"note":"  \u00a0 "}"#), (2, r#"{"note":"real"}"#)] {
+        let bytes = request("POST", STOP, token, &[], body.as_bytes());
+        streams.push(open(server.address, &bytes).await);
+        waiting(&server, callers).await;
+    }
+    held.rollback().await.unwrap();
+    for stream in streams {
+        assert_eq!(answer(stream).await.unwrap().status, 200);
+    }
+    assert_eq!(note(&store).await.as_deref(), Some("real"));
+    assert_eq!(server.logged(), [""; 0]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_stop_record_that_stays_busy_is_said_to_be(pool: PgPool) {
+    let store = marked(&pool).await;
+    let server = running(&store).await;
+    let held = store.lock("geekofio.steward_stopping").await;
+    let bytes = request("POST", STOP, Some(ROLE_HOLDER), &[], b"");
+    let stream = open(server.address, &bytes).await;
+    // The store gives up on its lock after five seconds.
+    until("given up once", async || !server.logged().is_empty()).await;
+    assert_eq!(
+        server.logged()[0],
+        "a try at a stop failed: the stop record was busy"
+    );
+    held.rollback().await.unwrap();
+    assert_eq!(answer(stream).await.unwrap().status, 200);
+}
+
+// The worst case for the holder's pool of three: every connection it can have goes silent,
+// one try after another.
+#[sqlx::test(migrations = false)]
+async fn three_silent_connections_are_tried_past(pool: PgPool) {
+    let store = marked(&pool).await;
+    let proxy = Proxy::before(&store.holder_login).await;
+    let (holder, gateway) = (proxy.url(&store.holder_login), &store.gateway_login.url);
+    let mut server = start::people(&holder, gateway, None, Some(people()))
+        .await
+        .unwrap();
+    server.limits.stop_attempt = Duration::from_secs(1);
+    let server = serve(server).await;
+    proxy.silence_at_begin(3);
+
+    let begun = Instant::now();
+    let token = Some(ROLE_HOLDER);
+    let answer = send(server.address, "POST", STOP, token, b"").await;
+    let taken = begun.elapsed();
+
+    assert_eq!(answer.status, 200, "{:?}", server.logged());
+    assert_eq!(server.logged().len(), 3, "{:?}", server.logged());
+    assert!(
+        taken >= Duration::from_secs(3) && taken < Duration::from_secs(8),
+        "{taken:?}"
+    );
+    assert_eq!(store.stops().await.len(), 1);
 }

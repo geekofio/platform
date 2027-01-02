@@ -233,6 +233,7 @@ pub async fn until<F: Future<Output = bool>>(what: &str, mut holds: impl FnMut()
 /// A server on a port of its own, with what it logged.
 pub struct Running {
     pub address: SocketAddr,
+    pub server: Arc<Server>,
     logged: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -253,14 +254,23 @@ pub async fn serve(mut server: Server) -> Running {
     let logged = Arc::new(Mutex::new(Vec::new()));
     let lines = Arc::clone(&logged);
     server.log = Arc::new(move |line| lines.lock().unwrap().push(line.to_owned()));
+    let mut running = listening(server).await;
+    running.logged = logged;
+    running
+}
+
+/// [`serve`] with the server's log left as it is.
+pub async fn listening(server: Server) -> Running {
     let listener = listen::bind("127.0.0.1:0".parse().unwrap(), false)
         .await
         .unwrap();
     let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(listen::serve(Arc::new(server), listener, None));
+    let server = Arc::new(server);
+    let task = tokio::spawn(listen::serve(Arc::clone(&server), listener, None));
     Running {
         address,
-        logged,
+        server,
+        logged: Arc::default(),
         task,
     }
 }

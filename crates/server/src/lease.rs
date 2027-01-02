@@ -26,36 +26,32 @@ fn rfc3339(time: SystemTime) -> Result<String, Refusal> {
     time.format(&Rfc3339).map_err(|_| unreadable())
 }
 
-/// The lease, read as the gateway's role, if it shows the system stopped since the stop
-/// `written`. The stop's note and the resume's reason are left out.
+/// The lease, read as the gateway's role, if it shows the system stopped by a committed stop
+/// no earlier than `written` that no resume has ended. The stop's note is left out.
 pub(crate) async fn after_stop(gateway: &PgPool, written: i64) -> Result<Value, Refusal> {
     let reading = lease::read(gateway).await;
-    let state = match reading.state() {
-        LeaseState::Current => "current",
-        LeaseState::Lapsed => "lapsed",
-        LeaseState::Stopped | LeaseState::StopInFlight => "stopped",
-        LeaseState::NeverCheckedIn => "never_checked_in",
-        LeaseState::Unreadable(_) => {
-            return Err(Refusal::unavailable("the lease cannot be read"));
-        }
-    };
+    if let LeaseState::Unreadable(_) = reading.state() {
+        return Err(Refusal::unavailable("the lease cannot be read"));
+    }
+    // A stop in flight may yet be rolled back.
+    let stopped = matches!(reading.state(), LeaseState::Stopped);
     let expires_at = lease::expiry(gateway).await.map_err(store)?;
     let expires_at = expires_at.map(rfc3339).transpose()?;
     let latest = stop::latest(gateway).await.map_err(store)?;
-    let latest = latest.filter(|stop| state == "stopped" && stop.id.0 >= written);
+    // Read apart from the lease, so a resume may have come between the two.
+    let latest = latest.filter(|stop| stopped && stop.resumed.is_none() && stop.id.0 >= written);
     let Some(latest) = latest else {
         return Err(Refusal::unavailable(
             "the lease read back does not show the stop",
         ));
     };
-    let resumed_at = latest.resumed.map(|resume| rfc3339(resume.resumed_at));
     let stop = json!({
         "id": latest.id.0.to_string(),
         "stoppedAt": rfc3339(latest.stopped_at)?,
-        "resumedAt": resumed_at.transpose()?,
+        "resumedAt": Value::Null,
     });
     Ok(json!({
-        "state": state,
+        "state": "stopped",
         "now": rfc3339(reading.now)?,
         "expiresAt": expires_at,
         "stop": stop,
