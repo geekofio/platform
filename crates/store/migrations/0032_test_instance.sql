@@ -2,6 +2,7 @@
 
 -- The mark of a test instance's store. Only the table's owner can set it, on a store that holds
 -- nothing yet, and it is never changed or removed. No row means a store for real use.
+-- A marked store records no end of a pilot, which is a record about something real.
 create table geekofio.test_instance (
     singleton pg_catalog.bool not null default true
         constraint test_instance_once primary key
@@ -70,8 +71,40 @@ create trigger test_instance_is_final before update or delete or truncate on gee
 alter table geekofio.test_instance enable always trigger test_instance_on_a_new_store;
 alter table geekofio.test_instance enable always trigger test_instance_is_final;
 
+-- The insert takes `row exclusive` on the table before this runs, which the mark's `share`
+-- lock conflicts with. So an end waits for a mark being set and then sees it, and a mark waits
+-- for an end being recorded and then sees that.
+create function geekofio.pilot_end_not_on_a_test_instance() returns pg_catalog.trigger
+    language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+as $$
+begin
+    if pg_catalog.current_setting('transaction_isolation')
+        operator(pg_catalog.<>) 'read committed'
+    then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'pilot_end_read_committed',
+            message = 'the end of the pilot is recorded at read committed';
+    end if;
+    if exists (select from geekofio.test_instance) then
+        raise exception using
+            errcode = 'check_violation',
+            constraint = 'pilot_end_not_on_a_test_instance',
+            message = 'a test instance records no end of a pilot';
+    end if;
+    return new;
+end
+$$;
+
+create trigger pilot_end_not_on_a_test_instance before insert on geekofio.pilot_end
+    for each row execute function geekofio.pilot_end_not_on_a_test_instance();
+
+-- `always` keeps it firing under `session_replication_role = replica`.
+alter table geekofio.pilot_end enable always trigger pilot_end_not_on_a_test_instance;
+
 -- A role that could execute a trigger function could attach it to a table of its own.
 revoke all on function geekofio.test_instance_on_a_new_store() from public;
+revoke all on function geekofio.pilot_end_not_on_a_test_instance() from public;
 
 do $$
 declare
@@ -93,9 +126,10 @@ begin
                          p.oid::pg_catalog.regprocedure::pg_catalog.text,
                      p.proacl, p.proowner
                 from pg_catalog.pg_proc p
-               where p.oid operator(pg_catalog.=)
-                         'geekofio.test_instance_on_a_new_store()'
-                             ::pg_catalog.regprocedure::pg_catalog.oid
+               where p.oid operator(pg_catalog.=) any (array[
+                         'geekofio.test_instance_on_a_new_store()'::pg_catalog.regprocedure,
+                         'geekofio.pilot_end_not_on_a_test_instance()'::pg_catalog.regprocedure
+                     ]::pg_catalog.oid[])
           ) granted
          cross join lateral pg_catalog.aclexplode(granted.acl) a
           left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee

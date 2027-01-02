@@ -22,6 +22,12 @@ const RESTRICT_VIOLATION: &str = "23001";
 const UNIQUE_VIOLATION: &str = "23505";
 const PERMISSION_DENIED: &str = "42501";
 const MARK: &str = "insert into geekofio.test_instance default values";
+const END: &str = "
+    insert into geekofio.pilot_end
+        (legal_entity_exists, insured, may_lawfully_employ, results_published)
+    values (true, true, true, true)
+";
+const NOT_ON_A_TEST_STORE: &str = "pilot_end_not_on_a_test_instance";
 
 async fn marks(pool: &PgPool) -> i64 {
     sqlx::query_scalar("select count(*) from geekofio.test_instance")
@@ -241,4 +247,107 @@ async fn the_mark_is_set_at_read_committed_only(pool: PgPool) {
         );
     }
     assert_eq!(marks(&pool).await, 0);
+}
+
+const ALL: Confirmations = Confirmations {
+    legal_entity_exists: true,
+    insured: true,
+    may_lawfully_employ: true,
+    results_published: true,
+};
+
+async fn ends(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("select count(*) from geekofio.pilot_end")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Waits for a session of this database to wait for a lock.
+async fn until_one_waits(pool: &PgPool) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nothing waited");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_test_instances_store_takes_no_end_of_the_pilot_from_the_steward(pool: PgPool) {
+    migrate(&pool).await;
+    instance::mark(&pool).await.unwrap();
+    let (_, steward) = roles(&pool).await;
+    refused(&steward, END, CHECK_VIOLATION, Some(NOT_ON_A_TEST_STORE)).await;
+    assert!(pilot::end(&steward, ALL).await.is_err());
+    // A session that skips ordinary triggers does not skip this one.
+    let replica =
+        format!("set session_replication_role = replica; set role geekofio_steward; {END}");
+    let mut session = pool.acquire().await.unwrap().detach();
+    let error = sqlx::raw_sql(sqlx::AssertSqlSafe(replica))
+        .execute(&mut session)
+        .await
+        .expect_err("ended");
+    assert_eq!(code(&error).as_deref(), Some(CHECK_VIOLATION), "{error}");
+    assert_eq!(ends(&pool).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_end_asked_for_while_the_mark_is_being_set_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+    let (_, steward) = roles(&pool).await;
+    let mut marking = pool.begin().await.unwrap();
+    sqlx::query(MARK).execute(&mut *marking).await.unwrap();
+
+    let ending = tokio::spawn(async move { pilot::end(&steward, ALL).await });
+    until_one_waits(&pool).await;
+    marking.commit().await.unwrap();
+
+    let ended = ending.await.unwrap();
+    assert!(ended.is_err(), "{ended:?}");
+    assert_eq!((marks(&pool).await, ends(&pool).await), (1, 0));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_mark_asked_for_while_the_pilot_is_being_ended_is_refused(pool: PgPool) {
+    migrate(&pool).await;
+    let (_, steward) = roles(&pool).await;
+    let mut ending = steward.begin().await.unwrap();
+    sqlx::query(END).execute(&mut *ending).await.unwrap();
+
+    let owner = pool.clone();
+    let marking = tokio::spawn(async move { instance::mark(&owner).await });
+    until_one_waits(&pool).await;
+    ending.commit().await.unwrap();
+
+    let marked = marking.await.unwrap();
+    assert!(marked.is_err(), "{marked:?}");
+    assert_eq!((marks(&pool).await, ends(&pool).await), (0, 1));
+}
+
+// A snapshot taken before the mark committed would not see it.
+#[sqlx::test(migrations = false)]
+async fn the_pilot_is_ended_at_read_committed_only(pool: PgPool) {
+    migrate(&pool).await;
+    let (_, steward) = roles(&pool).await;
+    let mut ending = steward.begin().await.unwrap();
+    sqlx::raw_sql("set transaction isolation level repeatable read; select 1")
+        .execute(&mut *ending)
+        .await
+        .unwrap();
+    instance::mark(&pool).await.unwrap();
+    let error = sqlx::query(END)
+        .execute(&mut *ending)
+        .await
+        .expect_err("ended");
+    let named = error.as_database_error().and_then(|e| e.constraint());
+    assert_eq!(named, Some("pilot_end_read_committed"), "{error}");
 }

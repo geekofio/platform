@@ -1017,6 +1017,11 @@ function	geekofio.pilot_end_allowed()	security	invoker
 function	geekofio.pilot_end_allowed()	settings	search_path=pg_catalog, pg_temp
 function	geekofio.pilot_end_allowed()	signature	kind f () returns trigger language plpgsql volatility v parallel u
 function	geekofio.pilot_end_allowed()	source	51e065438181232bad6b2e0bffd6725853e351c6c2b468f1cc833c9f401ce770
+function	geekofio.pilot_end_not_on_a_test_instance()	owner	(migrator)
+function	geekofio.pilot_end_not_on_a_test_instance()	security	invoker
+function	geekofio.pilot_end_not_on_a_test_instance()	settings	search_path=pg_catalog, pg_temp
+function	geekofio.pilot_end_not_on_a_test_instance()	signature	kind f () returns trigger language plpgsql volatility v parallel u
+function	geekofio.pilot_end_not_on_a_test_instance()	source	eab2d725987ea24df3f4135ab5ae914764f6a6bbdaf226cba756f7cec284be11
 function	geekofio.settlement_asks()	owner	(migrator)
 function	geekofio.settlement_asks()	security	invoker
 function	geekofio.settlement_asks()	settings	search_path=pg_catalog, pg_temp
@@ -1841,6 +1846,8 @@ trigger	pilot_end_allowed on geekofio.pilot_end	definition	CREATE TRIGGER pilot_
 trigger	pilot_end_allowed on geekofio.pilot_end	state	always
 trigger	pilot_end_is_final on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_is_final BEFORE DELETE OR UPDATE OR TRUNCATE ON geekofio.pilot_end FOR EACH STATEMENT EXECUTE FUNCTION geekofio.agent_is_final()
 trigger	pilot_end_is_final on geekofio.pilot_end	state	always
+trigger	pilot_end_not_on_a_test_instance on geekofio.pilot_end	definition	CREATE TRIGGER pilot_end_not_on_a_test_instance BEFORE INSERT ON geekofio.pilot_end FOR EACH ROW EXECUTE FUNCTION geekofio.pilot_end_not_on_a_test_instance()
+trigger	pilot_end_not_on_a_test_instance on geekofio.pilot_end	state	always
 trigger	settlement_asks on geekofio.ledger_transaction	definition	CREATE TRIGGER settlement_asks BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.reservation_id IS NOT NULL)) EXECUTE FUNCTION geekofio.settlement_asks()
 trigger	settlement_asks on geekofio.ledger_transaction	state	always
 trigger	simulated_pay_month on geekofio.ledger_transaction	definition	CREATE TRIGGER simulated_pay_month BEFORE INSERT ON geekofio.ledger_transaction FOR EACH ROW WHEN ((new.kind = 'simulated_pay'::text)) EXECUTE FUNCTION geekofio.simulated_pay_month()

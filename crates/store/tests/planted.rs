@@ -168,8 +168,6 @@ async fn planted_names_reach_no_migration_and_no_module(pool: PgPool) {
     let gateway = shadowed(&pool, "set role geekofio_gateway").await;
     let steward = shadowed(&pool, "set role geekofio_steward").await;
     let auditor = shadowed(&pool, "set role geekofio_auditor").await;
-    // A mark is taken only by a store that holds nothing.
-    use_instance(&owner, &gateway, &steward).await;
     use_lease(&gateway, &steward).await;
     use_approvals(&gateway, &steward).await;
     use_registry_and_ledger(&pool, &gateway, &steward).await;
@@ -679,14 +677,6 @@ async fn planted_names_reach_no_role_holders_stop(pool: PgPool) {
     );
 }
 
-/// The mark set and read, and the lease's expiry read.
-async fn use_instance(owner: &PgPool, gateway: &PgPool, steward: &PgPool) {
-    instance::mark(owner).await.unwrap();
-    assert!(instance::is_test(gateway).await.unwrap());
-    assert!(instance::is_test(steward).await.unwrap());
-    assert_eq!(lease::expiry(gateway).await.unwrap(), None);
-}
-
 /// An allowance set, raised, read and rolled into a new month, and a reservation of an earlier
 /// month settled.
 async fn use_allowances(owner: &PgPool, gateway: &PgPool, steward: &PgPool, auditor: &PgPool) {
@@ -735,4 +725,30 @@ async fn use_allowances(owner: &PgPool, gateway: &PgPool, steward: &PgPool, audi
     assert_eq!(free.unwrap(), 40);
     append(gateway).await;
     assert_sound(auditor).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn planted_names_reach_no_test_instances_mark(pool: PgPool) {
+    run(&pool, PLANTED).await;
+    let owner = session(&pool, SHADOWED).await;
+    run_every_migration(&owner).await;
+    let gateway = shadowed(&pool, "set role geekofio_gateway").await;
+    let steward = shadowed(&pool, "set role geekofio_steward").await;
+
+    instance::mark(&owner).await.unwrap();
+    assert!(instance::is_test(&gateway).await.unwrap());
+    assert!(instance::is_test(&steward).await.unwrap());
+    assert_eq!(lease::expiry(&gateway).await.unwrap(), None);
+    let all = Confirmations {
+        legal_entity_exists: true,
+        insured: true,
+        may_lawfully_employ: true,
+        results_published: true,
+    };
+    assert!(pilot::end(&steward, all).await.is_err());
+
+    assert!(
+        !called(&pool).await,
+        "a mark or a refused end called a planted name"
+    );
 }
