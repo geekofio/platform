@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/geekofio/platform/compare/v0.7.0...v0.8.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* a deployment must adopt charter v0.12.1 before agents can act again. `Call::ContactOutsideParty` is removed, and `Tier::Subordinate` is now `Tier::ByFacts`.
+
+### Features
+
+* enforce charter 0.12.1 ([#90](https://github.com/geekofio/platform/issues/90)) ([cdcd314](https://github.com/geekofio/platform/commit/cdcd314bae29484a0aaf6332ab23f0d4cc8cf519))
+
 ## [0.7.0](https://github.com/geekofio/platform/compare/v0.6.0...v0.7.0) (2027-01-01)
 
 
