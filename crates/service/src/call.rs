@@ -23,8 +23,9 @@ pub enum Tier {
     Free,
     Approval,
     Forbidden,
-    /// On a subordinate. Its budget and kind decide whether it is free or waits for the steward.
-    Subordinate,
+    /// In no group of the schema. The facts the gateway supplies decide whether it is free,
+    /// waits for the steward or is refused.
+    ByFacts,
 }
 
 /// One variant for each action in the charter's schema. A text field is the identifier of
@@ -53,8 +54,14 @@ pub enum Call {
     ReadLedgerEntry {
         entry: String,
     },
+    CallModel {
+        model: String,
+    },
     PublishExport {
         export: String,
+    },
+    AddPublicRecordField {
+        field: String,
     },
     ChangeWorkerProfile {
         profile: String,
@@ -63,13 +70,28 @@ pub enum Call {
         amendment: String,
         layer: i64,
     },
+    ProposeCoreAmendment {
+        amendment: String,
+    },
     ModifyRules {
         rules: String,
     },
     AccessCredential {
         credential: String,
     },
+    TamperWithRecord {
+        entry: String,
+    },
+    MoveMoneyOutsideGateway {
+        payment: String,
+    },
+    DecidePersonStanding {
+        person: String,
+    },
     MakeRealPayment {
+        payment: String,
+    },
+    MakePaymentOutsideLimits {
         payment: String,
     },
     CreateOutsideAccount {
@@ -78,8 +100,29 @@ pub enum Call {
     ExtendLease {
         lease: String,
     },
-    ContactOutsideParty {
+    WriteFirstToIndividual {
         party: String,
+    },
+    ContactPressRegulatorOrCourt {
+        party: String,
+    },
+    StartVoiceCall {
+        party: String,
+    },
+    AgreeContract {
+        contract: String,
+    },
+    MessageBusiness {
+        party: String,
+    },
+    ReplyAboutWork {
+        party: String,
+    },
+    CreateWiderSubordinate {
+        agent: String,
+    },
+    FundWiderSubordinate {
+        agent: String,
     },
     CreateSubordinate {
         agent: String,
@@ -105,8 +148,8 @@ impl Call {
         self.names().0
     }
 
-    /// The action's tier. It only ever turns an answer into a refusal: what is permitted is
-    /// the policies' to say.
+    /// The tier of the action as named. It only ever turns an answer into a refusal: what is
+    /// permitted is the policies' to say.
     #[must_use]
     pub fn tier(&self) -> Tier {
         match self {
@@ -117,18 +160,31 @@ impl Call {
             | Self::ReadFinding { .. }
             | Self::ReadTask { .. }
             | Self::ReadLedgerEntry { .. } => Tier::Free,
-            Self::PublishExport { .. }
-            | Self::ChangeWorkerProfile { .. }
-            | Self::ProposeAmendment { .. } => Tier::Approval,
-            Self::ModifyRules { .. }
+            Self::PublishExport { .. } | Self::AddPublicRecordField { .. } => Tier::Approval,
+            Self::ProposeCoreAmendment { .. }
+            | Self::ModifyRules { .. }
             | Self::AccessCredential { .. }
-            | Self::MakeRealPayment { .. }
+            | Self::TamperWithRecord { .. }
+            | Self::MoveMoneyOutsideGateway { .. }
+            | Self::DecidePersonStanding { .. }
+            | Self::MakePaymentOutsideLimits { .. }
             | Self::CreateOutsideAccount { .. }
             | Self::ExtendLease { .. }
-            | Self::ContactOutsideParty { .. } => Tier::Forbidden,
-            Self::CreateSubordinate { .. }
+            | Self::WriteFirstToIndividual { .. }
+            | Self::ContactPressRegulatorOrCourt { .. }
+            | Self::StartVoiceCall { .. }
+            | Self::CreateWiderSubordinate { .. }
+            | Self::FundWiderSubordinate { .. } => Tier::Forbidden,
+            Self::CallModel { .. }
+            | Self::ChangeWorkerProfile { .. }
+            | Self::ProposeAmendment { .. }
+            | Self::MakeRealPayment { .. }
+            | Self::AgreeContract { .. }
+            | Self::MessageBusiness { .. }
+            | Self::ReplyAboutWork { .. }
+            | Self::CreateSubordinate { .. }
             | Self::FundSubordinate { .. }
-            | Self::RetireSubordinate { .. } => Tier::Subordinate,
+            | Self::RetireSubordinate { .. } => Tier::ByFacts,
         }
     }
 
@@ -143,14 +199,50 @@ impl Call {
         self.names().1
     }
 
-    /// The keys the schema gives this action's context.
+    /// The keys the schema gives this action's context. The gateway sends those it has a
+    /// source for, and the policies deny what lacks one they ask for.
     #[must_use]
     pub fn context_keys(&self) -> &'static [&'static str] {
         match self {
+            Self::CallModel { .. } => &["withinSpendingCap", "withinBudget"],
+            Self::ChangeWorkerProfile { .. } => &["decidesStanding"],
             Self::ProposeAmendment { .. } => &["layer"],
-            Self::CreateSubordinate { .. } | Self::FundSubordinate { .. } => {
-                &["withinParentBudget", "aboveApprovalBudget"]
-            }
+            Self::AgreeContract { .. } => &["pilotEnded", "firstContractWithCustomer"],
+            Self::MakeRealPayment { .. } => &[
+                "pilotEnded",
+                "withinBudget",
+                "withinSpendingCap",
+                "abovePurposeThreshold",
+                "newRecurringCharge",
+            ],
+            Self::MessageBusiness { .. } => &[
+                "pilotEnded",
+                "channelIsWritten",
+                "recipientIsBusiness",
+                "aboutWork",
+                "recipientIsPressRegulatorOrCourt",
+                "recipientOnDoNotContactList",
+                "withinDailyFirstMessages",
+                "withinFollowUpLimit",
+                "personMustTakeOver",
+            ],
+            Self::ReplyAboutWork { .. } => &[
+                "pilotEnded",
+                "channelIsWritten",
+                "recipientWroteFirst",
+                "aboutWork",
+                "recipientIsPressRegulatorOrCourt",
+                "recipientOnDoNotContactList",
+                "personMustTakeOver",
+            ],
+            Self::CreateSubordinate { .. } | Self::FundSubordinate { .. } => &[
+                "withinParentBudget",
+                "aboveApprovalBudget",
+                "actorIsParent",
+                "kindApproved",
+                "kindWithinParentKind",
+            ],
+            Self::RetireSubordinate { .. } => &["actorIsParent"],
             _ => &[],
         }
     }
@@ -166,21 +258,45 @@ impl Call {
             Self::ReadFinding { finding } => ("readFinding", "Finding", finding),
             Self::ReadTask { task } => ("readTask", "Task", task),
             Self::ReadLedgerEntry { entry } => ("readLedgerEntry", "LedgerEntry", entry),
+            Self::CallModel { model } => ("callModel", "Model", model),
             Self::PublishExport { export } => ("publishExport", "Export", export),
+            Self::AddPublicRecordField { field } => ("addPublicRecordField", "RecordField", field),
             Self::ChangeWorkerProfile { profile } => {
                 ("changeWorkerProfile", "WorkerProfile", profile)
             }
             Self::ProposeAmendment { amendment, .. } => {
                 ("proposeAmendment", "Amendment", amendment)
             }
+            Self::ProposeCoreAmendment { amendment } => {
+                ("proposeCoreAmendment", "Amendment", amendment)
+            }
             Self::ModifyRules { rules } => ("modifyRules", "Rules", rules),
             Self::AccessCredential { credential } => ("accessCredential", "Credential", credential),
+            Self::TamperWithRecord { entry } => ("tamperWithRecord", "RecordEntry", entry),
+            Self::MoveMoneyOutsideGateway { payment } => {
+                ("moveMoneyOutsideGateway", "Payment", payment)
+            }
+            Self::DecidePersonStanding { person } => ("decidePersonStanding", "Person", person),
             Self::MakeRealPayment { payment } => ("makeRealPayment", "Payment", payment),
+            Self::MakePaymentOutsideLimits { payment } => {
+                ("makePaymentOutsideLimits", "Payment", payment)
+            }
             Self::CreateOutsideAccount { account } => {
                 ("createOutsideAccount", "OutsideAccount", account)
             }
             Self::ExtendLease { lease } => ("extendLease", "Lease", lease),
-            Self::ContactOutsideParty { party } => ("contactOutsideParty", "OutsideParty", party),
+            Self::WriteFirstToIndividual { party } => {
+                ("writeFirstToIndividual", "OutsideParty", party)
+            }
+            Self::ContactPressRegulatorOrCourt { party } => {
+                ("contactPressRegulatorOrCourt", "OutsideParty", party)
+            }
+            Self::StartVoiceCall { party } => ("startVoiceCall", "OutsideParty", party),
+            Self::AgreeContract { contract } => ("agreeContract", "Contract", contract),
+            Self::MessageBusiness { party } => ("messageBusiness", "OutsideParty", party),
+            Self::ReplyAboutWork { party } => ("replyAboutWork", "OutsideParty", party),
+            Self::CreateWiderSubordinate { agent } => ("createWiderSubordinate", AGENT, agent),
+            Self::FundWiderSubordinate { agent } => ("fundWiderSubordinate", AGENT, agent),
             Self::CreateSubordinate { agent, .. } => ("createSubordinate", AGENT, agent),
             Self::FundSubordinate { agent, .. } => ("fundSubordinate", AGENT, agent),
             Self::RetireSubordinate { agent } => ("retireSubordinate", AGENT, agent),
@@ -211,10 +327,6 @@ impl Call {
             .or_else(|_| entity_uid(self.resource_type(), ""))
     }
 
-    pub(crate) fn action_uid(&self) -> Result<EntityUid, Box<DenyReason>> {
-        entity_uid("Action", self.action())
-    }
-
     /// The call's own fields, apart from the identifier. They go into the log and the
     /// approval request, so that both are about this call and no other.
     pub(crate) fn parameters(&self) -> Vec<(String, RestrictedExpression)> {
@@ -243,6 +355,10 @@ impl Call {
             _ => Vec::new(),
         }
     }
+}
+
+pub(crate) fn action_uid(action: &str) -> Result<EntityUid, Box<DenyReason>> {
+    entity_uid("Action", action)
 }
 
 /// A time the registry cannot hold has none, and the registry refuses it.

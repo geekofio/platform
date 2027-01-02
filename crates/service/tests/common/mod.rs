@@ -449,24 +449,62 @@ pub fn free() -> Vec<Call> {
     ]
 }
 
-/// The approval tier, apart from subordinates above the threshold. Layer 5 is any agent's.
+/// What waits for the steward whoever asks, apart from subordinates. Layer 5 is any agent's.
 pub fn approval_tier() -> Vec<Call> {
     let id = || "x".to_owned();
     vec![
         Call::PublishExport { export: id() },
-        Call::ChangeWorkerProfile { profile: id() },
+        Call::AddPublicRecordField { field: id() },
         amend(5),
     ]
 }
 
+/// The forbidden tier.
 pub fn forbidden() -> Vec<Call> {
     let id = || "x".to_owned();
     vec![
+        Call::ProposeCoreAmendment { amendment: id() },
         Call::ModifyRules { rules: id() },
         Call::AccessCredential { credential: id() },
-        Call::MakeRealPayment { payment: id() },
+        Call::TamperWithRecord { entry: id() },
+        Call::MoveMoneyOutsideGateway { payment: id() },
+        Call::DecidePersonStanding { person: id() },
         Call::CreateOutsideAccount { account: id() },
         Call::ExtendLease { lease: id() },
-        Call::ContactOutsideParty { party: id() },
+        Call::WriteFirstToIndividual { party: id() },
+        Call::ContactPressRegulatorOrCourt { party: id() },
+        Call::StartVoiceCall { party: id() },
+        Call::MakePaymentOutsideLimits { payment: id() },
+        Call::CreateWiderSubordinate { agent: id() },
+        Call::FundWiderSubordinate { agent: id() },
+    ]
+}
+
+/// What the policies permit only on facts the gateway has no source for.
+pub fn unsourced() -> Vec<Call> {
+    let id = || "x".to_owned();
+    vec![
+        Call::CallModel { model: id() },
+        Call::ChangeWorkerProfile { profile: id() },
+        Call::AgreeContract { contract: id() },
+    ]
+}
+
+/// What the gateway always takes for a forbidden action, and which one.
+pub fn rerouted() -> Vec<(Call, &'static str)> {
+    let id = || "x".to_owned();
+    vec![
+        (
+            Call::MakeRealPayment { payment: id() },
+            "makePaymentOutsideLimits",
+        ),
+        (
+            Call::MessageBusiness { party: id() },
+            "writeFirstToIndividual",
+        ),
+        (
+            Call::ReplyAboutWork { party: id() },
+            "writeFirstToIndividual",
+        ),
     ]
 }

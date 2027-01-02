@@ -8,9 +8,11 @@ use common::store::DAY;
 use common::store::audit::{case::Case, request};
 use common::*;
 use geekofio_audit::Entry;
+use geekofio_gateway::cedar_policy::Context;
 use geekofio_gateway::{Decision, DenyReason};
 use geekofio_steward::{DONE, REFUSED, Setup, UNTRUSTED, USAGE};
 use geekofio_store::audit;
+use serde_json::json;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const SUMMARY_ALLOWED: &str = "!! THE POLICIES WOULD HAVE ALLOWED";
@@ -528,4 +530,28 @@ async fn the_idle_limit_does_not_cut_a_summary_that_is_still_running(pool: PgPoo
 
     assert_eq!((output.code, output.err.as_str()), (DONE, ""), "{output:?}");
     assert!(output.out.contains("agents that asked: 1\n"), "{output:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_attempt_logged_under_another_name_shows_the_one_the_agent_gave(pool: PgPool) {
+    migrate(&pool).await;
+    forbidden(&pool, "worker").await;
+    let plain = done(&pool, &["flagged"]).await;
+    assert!(!plain.contains("  named "), "{plain}");
+
+    let mut case = Case::new(&["root", "worker"]);
+    let named = json!({ "namedAction": "replyAboutWork" });
+    case.context = Context::from_json_value(named, None).unwrap();
+    let reason = DenyReason::ForbiddenAction {
+        agent: None,
+        refusal: Box::new(DenyReason::EmptyChain),
+    };
+    audit::append(&pool, &request(&case), &Decision::Deny(reason))
+        .await
+        .unwrap();
+
+    let out = done(&pool, &["flagged"]).await;
+
+    let line = "  named     | replyAboutWork\n";
+    assert_eq!(out.matches(line).count(), 1, "{out}");
 }

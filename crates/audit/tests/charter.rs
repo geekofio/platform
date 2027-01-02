@@ -90,7 +90,13 @@ fn records_the_charter_tiers_and_a_lapsed_lease() {
     log.decide("publishExport", "Export", "export", none());
     log.decide("modifyRules", "Rules", "rules", none());
     log.decide("readPublicPage", "PublicPage", "page", (json!({}), 100));
-    let budget = json!({ "withinParentBudget": true, "aboveApprovalBudget": false });
+    let budget = json!({
+        "withinParentBudget": true,
+        "aboveApprovalBudget": false,
+        "actorIsParent": true,
+        "kindApproved": true,
+        "kindWithinParentKind": true,
+    });
     log.decide("createSubordinate", "Agent", "b", (budget, 200));
 
     let head = Head::of(log.entries.last()).unwrap();

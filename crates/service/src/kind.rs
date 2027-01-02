@@ -1,8 +1,8 @@
-//! What a kind lets an agent do, charter 2.11 and 3.2. The pinned policies know nothing of
-//! kinds, so every decision the gateway makes about them is made here.
+//! What a kind lets an agent do, charter 2.11 and 3.2. Whether an agent's kinds list an action
+//! is the gateway's to say, and of a subordinate's kind the policies know what it says here.
 
+use geekofio_gateway::DenyReason;
 use geekofio_gateway::cedar_policy::{EntityUid, RestrictedExpression};
-use geekofio_gateway::{Decision, DenyReason};
 use geekofio_store::agents::{Agent, Chain};
 use geekofio_store::kinds::{self, Kind};
 use geekofio_store::{StoreError, approval};
@@ -37,30 +37,26 @@ pub(crate) fn wider(call: &Call, actor: &[Agent], funded: &[Agent]) -> bool {
     child.is_some_and(|child| !kinds::within(child, &parent.kind))
 }
 
-/// The subordinate's kind, `child`, refused if it has an action that the kind of `actor` lacks.
-/// `actor` is the last agent of `chain`.
-pub(crate) fn within_parent<'a>(
-    child: Option<&'a Kind>,
-    chain: &Chain,
-    actor: &EntityUid,
-    draft: &mut Draft,
-) -> Result<&'a Kind, Box<DenyReason>> {
+/// Whether the subordinate's kind, `child`, has no action that the kind of the last agent of
+/// `chain` lacks, which the record is given too. A kind that is not there is not within.
+pub(crate) fn within_parent(child: Option<&Kind>, chain: &Chain, draft: &mut Draft) -> bool {
     let parent = chain.agents().last();
     let within = child
         .zip(parent)
-        .filter(|(child, parent)| kinds::within(child, &parent.kind));
-    let value = RestrictedExpression::new_bool(within.is_some());
+        .is_some_and(|(child, parent)| kinds::within(child, &parent.kind));
+    let value = RestrictedExpression::new_bool(within);
     draft
         .record
         .push(("kindWithinParentKind".to_owned(), value));
-    within.map_or_else(|| Err(not_permitted(actor)), |(child, _)| Ok(child))
+    within
 }
 
-/// Whether a subordinate of `kind` waits for a person. The record says whether the kind was
-/// approved when the request at `stage` was asked: a claim reads that from the filed request, so
-/// that it matches what was filed, though its own approval or another's has approved the kind
-/// since. The filed word holds nothing open: [`stands`] is asked of a good claim.
-pub(crate) async fn unapproved(
+/// Whether a person has approved the subordinate's kind, as the policies are told it. The record
+/// says whether it was approved when the request at `stage` was asked: a claim reads that from
+/// the filed request, so that it matches what was filed, though its own approval or another's
+/// has approved the kind since. The filed word holds nothing open, so the policies are told yes
+/// only if it was approved then and still is, and [`stands`] is asked of a good claim.
+pub(crate) async fn approved(
     pool: &PgPool,
     kind: &Kind,
     stage: Stage,
@@ -77,7 +73,7 @@ pub(crate) async fn unapproved(
     let value = RestrictedExpression::new_bool(recorded);
     draft.record.push((APPROVED.to_owned(), value));
     // A request that says the kind was approved is not taken at its word.
-    Ok(!(recorded && current))
+    Ok(recorded && current)
 }
 
 /// Refuses a claimed create whose kind has no approval that stands: its own request's
@@ -94,14 +90,6 @@ pub(crate) async fn stands(
         return Ok(());
     }
     Err(registry(StoreError::KindUnapproved(resource.to_string())))
-}
-
-/// A subordinate of a kind nobody has approved waits for a person, whatever the policies say.
-pub(crate) fn held(decided: Decision, unapproved: bool) -> Decision {
-    match decided {
-        Decision::Allow if unapproved => Decision::NeedsApproval,
-        decided => decided,
-    }
 }
 
 fn not_permitted(agent: &EntityUid) -> Box<DenyReason> {

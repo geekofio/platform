@@ -14,7 +14,7 @@ use geekofio_store::approval::{self, ALLOWANCE_AFTER_MICROS, Claim, RequestId, S
 use geekofio_store::ledger::LedgerError;
 use geekofio_store::{StoreError, Transaction, lease, transaction};
 
-use crate::call::check_actor;
+use crate::call::{action_uid, check_actor};
 use crate::effect::{Effect, EffectError};
 use crate::ending::{denied, end, ended_as, replay};
 use crate::flag;
@@ -144,7 +144,8 @@ impl Gateway {
     ) -> Result<(), ServiceError> {
         let subject = Subject {
             chain: self.claimed_chain(agent).await,
-            action: call.action_uid().map_err(ServiceError::Name)?,
+            // The kinds were not compared, so a create or fund goes under its own name.
+            action: action_uid(flag::action(call, false)).map_err(ServiceError::Name)?,
             resource: call.logged_resource().map_err(ServiceError::Name)?,
             reading: lease::read(&self.pool).await,
         };
